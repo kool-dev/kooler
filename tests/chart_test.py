@@ -71,6 +71,11 @@ ha_args = ["-f", f"{chart}/values-ha.yaml"]
 docs, pvc, containers = render(*ha_args, ha=True)
 assert containers[0]["args"] == ["cluster"]
 assert docs["StatefulSet"]["template"]["spec"]["affinity"]["podAntiAffinity"]
+plan = "replacement=2-" + "a" * 32 + ":initial"
+render(*ha_args, "--set-string", plan, ha=True)
+render(*ha_args, "--set-string", plan, "--set", "bootstrap=true", reject=True)
+render("--set-string", plan, reject=True)
+render(*ha_args, "--set-string", "replacement=3-unknown:initial", reject=True)
 for invalid in ["peerSecret=", "replicas=1", "replication=true", "maintenance=true"]:
     render(*ha_args, "--set", invalid, reject=True)
 for invalid in ["replicas=3", "workers=0", "workers=129", "storageMode=multiwriter"]:

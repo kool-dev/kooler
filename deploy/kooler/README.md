@@ -91,11 +91,10 @@ helm upgrade storage deploy/kooler -n storage --reuse-values \
 
 The second step disables initialization on empty replacement volumes and
 rolls the pods. Keep `bootstrap=false` for all future upgrades and restarts.
-Never roll back to a bootstrap-enabled revision. Retain all three original
-claims and member names. Losing one node temporarily allows two voters to
-continue. Permanent loss of a PVC requires operator recovery; automated
-membership replacement and rebalancing are unsupported. Never recreate an
-empty voter under a lost member's identity.
+Never roll back to a bootstrap-enabled revision. Losing one node temporarily
+allows the other two to continue. Reattach the original volume for a transient
+failure. For permanent loss, follow [Replace one lost HA volume](#replace-one-lost-ha-volume).
+Automated membership changes and rebalancing are unsupported.
 
 **Migrating from chart 0.5.0 HA:** The native Blood implementation uses a
 different log format. It refuses the old `raft.db` volumes. Keep the old
@@ -158,6 +157,76 @@ sidecars, direct server TLS or online cluster backup. Omit `KOOLER_PEERS`,
 backups. Do not run standalone storage commands against `/data`, `/data/.work`
 or `/data/.raft`.
 
+## Replace one lost HA volume
+
+This experimental procedure replaces one ordinal in a fixed three-voter
+group. It requires **both current surviving claims** and a maintenance window.
+For two lost claims, a suspected rollback of either survivor, or missing
+encryption keys, stop. This procedure cannot reconstruct a lost majority.
+Use independently verified backups. Never clone a pending or existing voter.
+
+1. Fence the lost machine and its disk through the infrastructure provider.
+   Ensure it cannot restart or obtain new Secrets. Stop automated rollbacks
+   and reconciliation during maintenance. Preserve both surviving PVCs,
+   their names and the encryption Secret. Verify `bootstrap=false` and
+   confirm reads and writes through the surviving quorum. For upgrades
+   from 0.6.0, first start the survivors on the new binary with the existing
+   peer Secret and no replacement plan. Both must report the same nonempty
+   `peer` fingerprint and `generation` and `learner=false` via `cluster-status`.
+   A full stop may be necessary to upgrade a degraded StatefulSet.
+2. Provision an **empty** claim for the lost ordinal with the same claim
+   name. The StatefulSet can create it automatically when the old claim is
+   absent. If the lost claim is still bound, stop the StatefulSet before
+   removing that claim through your storage provider's recovery procedure.
+   Verify the PVC UID has changed. Keep the old Helm values and start
+   three pods. The empty member prints `pending=...` and exits without
+   voting. A restart loop is expected until authorization.
+
+Example for `storage-2` in namespace `storage`:
+
+```sh
+kubectl -n storage exec storage-0 -- /kooler cluster-status
+kubectl -n storage exec storage-1 -- /kooler cluster-status
+kubectl -n storage logs storage-2
+```
+
+3. Record `previous` from both survivors' `generation` (first replacement:
+   `initial`) and `pending` from the fresh PVC, including its `2-` prefix.
+   Create **a new certificate and key** using the installation recipe with
+   a different Secret name, here `kooler-peer-next`. Never update the mounted
+   Secret in place. Quiesce clients, stop all three pods and verify they
+   have terminated before switching credentials:
+
+```sh
+previous=initial
+pending='2-REPLACE_WITH_32_HEX_DIGITS_FROM_LOG'
+kubectl -n storage scale sts/storage --replicas=0
+kubectl -n storage wait --for=delete pod -l app.kubernetes.io/instance=storage --timeout=5m
+helm upgrade storage deploy/kooler -n storage --reuse-values \
+  --set bootstrap=false --set-string peerSecret=kooler-peer-next \
+  --set-string replacement="$pending:$previous"
+kubectl -n storage scale sts/storage --replicas=3
+kubectl -n storage rollout status sts/storage --timeout=30m
+for n in 0 1 2; do kubectl -n storage exec storage-$n -- /kooler cluster-status; done
+```
+
+4. Confirm all three report `generation` equal to `pending`, the same new
+   `peer`, `learner=false`, and matching committed indices after writes
+   settle. The replacement's `base` must cover the last acknowledged write.
+   Verify known data and versions over S3 before resuming traffic. Retire
+   the old peer Secret. **Keep the new `replacement` and `peerSecret`
+   values on subsequent upgrades and restarts.** If interrupted, retry with
+   the same claims, Secret and plan. Never roll back a partially applied plan.
+
+The new member starts as a nonvoting learner. The two survivors must elect
+a leader and commit an entry in its term. The learner receives a full
+checkpoint, flushes the files and atomically records its voting state before
+acknowledging installation. Allow space and time for the entire store on
+the new claim. A failed transfer restarts from the beginning. A different
+empty claim generates a different identity and cannot reuse this plan.
+This assumes trusted voters and unmodified PVCs; the shared peer key does
+not protect against a malicious member or restoration of stale disk clones.
+
 ## Single-server recovery and upgrades
 
 The replicated profile has one active writer. Expect downtime while Kubernetes
@@ -185,7 +254,9 @@ do not protect against accidental deletion of data inside the volume.
 with three workers. It checks encrypted checkpoint catch-up, pauses the leader
 during a multipart upload, verifies a presigned URL after election, completes
 the upload, checks minority read and write refusal, then verifies version
-history, metadata and tags after a rolling Helm upgrade.
+history, metadata and tags after a rolling Helm upgrade. It also deletes a
+PVC, checks fencing and interrupted checkpoint recovery, forces the new
+voter to lead and checks acknowledged data after a full restart.
 
 `make chart-test` requires Helm, kubeconform and uv. `make kubernetes-test`
 also requires Docker, kind, kubectl and the build toolchain. It creates a

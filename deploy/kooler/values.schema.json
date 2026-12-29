@@ -8,6 +8,7 @@
     "replicas": {"enum": [1, 3]},
     "peerSecret": {"type": "string"},
     "bootstrap": {"type": "boolean"},
+    "replacement": {"type": "string", "pattern": "^([012]-[0-9a-f]{32}:(initial|[012]-[0-9a-f]{32}))?$"},
     "image": {"type": "string", "minLength": 1},
     "imagePullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]},
     "imagePullSecrets": {"type": "array", "items": {"type": "object", "required": ["name"]}},

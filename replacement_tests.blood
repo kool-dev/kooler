@@ -1,0 +1,40 @@
+namespace kooler
+
+test "pre-replacement hard state retains durable voting and log positions" {
+    let old = "{\"member\":\"store-1\",\"term\":7,\"vote\":1,\"base\":128,\"last\":140,\"commit\":139}"
+    let s = std.json.decode<HardState>(old) ?? HardState { member:"invalid" }
+    assert s.member=="store-1" && s.term==7 && s.vote==1
+    assert s.base==128 && s.last==140 && s.commit==139
+    assert s.generation=="initial" && s.peer.is_empty() && !s.learner
+}
+
+test "only survivors advance one generation with a new peer identity" {
+    let next = "2-00112233445566778899aabbccddeeff"
+    let disk = HardState { member:"store-0", peer:"old" }
+    assert valid_generation(next)
+    assert !valid_generation("2-../")
+    assert survivor(disk,0,next,"initial","new")
+    assert !survivor(disk,2,next,"initial","new")
+    assert !survivor(disk,1,next,"initial","old")
+    assert !survivor(disk,1,next,"other","new")
+    disk.learner = true
+    assert !survivor(disk,1,next,"initial","new")
+}
+
+test "learner needs a current term committed checkpoint and cannot vote" {
+    let s = HardState { member:"store-2", learner:true, term:5 }
+    let req = Rpc { op:"vote",id:1,term:5,epoch:5,index:42,commit:42 }
+    assert !may_vote(s,req,0)
+    assert !promotion_snapshot(req)
+    req.op = "snapshot"
+    assert promotion_snapshot(req)
+    req.epoch = 4
+    assert !promotion_snapshot(req)
+    req.epoch = 5
+    req.commit = 41
+    assert !promotion_snapshot(req)
+    s.learner = false
+    s.generation = "2-00112233445566778899aabbccddeeff"
+    req.op = "vote"
+    assert !may_vote(s,req,0)
+}

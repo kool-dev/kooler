@@ -16,6 +16,7 @@ struct Voter {
 @derive(std.Json)
 struct Rpc {
     op: str
+    generation: str = "initial"
     term: u64
     id: u64 = 3
     index: u64 = 0
@@ -30,6 +31,7 @@ struct Answer {
     term: u64
     ok: bool = false
     want: u64 = 0
+    checkpoint: bool = false
 }
 
 fn message(slot: i32) -> str needs { Native } {
@@ -67,7 +69,8 @@ fn fresh_log(local_term: u64, local_index: u64, remote_term: u64, remote_index: 
 }
 
 fn may_vote(state: HardState, req: Rpc, last_term: u64) -> bool {
-    req.term == state.term && req.id < 3 && (state.vote == 3 || state.vote == req.id) &&
+    !state.learner && req.generation == state.generation &&
+        req.term == state.term && req.id < 3 && (state.vote == 3 || state.vote == req.id) &&
         fresh_log(last_term,state.last,req.epoch,req.index)
 }
 
@@ -91,10 +94,22 @@ fn receive_entry(req: Rpc) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
     true
 }
 
+fn promotion_snapshot(req: Rpc) -> bool {
+    req.op=="snapshot" && req.term>0 && req.epoch==req.term && req.index>0 && req.index==req.commit
+}
+
 fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    // Reject retired membership before inspecting terms or changing routes.
+    if req.generation != voter.disk.generation { return Answer { term:0 } }
     let no = Answer { term: voter.disk.term }
     if req.id >= 3 || req.id == voter.id || req.term < voter.disk.term { return no }
+    if voter.disk.learner && !promotion_snapshot(req) {
+        if req.op=="beat" || req.op=="append" || req.op=="snapshot" {
+            return Answer { term:req.term, checkpoint:true }
+        }
+        return no
+    }
     // Isolated or paused voters must not continually bump the term of a
     // healthy majority. Pre-votes never modify the durable vote or timer.
     if req.op == "preVote" {
@@ -117,7 +132,7 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     if !snapshot && !beat && req.op!="append" { return no }
     if !beat && (req.index==0 || req.epoch==0 || req.epoch>req.term) { return no }
     if snapshot && req.index>req.commit { return no }
-    follow(mut voter,req.term,req.id)?
+    if !voter.disk.learner { follow(mut voter,req.term,req.id)? }
     reset_timer(mut voter)?
     let prev = if beat || snapshot { req.index } else { req.index-1 }
     if !snapshot && (prev < voter.disk.base || prev > voter.disk.last || log_term(voter.disk,prev)? != req.previous) {
@@ -141,6 +156,7 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
             if snapshot {
                 voter.disk.base = req.index
                 voter.disk.commit = req.index
+                voter.disk.learner = false
             }
             persist(voter.disk)?
             if snapshot { sweep_log(voter.disk)? }
@@ -187,6 +203,7 @@ fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.s
         let prev = if snapshot { 0u64 } else if beat { index } else { index-1 }
         let entry = if beat { LogEntry { epoch: 0 } } else { log_entry(voter.disk,index)? }
         let req = Rpc { op: if snapshot { "snapshot" } else if beat { "beat" } else { "append" },
+            generation:voter.disk.generation.clone(),
             term: voter.disk.term,id: voter.id,index,previous: log_term(voter.disk,prev)?,
             epoch: entry.epoch,commit: voter.disk.commit,count: entry.files.len() }
         let dir = if beat { "" } else { log_dir(voter.disk,index) }
@@ -200,7 +217,15 @@ fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.s
             voter.retry[id] = Native.millis()+1000
             return false
         }
-        if reply.ok {
+        if reply.checkpoint {
+            // Only the two surviving voters can commit this term's initial
+            // entry. Never count a checkpoint request as an acknowledgement.
+            if voter.disk.commit!=voter.disk.last || log_term(voter.disk,voter.disk.commit)?!=voter.disk.term {
+                return false
+            }
+            checkpoint_log(mut voter.disk)?
+            voter.next[id] = voter.disk.base
+        } else if reply.ok {
             voter.next[id] = index+1
             if index == voter.disk.last { return true }
         } else {
@@ -235,7 +260,7 @@ fn campaign(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     follow(mut voter,voter.disk.term,3)?
     reset_timer(mut voter)?
-    let probe = Rpc { op:"preVote", id:voter.id, term:voter.disk.term+1,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }
+    let probe = Rpc { op:"preVote", generation:voter.disk.generation.clone(), id:voter.id, term:voter.disk.term+1,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }
     let eligible = for id in 0..3 {
         if id==voter.id { continue }
         let reply = contact(voter.hosts[id],probe,"",LogEntry { epoch:0 })?
@@ -247,7 +272,7 @@ fn campaign(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
     voter.disk.vote = voter.id
     persist(voter.disk)?
     reset_timer(mut voter)?
-    let ballot = Rpc { op:"vote", id:voter.id, term:voter.disk.term,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }
+    let ballot = Rpc { op:"vote", generation:voter.disk.generation.clone(), id:voter.id, term:voter.disk.term,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }
     for id in 0..3 {
         if id == voter.id { continue }
         let reply = contact(voter.hosts[id],ballot,"",LogEntry { epoch:0 })?

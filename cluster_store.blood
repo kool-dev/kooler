@@ -27,6 +27,9 @@ struct LogEntry {
 @derive(std.Json)
 struct HardState {
     member: str
+    generation: str = "initial"
+    peer: str = ""
+    learner: bool = false
     term: u64 = 0
     vote: u64 = 3
     base: u64 = 0
@@ -180,6 +183,12 @@ fn materialize(state: HardState, checkpoint: bool) needs { Native, std.sys.Fs, s
 fn compact(mut state: HardState) needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if state.commit-state.base < 128 { return }
+    checkpoint_log(mut state)?
+}
+
+fn checkpoint_log(mut state: HardState) needs { std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if state.commit == state.base { return }
     materialize(state,true)?
     let old = state.base
     state.base = state.commit

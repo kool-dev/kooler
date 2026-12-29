@@ -2,7 +2,10 @@
 
 import json
 import os
+import re
 import secrets
+import socket
+import ssl
 import subprocess
 import tempfile
 import time
@@ -84,16 +87,7 @@ def pause(*pods):
         yield
 
 
-with tempfile.TemporaryDirectory() as tmp:
-    env = dict(os.environ, KUBECONFIG=str(Path(tmp, "config")))
-    cluster = f"kooler-ha-{secrets.token_hex(4)}"
-    secret = secrets.token_hex(32)
-    config = Path(tmp, "nodes.yaml")
-    config.write_text(
-        "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n"
-        + "- role: worker\n" * 3
-    )
-    key, crt = Path(tmp, "tls.key"), Path(tmp, "tls.crt")
+def peer_secret(name):
     run(
         "openssl",
         "req",
@@ -114,6 +108,241 @@ with tempfile.TemporaryDirectory() as tmp:
         "-out",
         crt,
     )
+    kube("create", "secret", "tls", name, f"--cert={crt}", f"--key={key}")
+
+
+def scale(count):
+    kube("scale", "statefulset/storage", f"--replicas={count}")
+    if not count:
+        kube(
+            "wait",
+            "--for=delete",
+            "pod",
+            "-l",
+            "app.kubernetes.io/name=kooler",
+            "--timeout=120s",
+        )
+
+
+def pending_identity(pod):
+    end = time.monotonic() + 90
+    while time.monotonic() < end:
+        logs = subprocess.run(
+            ["kubectl", "logs", pod, "--pod-running-timeout=5s"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=12,
+        )
+        match = re.search(r"pending=(2-[0-9a-f]{32})", logs.stdout)
+        if match:
+            return match[1]
+        time.sleep(1)
+    raise AssertionError("missing replacement identity")
+
+
+@contextmanager
+def isolated_volume(plan):
+    # No Service selector or StatefulSet owner: mount the offline ordinal's
+    # volume with production settings but keep it out of discovery.
+    spec = json.loads(kube("get", "sts", "storage", "-o", "json"))["spec"]["template"][
+        "spec"
+    ]
+    spec["hostname"] = "storage-2"
+    spec["restartPolicy"] = "Never"
+    spec["volumes"].append(
+        {"name": "data", "persistentVolumeClaim": {"claimName": "data-storage-2"}}
+    )
+    for volume in spec["volumes"]:
+        if volume["name"] == "peer":
+            volume["secret"]["secretName"] = "new-peer"
+    container = spec["containers"][0]
+    container.pop("readinessProbe")
+    for field in container["env"]:
+        if field["name"] == "KOOLER_REPLACEMENT":
+            field["value"] = plan
+    pod = "isolated-volume"
+    manifest = Path(tmp, "isolated.json")
+    manifest.write_text(
+        json.dumps(
+            {"kind": "Pod", "apiVersion": "v1", "metadata": {"name": pod}, "spec": spec}
+        )
+    )
+    kube("create", "-f", manifest)
+    try:
+        yield pod
+    finally:
+        kube("delete", "pod", pod, "--timeout=90s")
+
+
+def check_learner(pod, identity):
+    kube("wait", "--for=condition=Ready", "pod/" + pod, "--timeout=90s")
+    ctx = ssl.create_default_context(cafile=str(crt))
+    ctx.load_cert_chain(crt, key)
+    with subprocess.Popen(
+        ["kubectl", "port-forward", "--address=127.0.0.1", "pod/" + pod, ":9001"],
+        env=env,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        try:
+            port = int(proc.stdout.readline().split()[2].split(":")[1])
+
+            def rpc(op, generation=identity):
+                request = json.dumps(
+                    {
+                        "op": op,
+                        "term": 1,
+                        "id": 0,
+                        "index": 42,
+                        "epoch": 1,
+                        "commit": 42,
+                        "generation": generation,
+                        "count": 1,
+                    }
+                ).encode()
+                with (
+                    socket.create_connection(("127.0.0.1", port), timeout=5) as raw,
+                    ctx.wrap_socket(raw, server_hostname="kooler-peer") as conn,
+                    conn.makefile("rb") as stream,
+                ):
+                    conn.sendall(len(request).to_bytes(4, "big") + request)
+                    size = int.from_bytes(stream.read(4), "big")
+                    assert 0 < size <= 4096
+                    reply = json.loads(stream.read(size))
+                    if not reply["want"]:
+                        assert stream.read(1) == b""
+                    return reply
+
+            assert not rpc("snapshot", "initial")["want"]
+            assert not rpc("vote")["ok"]
+            assert rpc("append")["checkpoint"]
+            # Disconnect between accepting the snapshot and receiving its files.
+            assert rpc("snapshot")["want"] == 42
+            assert not rpc("vote")["ok"]
+            learner = state(pod)
+            assert learner["learner"] and learner["last"] == 0 and learner["vote"] == 3
+            print(
+                "Learner refused votes before and after interrupted checkpoint",
+                flush=True,
+            )
+        finally:
+            proc.terminate()
+
+
+def replace_voter():
+    target = "storage-2"
+    claim = "data-" + target
+    old_uid = kube("get", "pvc", claim, "-o", "jsonpath={.metadata.uid}")
+    scale(2)
+    kube("wait", "--for=delete", "pod/" + target, "--timeout=90s")
+    peer_secret("new-peer")
+    with isolated_volume(f"2-{secrets.token_hex(16)}:initial") as pod:
+        kube(
+            "wait",
+            "--for=jsonpath={.status.phase}=Failed",
+            "pod/" + pod,
+            "--timeout=90s",
+        )
+        assert "rejected stale volume" in kube("logs", pod)
+        print(
+            "Retired PVC refused the replacement identity with fresh TLS credentials",
+            flush=True,
+        )
+    kube("delete", "pvc", claim, "--timeout=90s")
+    acknowledged = os.urandom(65539)
+    key_args = {"Bucket": bucket, "Key": "during-loss"}
+    with connect("storage-0") as s3:
+        leader = ready(s3, target)
+        saved = s3.put_object(**key_args, Body=acknowledged)
+        before = state(leader)
+    scale(3)
+    identity = pending_identity(target)
+    assert kube("get", "pvc", claim, "-o", "jsonpath={.metadata.uid}") != old_uid
+    assert (
+        kube(
+            "get", "pod", target, "-o", "jsonpath={.status.containerStatuses[0].ready}"
+        )
+        == "false"
+    )
+    print("Fresh PVC refused bootstrap; pending", identity, flush=True)
+    scale(0)
+    with isolated_volume(f"{identity}:{before['generation']}") as pod:
+        check_learner(pod, identity)
+    run(
+        "helm",
+        "upgrade",
+        "storage",
+        "deploy/kooler",
+        "--reuse-values",
+        "--set-string",
+        f"peerSecret=new-peer,replacement={identity}:{before['generation']}",
+    )
+    scale(3)
+    kube("rollout", "status", "statefulset/storage", "--timeout=180s")
+    recovered = state(target)
+    assert recovered["base"] > before["commit"], (before, recovered)
+    for pod in workers:
+        disk = state(pod)
+        assert disk["generation"] == identity and not disk["learner"]
+        assert disk["peer"] != before["peer"]
+        workers[pod] = kube("get", "pod", pod, "-o", "jsonpath={.spec.nodeName}")
+    print(
+        f"Replacement installed checkpoint {recovered['base']} after acknowledged commit {before['commit']}",
+        flush=True,
+    )
+    # Only the new member and leader get the next write. Stop the leader
+    # before resuming the stale survivor, forcing the replacement to lead.
+    with connect(target) as s3, ExitStack() as isolated:
+        current = ready(s3)
+        assert current != target
+        follower = next(p for p in workers if p not in (target, current))
+        with pause(follower):
+            s3.put_object(Bucket=bucket, Key="after-replacement", Body=b"durable")
+            isolated.enter_context(pause(current))
+        assert ready(s3, current) == target
+        assert (
+            s3.get_object(**key_args, VersionId=saved["VersionId"])["Body"].read()
+            == acknowledged
+        )
+        assert (
+            s3.get_object(Bucket=bucket, Key="after-replacement")["Body"].read()
+            == b"durable"
+        )
+        assert s3.get_object(**obj, VersionId=version)["Body"].read() == body
+        assert len(s3.list_object_versions(Bucket=bucket)["DeleteMarkers"]) == 1
+    print(
+        "Fresh PVC elected leader; acknowledged writes before, during and after voter loss survived",
+        flush=True,
+    )
+    scale(0)
+    scale(3)
+    kube("rollout", "status", "statefulset/storage", "--timeout=180s")
+    with connect(target) as s3:
+        ready(s3)
+        assert s3.get_object(**key_args)["Body"].read() == acknowledged
+        assert (
+            s3.get_object(Bucket=bucket, Key="after-replacement")["Body"].read()
+            == b"durable"
+        )
+    assert all(state(p)["generation"] == identity for p in workers)
+    print(
+        "Replacement identity and encrypted writes survived full cluster restart",
+        flush=True,
+    )
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    env = dict(os.environ, KUBECONFIG=str(Path(tmp, "config")))
+    cluster = f"kooler-ha-{secrets.token_hex(4)}"
+    secret = secrets.token_hex(32)
+    config = Path(tmp, "nodes.yaml")
+    config.write_text(
+        "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n"
+        + "- role: worker\n" * 3
+    )
+    key, crt = Path(tmp, "tls.key"), Path(tmp, "tls.crt")
     try:
         run(
             "kind",
@@ -127,7 +356,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "kindest/node:v1.34.0",
         )
         run("kind", "load", "docker-image", "--name", cluster, "kooler:local")
-        kube("create", "secret", "tls", "kooler-peer", f"--cert={crt}", f"--key={key}")
+        peer_secret("kooler-peer")
         encryption = Path(tmp, "key")
         encryption.write_bytes(os.urandom(32))
         kube("create", "secret", "generic", "test-sse", f"--from-file=key={encryption}")
@@ -281,6 +510,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(
             "HA leader failover, multipart recovery, minority refusal and rolling restart passed"
         )
+        replace_voter()
     except Exception:
         subprocess.run(
             ["kubectl", "get", "pods,pvc", "-o", "wide"],

@@ -34,6 +34,7 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
 fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let now = Native.millis()
+    if voter.disk.learner { return }
     if voter.leader != voter.id {
         if now >= voter.deadline { campaign(mut voter)? }
         return
@@ -66,6 +67,97 @@ fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
     }
 }
 
+// Use the first PEM leaf's DER, so reformatting a Secret cannot pass as
+// rotating the pinned peer identity during a membership transition.
+fn peer_fingerprint() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let pem = std.sys.Fs.read_text("/peer/tls.crt")?
+    let body = ""
+    let inside = false
+    for line in pem.lines() {
+        if line.trim()=="-----BEGIN CERTIFICATE-----" { inside=true; continue }
+        if line.trim()=="-----END CERTIFICATE-----" { break }
+        if inside { body.push(line.trim()) }
+    }
+    if body.is_empty() { fail std.sys.io(.Invalid,"peer certificate") }
+    std.enc.hex_32(std.crypto.sha256(std.enc.base64_decode_vec(body,.Standard)?))
+}
+
+fn valid_generation(name: str) -> bool {
+    name.len()==34 && (name.starts_with("0-") || name.starts_with("1-") || name.starts_with("2-")) &&
+        (try std.enc.hex_decode_vec(name[2..34])).is_ok()
+}
+
+fn survivor(state: HardState, id: u64, generation: str, previous: str, peer: str) -> bool {
+    !state.learner && state.generation==previous && previous!=generation &&
+        !generation.starts_with("$id-") && !state.peer.is_empty() && state.peer!=peer
+}
+
+fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let bootstrap = std.sys.Env.var("KOOLER_BOOTSTRAP")==.Some("1")
+    let plan = std.sys.Env.var("KOOLER_REPLACEMENT") ?? ""
+    let generation = "initial"
+    let previous = ""
+    if !plan.is_empty() {
+        let fields = plan.split(":")
+        if bootstrap || fields.len()!=2 || !valid_generation(fields[0]) ||
+            (fields[1]!="initial" && !valid_generation(fields[1])) || fields[0]==fields[1] {
+            fail std.sys.io(.Invalid,"invalid replacement plan")
+        }
+        generation = fields[0].clone()
+        previous = fields[1].clone()
+    }
+    let peer = peer_fingerprint()?
+    if !std.sys.Fs.exists("/data/.raft")? {
+        for item in std.sys.Fs.list("/data")? {
+            if item.name!=".owner" && item.name!="lost+found" && item.name!=".pending" && item.name!=".pending.tmp" {
+                fail std.sys.io(.Invalid,"expected empty claim")
+            }
+        }
+        if !bootstrap {
+            if !std.sys.Fs.exists("/data/.pending")? {
+                let bytes: [u8;16] = [0;16]
+                if Native.version(mut bytes)!=1 { fail std.sys.io(.Invalid,"replacement identity") }
+                raft_write("/data",".pending","$id-${std.enc.hex_str(bytes)}")?
+            }
+            let pending = std.sys.Fs.read_text("/data/.pending")?
+            if pending!=generation || !generation.starts_with("$id-") {
+                std.sys.Stdio.eprintln("Kooler: uninitialized $member pending=$pending")
+                fail std.sys.io(.Invalid,"replacement authorization required")
+            }
+        } else if std.sys.Fs.exists("/data/.pending")? {
+            fail std.sys.io(.Invalid,"cannot bootstrap a pending replacement")
+        }
+        std.sys.Fs.make_dir_all("/data/.raft")?
+        persist(HardState { member:member.clone(), generation:generation.clone(), peer:peer.clone(), learner:!bootstrap })?
+        sync_dir("/data")?
+    }
+    let disk = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    if disk.member!=member || disk.base>disk.commit || disk.commit>disk.last ||
+        (disk.last>0 && log_term(disk,disk.last)?==0) || (disk.learner && disk.last!=0) {
+        fail std.sys.io(.Invalid,"invalid voter state")
+    }
+    if disk.generation!=generation {
+        if !survivor(disk,id,generation,previous,peer) {
+            std.sys.Stdio.eprintln("Kooler: rejected stale volume or unchanged peer identity for $member")
+            fail std.sys.io(.Invalid,"replacement fenced")
+        }
+        disk.generation = generation.clone()
+        disk.peer = peer.clone()
+        persist(disk)?
+    } else if disk.peer!=peer {
+        // Record the current certificate on upgrades from pre-fencing stores
+        // and on coordinated certificate renewal without membership changes.
+        disk.peer = peer.clone()
+        persist(disk)?
+    }
+    if std.sys.Fs.exists("/data/.pending")? {
+        std.sys.Fs.remove("/data/.pending")?
+        sync_dir("/data")?
+    }
+    disk
+}
+
 fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let group = std.sys.Env.var("KOOLER_GROUP") ?? ""
@@ -88,18 +180,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     let lock = std.sys.Fs.open("/data/.owner",.ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
-    if !std.sys.Fs.exists("/data/.raft")? {
-        if std.sys.Env.var("KOOLER_BOOTSTRAP")!=.Some("1") { fail std.sys.io(.Invalid,"bootstrap disabled") }
-        for item in std.sys.Fs.list("/data")? {
-            if item.name!=".owner" && item.name!="lost+found" { fail std.sys.io(.Invalid,"expected empty claim") }
-        }
-        std.sys.Fs.make_dir_all("/data/.raft")?
-        persist(HardState { member:member.clone() })?
-        sync_dir("/data")?
-    }
-    let disk = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
-    if disk.member!=member || disk.base>disk.commit || disk.commit>disk.last ||
-        (disk.last>0 && log_term(disk,disk.last)?==0) { fail std.sys.io(.Invalid,"invalid voter state") }
+    let disk = open_voter(member,id)?
     sweep_log(disk)?
     let voter = Voter { id, hosts, disk }
     reset_timer(mut voter)?

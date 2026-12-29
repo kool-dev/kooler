@@ -13,7 +13,9 @@ one pod on replicated CSI storage, and an experimental three-voter HA mode.
 Both modes use the same Blood executable and Docker image. `kooler cluster`
 runs a fixed three-voter Raft group with a dedicated PVC per pod and mutual
 TLS between peers. `kooler serve` runs standalone and skips replication
-tracking until peers or a sender are configured. **Chart 0.6.0 requires fresh
+tracking until peers or a sender are configured. Chart 0.7.0 adds
+[single-voter replacement](deploy/kooler/README.md#replace-one-lost-ha-volume)
+with a maintenance window. **Chart 0.6.0 and later require fresh
 HA volumes when migrating from the experimental 0.5.0 HA format.**
 
 ## Run

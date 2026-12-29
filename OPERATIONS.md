@@ -169,7 +169,9 @@ Follow the [chart installation and recovery guide](deploy/kooler/README.md).
 The experimental `mode: ha` runs three Blood Raft voters with separate claims.
 Chart 0.6.0 changes the experimental HA storage format. Use fresh claims and
 the chart migration procedure for a 0.5.0 HA installation.
-Use its dedicated bootstrap and recovery instructions. Never run standalone
+For permanent loss of a single claim, use the [voter replacement procedure](deploy/kooler/README.md#replace-one-lost-ha-volume).
+It requires both surviving claims, fresh peer credentials and downtime.
+Never re-enable bootstrap or run standalone
 storage commands on Raft volumes or modify their working directories.
 The remaining instructions in this section cover `mode: single`.
 Use a local ReadWriteOnce volume for a single node or a replicated CSI block

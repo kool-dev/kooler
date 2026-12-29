@@ -1,4 +1,7 @@
 {{- $ha := eq .Values.mode "ha" }}
+{{- if and .Values.replacement (or (not $ha) .Values.bootstrap) }}
+{{- fail "replacement requires HA with bootstrap disabled" }}
+{{- end }}
 {{- $count := ternary 3 1 $ha }}
 {{- if and (hasKey .Values "replicas") (ne (int .Values.replicas) $count) }}
 {{- fail "mode single requires one replica and mode ha requires three" }}
@@ -134,6 +137,8 @@ spec:
               value: {{ $.Release.Name | quote }}
             - name: KOOLER_BOOTSTRAP
               value: {{ ternary "1" "0" $.Values.bootstrap | quote }}
+            - name: KOOLER_REPLACEMENT
+              value: {{ $.Values.replacement | default "" | quote }}
             {{- end }}
             - name: KOOLER_DATA
               value: /data
