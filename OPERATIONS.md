@@ -165,9 +165,10 @@ storage engine continues to store full copies on each replica.
 
 Build and push the image to your private registry. Provide an existing Secret
 containing `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` and any optional settings.
-Install with `helm upgrade --install storage deploy/kooler --set image=REGISTRY/IMAGE:TAG --set existingSecret=NAME`.
-Use a local, persistent ReadWriteOnce volume supporting the filesystem
-operations above. Each release runs one writer. Enable `replication` or
+Follow the [chart installation and recovery guide](deploy/kooler/README.md).
+Use a local ReadWriteOnce volume for a single node or a replicated CSI block
+volume with ReadWriteOncePod for multi-node recovery. Each release runs one
+writer. Enable `replication` (optional S3 mirror, independent of CSI) or
 `maintenance` to add the respective worker. Keep the service internal and
 terminate TLS upstream. Import `deploy/grafana.json` with a Prometheus source.
 

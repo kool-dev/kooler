@@ -1,4 +1,5 @@
-.PHONY: build test image console-test js-test
+.PHONY: build test image console-test js-test chart-test kubernetes-test
+
 build:
 	blood build --release -o kooler
 
@@ -29,3 +30,9 @@ js-test: build
 image: build
 	python3 tools/rootfs.py
 	docker build -t kooler:local .
+
+chart-test:
+	uv run --with pyyaml python tests/chart_test.py
+
+kubernetes-test: image
+	uv run --with boto3 python tests/kubernetes_test.py

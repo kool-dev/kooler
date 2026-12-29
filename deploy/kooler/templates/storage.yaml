@@ -1,8 +1,18 @@
+{{- if eq .Values.storageMode "replicated" }}
+{{- if not (semverCompare ">=1.29-0" .Capabilities.KubeVersion.Version) }}
+{{- fail "replicated storage requires Kubernetes 1.29+ for stable ReadWriteOncePod" }}
+{{- end }}
+{{- if not (trim .Values.storageClass) }}
+{{- fail "set storageClass to a replicated CSI block StorageClass with ReadWriteOncePod support" }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ .Release.Name }}
+  annotations: {{ .Values.serviceAnnotations | toJson }}
 spec:
+  type: ClusterIP
   selector:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/name: kooler
@@ -25,15 +35,20 @@ spec:
   template:
     metadata:
       labels: *labels
+      annotations: {{ .Values.podAnnotations | toJson }}
     spec:
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 300
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ add .Values.shutdownSeconds 15 }}
+      nodeSelector: {{ .Values.nodeSelector | toJson }}
+      tolerations: {{ .Values.tolerations | toJson }}
       imagePullSecrets: {{ .Values.imagePullSecrets | toJson }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile: {type: RuntimeDefault}
       {{- if .Values.encryptionSecret }}
       volumes:
@@ -50,6 +65,7 @@ spec:
         {{- if $enabled }}
         - name: {{ $mode }}
           image: {{ $.Values.image | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
           args: [{{ $mode | quote }}]
           securityContext:
             allowPrivilegeEscalation: false
@@ -60,6 +76,14 @@ spec:
             - secretRef:
                 name: {{ $.Values.existingSecret | quote }}
           env:
+            - name: KOOLER_DATA
+              value: /data
+            - name: KOOLER_BIND
+              value: "0.0.0.0"
+            - name: KOOLER_PORT
+              value: "9000"
+            - name: KOOLER_SHUTDOWN_SECONDS
+              value: {{ $.Values.shutdownSeconds | quote }}
             - name: KOOLER_WORKERS
               value: {{ $.Values.workers | quote }}
             {{- if $.Values.encryptionSecret }}
@@ -78,6 +102,11 @@ spec:
           ports:
             - name: s3
               containerPort: 9000
+          startupProbe:
+            tcpSocket:
+              port: s3
+            periodSeconds: 5
+            failureThreshold: 360
           readinessProbe:
             exec:
               command: ["/kooler", "health"]
@@ -90,10 +119,24 @@ spec:
     - metadata:
         name: data
       spec:
-        accessModes: [ReadWriteOnce]
+        accessModes: [{{ if eq .Values.storageMode "replicated" }}ReadWriteOncePod{{ else }}ReadWriteOnce{{ end }}]
+        volumeMode: Filesystem
         {{- if .Values.storageClass }}
         storageClassName: {{ .Values.storageClass | quote }}
         {{- end }}
         resources:
           requests:
             storage: {{ .Values.storage | quote }}
+{{- if .Values.podDisruptionBudget }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/name: kooler
+{{- end }}

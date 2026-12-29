@@ -1,0 +1,9 @@
+# Supply --set storageClass=... for an existing replicated CSI block class.
+storageMode: replicated
+podDisruptionBudget: true
+shutdownSeconds: 285
+workers: 8
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi

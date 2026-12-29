@@ -40,3 +40,16 @@ jobs:
       - run: uv run --with boto3 --with playwright python tests/console_test.py
       - run: make image
       - run: python3 tests/docker_test.py
+      - name: Validate chart and test Kubernetes pod replacement
+        run: |
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+          go install sigs.k8s.io/kind@v0.30.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          make chart-test
+          uv run --with boto3 python tests/kubernetes_test.py
+          helm package deploy/kooler --destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kooler-helm
+          path: ${{ runner.temp }}/kooler-*.tgz
+          if-no-files-found: error

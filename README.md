@@ -6,6 +6,14 @@ It listens on `127.0.0.1:9000` and stores objects under `./data` by default.
 This is a pre-production release. Review [operational limits](OPERATIONS.md)
 before storing important data.
 
+## Kubernetes
+
+The [Helm chart](deploy/kooler/README.md) supports a lightweight two-worker
+deployment and a single active writer backed by a replicated CSI volume.
+Pod replacement reuses the same claim, including bucket settings and version
+history. Service pauses during replacement. For a standalone installation,
+replication tracking stays off until peers or a sender are configured.
+
 ## Run
 
 Install Blood 0.0.23, Clang 16+, OpenSSL 3, SQLite and libcurl development

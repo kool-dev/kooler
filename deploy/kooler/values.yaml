@@ -1,13 +1,22 @@
 image: kooler:local
+imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: kooler-credentials
 encryptionSecret: ""
 storage: 100Gi
 storageClass: ""
-workers: 8
+# replicated requires an explicitly named CSI class with ReadWriteOncePod.
+storageMode: single
+workers: 4
+shutdownSeconds: 60
+nodeSelector: {}
+tolerations: []
+podAnnotations: {}
+serviceAnnotations: {}
+podDisruptionBudget: false
 replication: false
 maintenance: false
 resources:
   requests:
-    cpu: 250m
-    memory: 256Mi
+    cpu: 100m
+    memory: 128Mi
