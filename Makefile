@@ -1,4 +1,4 @@
-.PHONY: build test image console-test js-test chart-test kubernetes-test ha-test
+.PHONY: build test image console-test js-test chart-test kubernetes-test ha-test benchmark
 
 build:
 	blood build --release -o kooler
@@ -36,6 +36,9 @@ image: build
 
 ha-test: image
 	uv run --with boto3 python tests/ha_test.py
+
+benchmark: image
+	uv run --with boto3==1.45.9 python tests/benchmark.py $(BENCH_ARGS)
 
 chart-test:
 	uv run --with pyyaml python tests/chart_test.py

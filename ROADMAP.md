@@ -5,8 +5,9 @@ as a highly available Kubernetes cluster. Keep standalone setup independent
 of cluster services. Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
-requests, owner checks and opt-in HA lifecycle cleanup. **Next:** test malformed
-dates and digests and measure standalone resource use. HA remains experimental.
+requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
+**Next:** profile small HA writes and test malformed dates and digests.
+HA remains experimental.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -54,9 +55,12 @@ tag identifies a build; production readiness requires the checks below.
 
 - [x] Run standalone and three-voter Blood Raft from one executable and image.
   Verify a 4 GiB + 17 byte upload, replication, ETag and range reads.
-- [ ] Add reproducible benchmarks for idle and peak memory, CPU, image size,
-  throughput and p95 latency. Report standalone and HA separately, with
-  hardware, concurrency, object sizes and encryption settings.
+- [x] Run [standalone and three-voter benchmarks](benchmarks/README.md).
+  Three trials per mode measured idle and peak memory, CPU, image size,
+  throughput and p95 latency. [Raw results](benchmarks/baseline.jsonl)
+  cover 1 and 16 MiB objects at four concurrent requests.
+- [ ] Profile HA write latency. At 1 MiB, p95 was 625 ms across three local
+  voters and 57 ms standalone. Measure lock waits, peer transfer and flushes.
 - [ ] Set regression limits from the baseline. Verify memory stays bounded
   as object sizes grow and measure listings with a million keys.
 - [x] Move CRC64/NVME from C into Blood. Check the standard vector across

@@ -1,0 +1,345 @@
+"""Benchmark the local Linux Docker image with disposable cgroup v2 stores."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import platform
+import random
+import secrets
+import subprocess
+import tempfile
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
+from itertools import pairwise
+from pathlib import Path
+from threading import Event
+
+import boto3
+from botocore.config import Config
+
+MIB = 1024 * 1024
+BUCKET = "stream-benchmark"
+
+
+def run(*args, env=None):
+    return subprocess.check_output(args, text=True, env=env, timeout=90).strip()
+
+
+def docker(*args, **kwargs):
+    return run("docker", *args, **kwargs)
+
+
+def ready(url):
+    end = time.monotonic() + 45
+    while time.monotonic() < end:
+        try:
+            with urllib.request.urlopen(url + "/.kooler/ready", timeout=3) as response:
+                return response.headers.get("X-Kooler-Leader")
+        except OSError:
+            time.sleep(0.25)
+    raise RuntimeError(f"Kooler did not become ready at {url}")
+
+
+@contextmanager
+def deployment(image, ha, workers):
+    group = "bench-" + secrets.token_hex(6)
+    secret = secrets.token_hex(32)
+    env = dict(os.environ, KOOLER_SECRET_KEY=secret)
+    with ExitStack() as stack:
+        docker("network", "create", group)
+        stack.callback(docker, "network", "rm", group)
+        if ha:
+            # Keep the host parent private. Only its peer subdirectory is mounted.
+            peer = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "peer"
+            peer.mkdir()
+            run(
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-days",
+                "1",
+                "-subj",
+                "/CN=kooler-peer",
+                "-addext",
+                "subjectAltName=DNS:kooler-peer",
+                "-keyout",
+                peer / "tls.key",
+                "-out",
+                peer / "tls.crt",
+            )
+            peer.chmod(0o755)
+            for file in peer.iterdir():
+                file.chmod(0o644)
+        nodes, groups, urls = [], [], []
+        for i in range(3 if ha else 1):
+            name = f"{group}-{i}"
+            options = []
+            if ha:
+                options = [
+                    "--network-alias",
+                    f"{name}.{group}-headless",
+                    "-e",
+                    f"KOOLER_GROUP={group}",
+                    "-e",
+                    "KOOLER_BOOTSTRAP=1",
+                    "-v",
+                    f"{peer}:/peer:ro",
+                ]
+            node = docker(
+                "run",
+                "-d",
+                "--network",
+                group,
+                "--hostname",
+                name,
+                "--no-healthcheck",
+                "-p",
+                "127.0.0.1::9000",
+                "-v",
+                "/data",
+                "-e",
+                f"KOOLER_WORKERS={workers}",
+                "-e",
+                "KOOLER_ACCESS_KEY=bench",
+                "-e",
+                "KOOLER_SECRET_KEY",
+                *options,
+                image,
+                "cluster" if ha else "serve",
+                env=env,
+            )
+            stack.callback(docker, "rm", "-fv", node)
+            nodes.append(node)
+            urls.append("http://" + docker("port", node, "9000/tcp"))
+            pid = docker("inspect", "-f", "{{.State.Pid}}", node)
+            path = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::/")
+            cg = Path("/sys/fs/cgroup") / path
+            if not path or node not in path or not (cg / "memory.stat").exists():
+                raise RuntimeError(
+                    "Requires local Linux Docker with readable per-container cgroup v2"
+                )
+            groups.append(cg)
+        leaders = {ready(url) for url in urls}
+        if ha and (None in leaders or len(leaders) != 1):
+            raise RuntimeError(f"Unstable election: {leaders}")
+        clients = [
+            stack.enter_context(
+                closing(
+                    boto3.client(
+                        "s3",
+                        endpoint_url=url,
+                        region_name="us-east-1",
+                        aws_access_key_id="bench",
+                        aws_secret_access_key=secret,
+                        config=Config(
+                            signature_version="s3v4",
+                            s3={"addressing_style": "path"},
+                            retries={"max_attempts": 0},
+                            max_pool_connections=workers,
+                            proxies={},
+                        ),
+                    )
+                )
+            )
+            for url in urls
+        ]
+        yield clients, groups
+        if ha:
+            for _ in range(30):
+                states = [
+                    json.loads(docker("exec", n, "/kooler", "cluster-status"))
+                    for n in nodes
+                ]
+                if len({s["commit"] for s in states}) == 1 and all(
+                    s["commit"] == s["last"] for s in states
+                ):
+                    break
+                time.sleep(0.2)
+            else:
+                raise RuntimeError(f"Voters did not converge: {states}")
+            if {ready(url) for url in urls} != leaders:
+                raise RuntimeError("Leader changed during benchmark")
+            print("Converged HA commit", states[0]["commit"], flush=True)
+
+
+def counter(path, name):
+    for line in path.read_text().splitlines():
+        field, value = line.split()
+        if field == name:
+            return int(value)
+    raise ValueError(f"Missing {name} in {path}")
+
+
+def sample(groups):
+    cpu = sum(counter(g / "cpu.stat", "usage_usec") for g in groups)
+    anon = sum(counter(g / "memory.stat", "anon") for g in groups)
+    total = sum(int((g / "memory.current").read_text()) for g in groups)
+    return time.perf_counter(), cpu, anon / MIB, total / MIB
+
+
+def measure(groups, work):
+    stop = Event()
+    samples = []
+
+    def monitor():
+        while not stop.wait(0.02):
+            samples.append(sample(groups))
+
+    with ThreadPoolExecutor(1) as thread:
+        samples.append(sample(groups))
+        future = thread.submit(monitor)
+        start = time.perf_counter()
+        try:
+            timings = work()
+            elapsed = time.perf_counter() - start
+        finally:
+            stop.set()
+            future.result()
+        samples.append(sample(groups))
+
+    def cores(a, b):
+        return (b[1] - a[1]) / 1e6 / (b[0] - a[0])
+
+    # Exclude the short final interval from peak CPU to avoid tiny denominators.
+    peaks = [cores(a, b) for a, b in pairwise(samples) if b[0] - a[0] >= 0.018]
+    return timings, {
+        "seconds": elapsed,
+        "samples": len(samples),
+        "avg_cores": cores(samples[0], samples[-1]),
+        "peak_cores": max(peaks, default=cores(samples[0], samples[-1])),
+        "avg_anon_mib": sum(s[2] for s in samples) / len(samples),
+        "peak_anon_mib": max(s[2] for s in samples),
+        "avg_total_mib": sum(s[3] for s in samples) / len(samples),
+        "peak_total_mib": max(s[3] for s in samples),
+    }
+
+
+def trial(args, image, mode, repeat, emit):
+    with (
+        deployment(image, mode == "ha", args.workers) as (clients, groups),
+        ThreadPoolExecutor(args.concurrency) as pool,
+        tempfile.TemporaryDirectory() as tmp,
+    ):
+
+        def report(op, size, metrics):
+            emit({"mode": mode, "trial": repeat, "op": op, "size_mib": size, **metrics})
+
+        _, idle = measure(groups, lambda: time.sleep(3))
+        report("idle", 0, idle)
+        clients[0].create_bucket(Bucket=BUCKET)
+        for size in args.sizes:
+            path = Path(tmp, "payload")
+            digest = hashlib.sha256()
+            rng = random.Random(size)
+            with path.open("wb") as out:
+                for _ in range(size):
+                    block = rng.randbytes(MIB)
+                    digest.update(block)
+                    out.write(block)
+
+            expected = digest.digest()
+
+            def transfer(i, op, size=size, path=path, expected=expected):
+                key = f"{size}/{i}"
+                client = clients[(i + int(op == "GET")) % len(clients)]
+                start = time.perf_counter()
+                if op == "PUT":
+                    with path.open("rb") as body:
+                        client.put_object(
+                            Bucket=BUCKET, Key=key, Body=body, Metadata={"id": key}
+                        )
+                else:
+                    result = client.get_object(Bucket=BUCKET, Key=key)
+                    received = hashlib.sha256()
+                    with result["Body"] as body:
+                        while block := body.read(256 * 1024):
+                            received.update(block)
+                    if received.digest() != expected or result["Metadata"]["id"] != key:
+                        raise ValueError(f"Incorrect response for {key}")
+                return (time.perf_counter() - start) * 1000
+
+            transfer(-1, "PUT")
+            transfer(-1, "GET")
+            for op in ("PUT", "GET"):
+
+                def workload(op=op):
+                    return list(
+                        pool.map(transfer, range(args.requests), [op] * args.requests)
+                    )
+
+                latencies, metrics = measure(groups, workload)
+                latencies.sort()
+                for p in (50, 95, 99):
+                    metrics[f"p{p}_ms"] = latencies[
+                        math.ceil(len(latencies) * p / 100) - 1
+                    ]
+                metrics["mib_s"] = size * args.requests / metrics["seconds"]
+                metrics["ops_s"] = args.requests / metrics["seconds"]
+                report(op, size, metrics)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=["both", "single", "ha"], default="both")
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--concurrency", type=int, default=4)
+    parser.add_argument("--requests", type=int, default=40)
+    parser.add_argument("--sizes", type=int, nargs="+", default=[1, 16])
+    parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if (
+        min(args.workers, args.concurrency, args.requests, args.trials, *args.sizes) < 1
+        or args.requests < args.concurrency
+        or args.workers > 128
+    ):
+        parser.error("Use positive values, workers <= 128 and requests >= concurrency")
+    image = json.loads(docker("image", "inspect", "kooler:local"))[0]
+    with ExitStack() as stack:
+        output = stack.enter_context(args.output.open("x")) if args.output else None
+
+        def emit(row):
+            line = json.dumps(row, default=str)
+            print(line, flush=True)
+            if output:
+                print(line, file=output, flush=True)
+
+        emit(
+            {
+                "settings": vars(args),
+                "git": run("git", "rev-parse", "HEAD"),
+                "kernel": platform.release(),
+                "cpu": next(
+                    line.split(":")[1].strip()
+                    for line in Path("/proc/cpuinfo").read_text().splitlines()
+                    if line.startswith("model name")
+                ),
+                "docker": docker(
+                    "info",
+                    "--format",
+                    "{{.ServerVersion}} {{.NCPU}} CPUs {{.MemTotal}} bytes",
+                ),
+                "boto3": boto3.__version__,
+                "image": image["Id"],
+                "image_bytes": image["Size"],
+                "sse": False,
+                "peer_mtls": True,
+            }
+        )
+        modes = ["single", "ha"] if args.mode == "both" else [args.mode]
+        for repeat in range(1, args.trials + 1):
+            for mode in modes:
+                trial(args, image["Id"], mode, repeat, emit)
+
+
+if __name__ == "__main__":
+    main()

@@ -324,6 +324,10 @@ from the [release checklist](ROADMAP.md#1-release-verification).
 
 ## Verify
 
+See the [standalone and three-voter benchmarks](benchmarks/README.md) for
+memory, CPU, throughput and request latency. Run `make benchmark` on Linux
+to measure a local build with disposable Docker volumes.
+
 ```sh
 make test          # Blood tests, AWS CLI v2, boto3 and system tests; needs uv
 make js-test       # AWS SDK v3; needs Node 24+ and npm
