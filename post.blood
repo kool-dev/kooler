@@ -120,6 +120,12 @@ fn post_upload(req: http.Request, dir: str, bucket: str, stage: str) -> http.Res
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let form = parse_form(req, bucket)?
     if !check_policy(form) { return error_response(403, "AccessDenied") }
+    for name in form.fields.keys_view() {
+        if name.starts_with("x-amz-server-side-encryption") &&
+            (name != "x-amz-server-side-encryption" || Native.encrypted() != 1 || form.fields.lookup(name) != .Some("AES256")) {
+            return error_response(501, "NotImplemented")
+        }
+    }
     let key = form.fields.get("key") ?? ""
     if key.is_empty() || key.len() > 1024 { return error_response(400, "InvalidArgument") }
     for c in key.chars() { if c < 32 { return error_response(400, "InvalidArgument") } }
@@ -140,7 +146,8 @@ fn post_upload(req: http.Request, dir: str, bucket: str, stage: str) -> http.Res
         etag: "\"${std.enc.hex_str(std.crypto.md5(data))}\"" }
     let out = new_stage(stage)?
     defer close_file(move out)
-    std.sys.Fs.write_all(out, data)?
+    write_payload(out, data)?
+    finish_payload(out)?
     let result = publish(stage, object_path(dir, key), meta)?
     if result.status != 200 { return result }
     if !acknowledge(bucket, key)? { return error_response(503, "ServiceUnavailable") }

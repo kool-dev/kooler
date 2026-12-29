@@ -55,7 +55,7 @@ fn allowed_request(user: Identity, req: http.Request, q: Map<str, str>) -> bool 
         let start = if source.starts_with("/") { 1u64 } else { 0u64 }
         if !permits(user.Statement, "s3:GetObject", "arn:aws:s3:::${source[start..source.len()]}") { return false }
     }
-    if q.contains("delete") || q.contains("lifecycle") { return false }
+    if q.contains("delete") || q.contains("lifecycle") || q.contains("encryption") { return false }
     if q.contains("object-lock") || q.contains("legal-hold") || q.contains("retention") || q.contains("tagging") ||
         req.header("x-amz-object-lock-mode").is_some() || req.header("x-amz-object-lock-legal-hold").is_some() { return false }
     if q.contains("versioning") || q.contains("versions") || q.contains("versionId") { return false }

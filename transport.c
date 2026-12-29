@@ -7,13 +7,14 @@
 
 // The replication worker owns its request and reads only the pinned inode.
 struct source { int fd; uint64_t offset, remaining; };
+ssize_t ko_payload_read(int, uint64_t, unsigned char *, size_t);
 static size_t pull(char *ptr, size_t size, size_t nmemb, void *ctx) {
     struct source *src = ctx;
     size_t n = size * nmemb;
     if (!src->remaining) return 0;
     if (n > src->remaining) n = src->remaining;
     ssize_t got;
-    do { got = pread(src->fd, ptr, n, src->offset); } while (got < 0 && errno == EINTR);
+    do { got = ko_payload_read(src->fd, src->offset, (unsigned char *)ptr,n); } while (got < 0 && errno == EINTR);
     if (got <= 0) return CURL_READFUNC_ABORT;
     src->offset += got;
     src->remaining -= got;

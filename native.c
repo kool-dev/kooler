@@ -49,6 +49,7 @@ uint64_t ko_crc64(uint64_t previous, const unsigned char *bytes, size_t n) {
     return ~v;
 }
 
+ssize_t ko_payload_read(int, uint64_t, unsigned char *, size_t);
 // OpenSSL supplies incremental MD5 for S3 ETags. Blood's MD5 is one-shot.
 int ko_md5(int fd, uint64_t offset, uint64_t length, unsigned char *out, size_t capacity) {
     if (capacity != 16) return 0;
@@ -57,7 +58,7 @@ int ko_md5(int fd, uint64_t offset, uint64_t length, unsigned char *out, size_t 
     unsigned char buf[32768];
     int ok = EVP_DigestInit_ex(ctx, EVP_md5(), NULL);
     while (ok && length) {
-        ssize_t n = pread(fd, buf, length < sizeof buf ? length : sizeof buf, offset);
+        ssize_t n = ko_payload_read(fd, offset, buf, length < sizeof buf ? length : sizeof buf);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) { ok = 0; break; }
         ok = EVP_DigestUpdate(ctx, buf, n);

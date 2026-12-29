@@ -32,6 +32,47 @@ Budget space for old versions, parts, staged copies, headers and indexes.
 checks space during streamed writes; concurrent requests, assembly and copies
 can still consume that space. Monitor filesystem usage separately.
 
+## Payload encryption
+
+Create a separate protected key file once, on a trusted host, outside the
+storage directory. This example refuses to replace an existing key:
+
+```sh
+export KOOLER_SSE_KEY_FILE=/run/secrets/kooler-sse
+(umask 077; set -C; openssl rand 32 > "$KOOLER_SSE_KEY_FILE")
+```
+
+Keep a durable recovery copy in your secret manager before using the key.
+Mount the same 32 raw bytes for every process using this directory, including
+backup, restore and replication. In Helm, set `encryptionSecret` to a Secret
+whose `key` entry contains these bytes. Each replica may use its own key.
+Always use HTTPS for replication: the sender decrypts and the destination
+applies its own storage configuration. Require encryption on each node.
+
+Enabling the key encrypts new payloads and staged uploads, including parts.
+Headers and the SQLite catalog expose metadata, tags and object names;
+use filesystem encryption to protect those too. `GetBucketEncryption`
+reports the default for new objects. The server stores a key identifier in
+`.sse-key-id` and refuses a missing or mismatched key on subsequent starts.
+Snapshots include this identifier and ciphertext. **Losing the key loses the
+data.** Never replace the live file or remove the identifier. In-place key
+rotation is unsupported.
+
+To migrate old payloads, take and verify an independent backup, stop all
+Kooler processes sharing this directory, set the key path, then run
+`kooler encrypt` followed by `kooler verify`. Migration checks and atomically
+replaces each plaintext generation, including historical versions and staged
+multipart parts. Allow space for the largest object plus authentication tags.
+The command can resume after interruption. It cannot erase old blocks from
+filesystem snapshots, free space or previous backups.
+
+The on-disk format uses a random 32-byte salt and HMAC-SHA256 with the
+master key to derive a per-file key. OpenSSL AES-256-GCM authenticates
+64 KiB records independently using a 96-bit big-endian block index. A
+separate reserved nonce authenticates the metadata. A corrupt record aborts
+the read; clients must check that the entire response arrived. This format
+still requires independent security review.
+
 ## Access and maintenance
 
 `kooler user-add ACCESS BUCKET read|write [TTL_SECONDS]` generates a random

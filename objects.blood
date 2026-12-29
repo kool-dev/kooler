@@ -2,6 +2,7 @@ namespace kooler
 
 @derive(std.Json)
 struct Metadata {
+    encrypted: bool = false
     key: str
     size: u64
     etag: str
@@ -33,7 +34,7 @@ fn object_path(dir: str, key: str) -> str {
 }
 
 // One JSON line and the raw body share an atomic rename. Listing only reads the header.
-fn metadata(path: str) -> Metadata needs { std.sys.Fs }
+fn metadata(path: str) -> Metadata needs { std.sys.Fs, Native }
     fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     let buf = std.bytes.Bytes.new()
@@ -44,8 +45,15 @@ fn metadata(path: str) -> Metadata needs { std.sys.Fs }
     let i = 0u64
     while i < n && buf.view_of()[i] != 10 { i += 1 }
     if i == n { fail std.Malformed { at: i } }
-    let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf.view_range(0, i))?)?
+    let encrypted = buf.view_of()[0] == 33
+    if encrypted && Native.check_header(buf.view_of()) != 1 { fail std.sys.io(.Invalid, path) }
+    let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf.view_range(if encrypted { 1 } else { 0 }, i))?)?
     let length = size?
+    if meta.encrypted != encrypted || meta.size > 5497558138880 { fail std.sys.io(.Invalid, path) }
+    if encrypted {
+        if length != 16384 + meta.size + overhead(meta) { fail std.sys.io(.Invalid, path) }
+        return meta
+    }
     if length < meta.size || (length-meta.size != 16384 && length-meta.size != i+1) {
         fail std.sys.io(.Invalid, path)
     }
@@ -144,7 +152,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     if meta.deleted { return error_response(404, "NoSuchKey") }
     meta.legal = false
     meta.until = ""
-    let length = std.sys.Fs.stat(src)?.len
+    let length = std.sys.Fs.stat(src)?.len - overhead(meta)
     if length < meta.size { return error_response(500, "InternalError") }
     if req.header("x-amz-copy-source-if-match") is .Some(expected) {
         if meta.etag != expected { return error_response(412, "PreconditionFailed") }
@@ -157,6 +165,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     defer close_file(move file)
     let expected = if start_at == 0 && end_at == meta.size { meta.sha256.clone() } else { "" }
     append_range(src, file, length-meta.size+start_at, end_at-start_at, expected)?
+    finish_payload(file)?
     meta.size = end_at-start_at
     meta.sha256 = file_sha256(file, 16384, meta.size)?
     meta.key = key.clone()
@@ -224,7 +233,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     if !exists { return error_response(404, "NoSuchKey") }
     let meta = metadata(path)?
     let date = std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
-    let length = std.sys.Fs.stat(path)?.len
+    let length = std.sys.Fs.stat(path)?.len - overhead(meta)
     if meta.key != key || length < meta.size { return error_response(500, "InternalError") }
     let offset = length - meta.size
     let range = req.header("range")
@@ -235,10 +244,12 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     let status = if range.is_some() { 206u16 } else { 200u16 }
     if method == .Get {
         transfer.download = path.clone()
+        transfer.encrypted = meta.encrypted
         transfer.offset = offset+a
         transfer.length = b-a
     }
     let response = http.Response { status, content_type: meta.media.clone(), headers: "", body: .SizedEmpty(b-a) }
+    if meta.encrypted { response = response.with_header("x-amz-server-side-encryption", "AES256") }
     if meta.version != "null" || params.contains("versionId") { response = response.with_header("x-amz-version-id", meta.version) }
     if meta.tags.len() > 0 { response = response.with_header("x-amz-tagging-count", "${meta.tags.len()}") }
     if meta.legal { response = response.with_header("x-amz-object-lock-legal-hold", "ON") }

@@ -80,7 +80,7 @@ fn delete_many(req: http.Request, dir: str, stage: str) -> http.Response needs {
     xml(out)
 }
 
-fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs }
+fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let limit = std.num.parse_u64(q.get("max-uploads") ?? "1000") ?? 1001
     if limit > 1000 { return error_response(400, "InvalidArgument") }
@@ -114,7 +114,7 @@ fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs 
     xml(out)
 }
 
-fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs }
+fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let numbers = Vec.new<u64>()
     let limit = std.num.parse_u64(q.get("max-parts") ?? "1000") ?? 1001
@@ -168,10 +168,11 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     for n in numbers {
         let path = "$folder/$n"
         let part = metadata(path)?
-        let length = std.sys.Fs.stat(path)?.len
+        let length = std.sys.Fs.stat(path)?.len - overhead(part)
         if length < part.size { return error_response(500, "InternalError") }
         append_range(path, body, length-part.size, part.size, part.sha256)?
     }
+    finish_payload(body)?
     let etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${numbers.len()}\""
     let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
@@ -200,7 +201,9 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         std.sys.write_text("$pending/info", "$header\n")?
         std.sys.Fs.rename(pending, folder)?
         sync_dir(dir)?
-        return xml("<InitiateMultipartUploadResult>$fields<UploadId>$id</UploadId></InitiateMultipartUploadResult>")
+        let reply = xml("<InitiateMultipartUploadResult>$fields<UploadId>$id</UploadId></InitiateMultipartUploadResult>")
+        if Native.encrypted() == 1 { return reply.with_header("x-amz-server-side-encryption", "AES256") }
+        return reply
     }
     let id = q.get("uploadId") ?? ""
     if id.len() != 48 || (try std.enc.hex_decode_vec(id)).is_err() { return error_response(404, "NoSuchUpload") }

@@ -28,6 +28,9 @@ fn copy_tree(from_dir: str, to_dir: str, depth: u64)
         let src = "$from_dir/${entry.name}"
         let dest = "$to_dir/${entry.name}"
         if depth == 0 {
+            if entry.name == ".sse-key-id" {
+                let _ = std.sys.Fs.copy_file_with(src, dest, std.sys.CopyOptions {})?
+            }
             if entry.kind == .Dir && valid_bucket(entry.name) && std.sys.Fs.exists("$src/.created")? {
                 copy_tree(src, dest, depth+1)?
             }

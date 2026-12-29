@@ -1,6 +1,9 @@
 namespace kooler
 
 fn version_header(move reply: http.Response, saved: http.Response) -> http.Response {
+    if saved.header("x-amz-server-side-encryption") is .Some(mode) {
+        reply = reply.with_header("x-amz-server-side-encryption", mode)
+    }
     if saved.header("x-amz-version-id") is .Some(id) { return reply.with_header("x-amz-version-id", id) }
     reply
 }
@@ -88,7 +91,7 @@ fn remove_version(dir: str, key: str, id: str) -> http.Response needs { std.sys.
 }
 
 fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
-    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let prefix = q.get("prefix") ?? ""
     let marker = q.get("key-marker") ?? ""
     let version = q.get("version-id-marker") ?? ""

@@ -49,6 +49,7 @@ Optional settings:
 | `KOOLER_CORS_ORIGIN` | Single allowed browser origin, e.g. `http://localhost:5173`. Unset disables CORS. |
 | `KOOLER_WORKERS` | Prefork processes, 1–128, default 8 |
 | `KOOLER_TLS_CERT`, `KOOLER_TLS_KEY` | PEM chain and private key; set both to enable HTTPS |
+| `KOOLER_SSE_KEY_FILE` | Path to 32 raw random bytes. Encrypts new payloads with AES-256-GCM. See [key handling and migration](OPERATIONS.md#payload-encryption). |
 | `KOOLER_BUCKET_QUOTA` | Maximum current payload bytes per bucket; zero disables |
 | `KOOLER_MIN_FREE_BYTES` | Stop streamed uploads below this free-space threshold; zero disables |
 | `KOOLER_AUDIT` | Set to `1` for JSON events on stderr for requests reaching S3 dispatch |
@@ -131,7 +132,8 @@ URL as a bearer credential. URLs can be valid for up to seven days.
 - Integrity: verifies Content-MD5, SHA-256, SHA-1, CRC32, CRC32C and CRC64NVME request
   checksums. `x-kooler-sha256` reports the full stored payload digest on new
   objects. Composite S3 checksum responses are incomplete.
-- No server-side encryption, general IAM or bucket policies, automatic failover,
+- Server-side encryption with a locally managed key and `AES256` responses.
+  No KMS, SSE-C, general IAM or bucket policies, automatic failover,
   erasure coding or cluster consensus. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.
 

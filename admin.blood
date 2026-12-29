@@ -1,12 +1,12 @@
 namespace kooler
 
-fn file_sha256(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+fn file_sha256(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Fs, Native } fails { std.sys.IoError } {
     let hash = std.crypto.Sha256.new()
     let buf = std.bytes.Bytes.with_capacity(262144)
     let read = 0u64
     while read < size {
         buf.clear()
-        let n = std.sys.Fs.read_at(fd, start+read, std.num.min(size-read, 262144), mut buf)?
+        let n = read_payload(fd, start+read, std.num.min(size-read, 262144), mut buf)?
         if n == 0 { fail std.sys.io(.UnexpectedEof, "digest") }
         hash.update(buf.view_of())
         read += n
@@ -59,10 +59,10 @@ fn verify_payload(path: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, 
     if meta.deleted && meta.size == 0 { return }
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer close_file(move fd)
-    let len = std.sys.Fs.size(fd)?
+    let len = std.sys.Fs.size(fd)? - overhead(meta)
     if len < meta.size { fail std.sys.io(.Invalid, path) }
     let ok = if !meta.sha256.is_empty() {
-        file_sha256(fd, len-meta.size, meta.size)? == meta.sha256
+        (file_sha256(fd, len-meta.size, meta.size) ?? "") == meta.sha256
     } else {
         "\"${file_md5(fd, len-meta.size, meta.size)?}\"" == meta.etag
     }

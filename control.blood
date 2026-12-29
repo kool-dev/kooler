@@ -146,13 +146,15 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
     }
     // Replace the complete generation atomically, including legacy variable
     // headers, without changing the object's LastModified or version ID.
-    let length = std.sys.Fs.stat(path)?.len
+    let length = std.sys.Fs.stat(path)?.len - overhead(meta)
     let fd = new_stage(transfer.stage)?
     defer close_file(move fd)
     append_range(path, fd, length-meta.size, meta.size, meta.sha256)?
+    finish_payload(fd)?
+    meta.encrypted = Native.encrypted() == 1
     let header = std.json.encode(meta)
-    if header.len() >= 16384 { return error_response(400, "MetadataTooLarge") }
-    let _ = std.sys.Fs.write_at(fd, 0, "$header\n")?
+    if header.len() >= 16335 { return error_response(400, "MetadataTooLarge") }
+    write_header(fd, header)?
     std.sys.Fs.sync(fd, .Stable)?
     let current = path.ends_with(".obj")
     if current && Native.reserve(leaf(dir), meta.key, meta.size) != 1 { fail std.sys.io(.Invalid, path) }

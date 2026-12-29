@@ -35,6 +35,16 @@ spec:
         runAsGroup: 65532
         fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
+      {{- if .Values.encryptionSecret }}
+      volumes:
+        - name: encryption
+          secret:
+            secretName: {{ .Values.encryptionSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: key
+                path: key
+      {{- end }}
       containers:
         {{- range $mode, $enabled := dict "serve" true "replicate" .Values.replication "maintain" .Values.maintenance }}
         {{- if $enabled }}
@@ -52,9 +62,18 @@ spec:
           env:
             - name: KOOLER_WORKERS
               value: {{ $.Values.workers | quote }}
+            {{- if $.Values.encryptionSecret }}
+            - name: KOOLER_SSE_KEY_FILE
+              value: /run/kooler/key
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if $.Values.encryptionSecret }}
+            - name: encryption
+              mountPath: /run/kooler
+              readOnly: true
+            {{- end }}
           {{- if eq $mode "serve" }}
           ports:
             - name: s3

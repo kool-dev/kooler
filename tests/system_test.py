@@ -203,7 +203,7 @@ with (
                 "Content-Length: 999999\r\nExpect: 100-continue\r\n\r\n".encode()
             )
             assert b"100 Continue" in slow.recv(256)
-            slow.sendall(b"interrupted")
+            slow.sendall(b"interrupted" * 8192)
             for _ in range(100):
                 pending = list(staging.glob("*.partial"))
                 if pending and pending[0].stat().st_size > 16384:
@@ -225,7 +225,9 @@ with (
     file = next(Path(primary, bucket).glob("*.obj"))
     with file.open("r+b") as damaged:
         damaged.seek(-1, 2)
-        damaged.write(b"!")
+        last = damaged.read(1)[0]
+        damaged.seek(-1, 2)
+        damaged.write(bytes([last ^ 1]))
     result = subprocess.run(
         ["./kooler", "verify"], env=env, capture_output=True, check=False
     )

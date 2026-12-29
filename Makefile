@@ -13,6 +13,7 @@ test: build
 	uv run --with boto3 python tests/version_test.py
 	uv run --with boto3 --with requests python tests/post_test.py
 	uv run --with boto3 python tests/lifecycle_test.py
+	uv run --with boto3 python tests/encryption_test.py
 
 console-test: build
 	uv run --with boto3 --with playwright python tests/console_test.py
