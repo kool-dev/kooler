@@ -13,3 +13,6 @@ __pycache__/
 .env
 .ruff_cache/
 node_modules/
+tests/php/vendor/
+tests/terraform/.terraform/
+tests/terraform/*.tfstate*

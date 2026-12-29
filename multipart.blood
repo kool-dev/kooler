@@ -54,17 +54,24 @@ fn records(body: [u8], envelope: str, item: str) -> (Vec<Map<str, str>>, bool) f
     (rows, quiet)
 }
 
-fn delete_many(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native } fails { std.sys.IoError } {
+fn delete_many(req: http.Request, dir: str, stage: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, quiet)) = (try records(req.body_bytes(), "Delete", "Object")).ok()
         else { return error_response(400, "MalformedXML") }
     if rows.len() > 1000 { return error_response(400, "MalformedXML") }
     for row in rows {
-        if !row.contains("Key") || row.contains("VersionId") { return error_response(400, "InvalidRequest") }
+        if !row.contains("Key") || !valid_version(row.get("VersionId") ?? "null") { return error_response(400, "InvalidRequest") }
     }
     let out = "<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
     for row in rows {
         let key = row.get("Key") ?? ""
-        erase(dir, key)?
+        if row.lookup("VersionId") is .Some(id) {
+            let result = remove_version(dir, key, id)?
+            if result.status != 204 { return result }
+        } else if std.sys.Fs.exists("$dir/.versioning")? {
+            let result = delete_marker(dir, key, stage)?
+            if result.status != 204 { return result }
+        } else { erase(dir, key)? }
         if !acknowledge(leaf(dir), key)? { return error_response(503, "ServiceUnavailable") }
         if !quiet { out.push("<Deleted><Key>${escape(key)}</Key></Deleted>") }
     }
@@ -168,11 +175,11 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     let etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${numbers.len()}\""
     let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
-        sha256: file_sha256(body, 16384, total)? }
+        tags: info.tags.clone(), legal: info.legal, until: info.until.clone(), sha256: file_sha256(body, 16384, total)? }
     let result = publish(transfer.stage, object_path(dir, info.key), meta)?
     if result.status != 200 { return result }
     std.sys.Fs.remove_tree(folder)?
-    xml("<CompleteMultipartUploadResult><Bucket>$bucket</Bucket><Key>${escape(info.key)}</Key><ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>")
+    version_header(xml("<CompleteMultipartUploadResult><Bucket>$bucket</Bucket><Key>${escape(info.key)}</Key><ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>"), result)
 }
 
 fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str>, transfer: Transfer) -> http.Response
@@ -184,6 +191,8 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         let folder = "$dir/upload-$id"
         let info = Metadata { key: key.clone(), size: 0, etag: "", media: req.header("content-type") ?? "application/octet-stream",
             modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: stored_headers(req) }
+        let controls = apply_controls(req, dir, mut info)?
+        if controls.status != 200 { return controls }
         let header = std.json.encode(info)
         if header.len() >= 16384 { return error_response(400, "MetadataTooLarge") }
         let pending = "${transfer.stage}.upload"

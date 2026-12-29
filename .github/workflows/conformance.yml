@@ -19,6 +19,19 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libssl-dev libsqlite3-dev libcurl4-openssl-dev
       - run: blood pkg fetch
       - run: make test
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tests/go/go.mod
+          cache-dependency-path: tests/go/go.sum
+      - run: uv run --with boto3 python tests/clients.py go
+      - name: Ceph S3 compatibility subset
+        env:
+          S3_TESTS: ${{ runner.temp }}/s3-tests
+        run: |
+          git init "$S3_TESTS"
+          git -C "$S3_TESTS" fetch --depth=1 https://github.com/ceph/s3-tests.git 5b3987116eca0b4b8fa57d6b10f3db57bab196b6
+          git -C "$S3_TESTS" checkout FETCH_HEAD
+          uv run --with boto3 python tests/clients.py ceph
       - uses: actions/setup-node@v4
         with:
           node-version: 24

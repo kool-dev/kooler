@@ -1,16 +1,17 @@
 # Kooler
 
 Kooler is a Linux S3-compatible storage server written in Blood. It streams object
-data to local disk and supports optional asynchronous replication to another node.
+data to local disk and supports single-writer replication to multiple nodes.
 It listens on `127.0.0.1:9000` and stores objects under `./data` by default.
 This is a pre-production release. Review [operational limits](OPERATIONS.md)
 before storing important data.
 
 ## Run
 
-Install Blood 0.0.23, Clang 16+, and the OpenSSL development headers
-(`libssl-dev` on Debian). A small C binding handles Linux process supervision,
-socket timeouts, shared counters and streaming OpenSSL MD5 for S3 ETags.
+Install Blood 0.0.23, Clang 16+, OpenSSL 3, SQLite and libcurl development
+headers (`libssl-dev libsqlite3-dev libcurl4-openssl-dev` on Ubuntu 24.04).
+Native bindings handle process supervision, socket timeouts, shared counters,
+checksums, TLS, catalog transactions and signed replication transport.
 
 ```sh
 blood pkg fetch
@@ -46,6 +47,12 @@ Optional settings:
 | `KOOLER_METRICS_TOKEN` | Optional bearer token for Prometheus; SigV4 authentication also works. |
 | `KOOLER_DOMAIN` | Lowercase hostname without a port, e.g. `storage.test`, to accept `bucket.storage.test` in addition to path-style requests. Configure DNS separately. |
 | `KOOLER_CORS_ORIGIN` | Single allowed browser origin, e.g. `http://localhost:5173`. Unset disables CORS. |
+| `KOOLER_WORKERS` | Prefork processes, 1–128, default 8 |
+| `KOOLER_TLS_CERT`, `KOOLER_TLS_KEY` | PEM chain and private key; set both to enable HTTPS |
+| `KOOLER_BUCKET_QUOTA` | Maximum current payload bytes per bucket; zero disables |
+| `KOOLER_MIN_FREE_BYTES` | Stop streamed uploads below this free-space threshold; zero disables |
+| `KOOLER_AUDIT` | Set to `1` for JSON events on stderr for requests reaching S3 dispatch |
+| `KOOLER_PEERS`, `KOOLER_WRITE_QUORUM` | Replica destinations and minimum acknowledgements including the primary; see [operations](OPERATIONS.md) |
 
 ## Operations
 
@@ -53,9 +60,15 @@ Optional settings:
 ./kooler health    # probe the running local server and its staging directory
 ./kooler stats     # count committed buckets, objects and payload bytes
 ./kooler verify    # read and verify each committed object; nonzero exit on error
+./kooler user-add app example write 3600  # prints credentials; keep output private
+./kooler user-list
+./kooler user-remove app
+./kooler backup /mnt/backups/kooler-001
+KOOLER_DATA=/mnt/new-store ./kooler restore /mnt/backups/kooler-001
+./kooler maintain --once
 ```
 
-`stats` and `verify` use `KOOLER_DATA` and hold a shared lock that delays writes.
+`stats`, `verify`, backup and maintenance hold exclusive locks during their scans.
 See [OPERATIONS.md](OPERATIONS.md) for replication, monitoring and recovery.
 
 ## Use an existing S3 client
@@ -99,20 +112,26 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   ETags, `If-Match` and `If-None-Match` on ordinary object requests, user
   metadata, common content headers and signed download response overrides.
 - Listings: ListObjects and ListObjectsV2 with prefix, delimiter, URL encoding,
-  markers and continuation tokens. Each listing scans the bucket's metadata.
+  markers and continuation tokens. SQLite indexes current keys. Version
+  listings scan the filesystem.
+- Bucket and object tags, versioning, delete markers, prefix lifecycle rules,
+  legal holds and per-version COMPLIANCE retention on lock-enabled buckets.
+  These features have partial S3 coverage and no compliance certification.
+- SigV4 browser POST using the primary credential, exact and prefix conditions
+  and content length ranges. The file must come last. The whole form must fit
+  in 4 MiB; use presigned PUT or multipart for larger files.
 - Multipart: initiate, upload or replace parts, copy part ranges, paginate uploads and parts, complete
   and abort. Uploads survive restarts. Abort unfinished uploads to free disk space.
 - Limits: **4 GiB minus one byte per streamed PUT**, **5 TiB per multipart
   object** in the implementation, 10,000 parts, 5 MiB minimum except the last.
   These are protocol limits, not tested capacity claims. Control bodies are
-  buffered up to 4 MiB. HTTP chunked transfer is supported; AWS `aws-chunked`
-  encoding, signed streaming payloads and trailing checksums are unsupported.
-- Integrity: verifies Content-MD5, SHA-256, SHA-1, CRC32 and CRC32C request
+  buffered up to 4 MiB. Supports HTTP chunked transfer, AWS `aws-chunked`
+  encoding, signed streaming payloads and trailing checksums.
+- Integrity: verifies Content-MD5, SHA-256, SHA-1, CRC32, CRC32C and CRC64NVME request
   checksums. `x-kooler-sha256` reports the full stored payload digest on new
-  objects. Composite S3 checksum responses and CRC64NVME are incomplete.
-- One credential pair, plain HTTP, no IAM, native TLS, server-side encryption,
-  versioning, lifecycle rules, object locks, presigned POST forms or cluster
-  consensus. Error semantics, multipart listing filters and optional headers
+  objects. Composite S3 checksum responses are incomplete.
+- No server-side encryption, general IAM or bucket policies, automatic failover,
+  erasure coding or cluster consensus. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.
 
 ## Verify
@@ -123,6 +142,11 @@ make js-test       # AWS SDK v3; needs Node 24+ and npm
 make console-test  # Playwright; needs Chromium on PATH or installed by Playwright
 make image
 python3 tests/docker_test.py
+uv run --with boto3 python tests/load.py --objects 10000
+composer install --working-dir=tests/php --no-plugins --no-scripts
+uv run --with boto3 python tests/clients.py go php rclone terraform
+# Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
+uv run --with boto3 python tests/clients.py ceph
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

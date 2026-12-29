@@ -8,9 +8,11 @@ from pathlib import Path
 from s3 import bucket, obj, server
 
 
-def send(directory, urls, success=True):
+def send(directory, urls, success=True, resync=False):
     peers = [{"url": url, "access": "local", "secret": "test-secret"} for url in urls]
     env = dict(os.environ, KOOLER_DATA=directory, KOOLER_PEERS=json.dumps(peers))
+    if resync:
+        env["KOOLER_RESYNC"] = "1"
     status = subprocess.run(
         ["./kooler", "replicate", "--once"], env=env, check=False, timeout=30
     )
@@ -24,10 +26,18 @@ with (
 ):
     with server(src) as (primary, _), server(dst) as (replica, url):
         primary.create_bucket(Bucket=bucket)
-        primary.put_object(**obj, Body=b"replicated", Metadata={"original": "yes"})
+        primary.put_object(
+            **obj, Body=b"replicated", Metadata={"original": "yes"}, Tagging="a=b%20c"
+        )
         send(src, [url])
         assert replica.get_object(**obj)["Body"].read() == b"replicated"
         assert replica.head_object(**obj)["Metadata"]["original"] == "yes"
+        assert replica.get_object_tagging(**obj)["TagSet"] == [
+            {"Key": "a", "Value": "b c"}
+        ]
+        replica.delete_object(**obj)
+        send(src, [url], resync=True)
+        assert replica.get_object(**obj)["Body"].read() == b"replicated"
         with server(third) as (node, address):
             send(src, [url, address])
             assert node.get_object(**obj)["Body"].read() == b"replicated"

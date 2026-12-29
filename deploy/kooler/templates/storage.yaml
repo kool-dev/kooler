@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/name: kooler
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: 1
+  serviceName: {{ .Release.Name }}
+  selector:
+    matchLabels: &labels
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/name: kooler
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 300
+      imagePullSecrets: {{ .Values.imagePullSecrets | toJson }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        {{- range $mode, $enabled := dict "serve" true "replicate" .Values.replication "maintain" .Values.maintenance }}
+        {{- if $enabled }}
+        - name: {{ $mode }}
+          image: {{ $.Values.image | quote }}
+          args: [{{ $mode | quote }}]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources: {{ $.Values.resources | toJson }}
+          envFrom:
+            - secretRef:
+                name: {{ $.Values.existingSecret | quote }}
+          env:
+            - name: KOOLER_WORKERS
+              value: {{ $.Values.workers | quote }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          {{- if eq $mode "serve" }}
+          ports:
+            - name: s3
+              containerPort: 9000
+          readinessProbe:
+            exec:
+              command: ["/kooler", "health"]
+            timeoutSeconds: 5
+            periodSeconds: 10
+          {{- end }}
+        {{- end }}
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- if .Values.storageClass }}
+        storageClassName: {{ .Values.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage | quote }}

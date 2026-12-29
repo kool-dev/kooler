@@ -9,6 +9,11 @@ struct Metadata {
     modified: str
     headers: Map<str, str>
     sha256: str = ""
+    version: str = "null"
+    deleted: bool = false
+    tags: Map<str, str> = Map.new<str, str>()
+    legal: bool = false
+    until: str = ""
 }
 
 fn stored_headers(req: http.Request) -> Map<str, str> {
@@ -48,7 +53,7 @@ fn metadata(path: str) -> Metadata needs { std.sys.Fs }
 }
 
 fn put_object(req: http.Request, path: str, key: str, transfer: Transfer) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if req.header("x-amz-copy-source").is_some() || (req.header("content-encoding") == .Some("aws-chunked") &&
         !stream_mode(req.header("x-amz-content-sha256") ?? "")) {
         return error_response(501, "NotImplemented")
@@ -60,6 +65,35 @@ fn put_object(req: http.Request, path: str, key: str, transfer: Transfer) -> htt
         headers: stored_headers(req),
         sha256: transfer.sha256.clone(),
     }
+    let controls = apply_controls(req, std.path.parent(path) ?? "", mut meta)?
+    if controls.status != 200 { return controls }
+    return finish_put(req, transfer, path, meta)?
+}
+
+fn apply_controls(req: http.Request, dir: str, mut meta: Metadata) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    if req.header("x-amz-tagging") is .Some(tags) {
+        meta.tags = parse_query(tags)?
+        if !valid_tags(meta.tags, 10) { return error_response(400, "InvalidTag") }
+    }
+    if req.header("x-amz-object-lock-mode").is_some() || req.header("x-amz-object-lock-retain-until-date").is_some() ||
+        req.header("x-amz-object-lock-legal-hold").is_some() {
+        if !std.sys.Fs.exists("$dir/.object-lock")? { return error_response(400, "InvalidRequest") }
+        let hold = req.header("x-amz-object-lock-legal-hold") ?? "OFF"
+        if hold != "ON" && hold != "OFF" { return error_response(400, "InvalidArgument") }
+        meta.legal = hold == "ON"
+        if req.header("x-amz-object-lock-mode").is_some() || req.header("x-amz-object-lock-retain-until-date").is_some() {
+            if req.header("x-amz-object-lock-mode") != .Some("COMPLIANCE") { return error_response(501, "NotImplemented") }
+            let until = std.time.parse_rfc3339(req.header("x-amz-object-lock-retain-until-date") ?? "")?
+            if until.ns <= std.sys.Clock.wall().ns { return error_response(400, "InvalidArgument") }
+            meta.until = std.time.format_rfc3339(until)
+        }
+    }
+    http.Response.empty(200)
+}
+
+fn finish_put(req: http.Request, transfer: Transfer, path: str, meta: Metadata) -> http.Response
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let result = publish(transfer.stage, path, meta)?
     if !transfer.trailer.is_empty() { result = result.with_header(transfer.trailer, transfer.checksum) }
     for name in ["x-amz-checksum-crc32", "x-amz-checksum-crc32c", "x-amz-checksum-sha256", "x-amz-checksum-sha1", "x-amz-checksum-crc64nvme"] {
@@ -88,15 +122,28 @@ fn byte_range(spec: str, size: u64) -> Option<(u64, u64)> {
 fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Transfer, part: bool) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = req.header("x-amz-copy-source") ?? ""
-    if source.contains("?") { return error_response(501, "NotImplemented") }
-    let raw = std.text.from_utf8(std.enc.percent_decode_bytes(source)?)?
+    let split = source.find("?") ?? source.len()
+    let raw = std.text.from_utf8(std.enc.percent_decode_bytes(source[0..split])?)?
     let start = if raw.starts_with("/") { 1u64 } else { 0u64 }
     let end = raw.find_from("/", start) ?? raw.len()
     let bucket = raw[start..end].clone()
     if !valid_bucket(bucket) || end == raw.len() { return error_response(400, "InvalidArgument") }
-    let src = object_path("$base/$bucket", raw[end+1..raw.len()].clone())
+    let source_key = raw[end+1..raw.len()].clone()
+    let src = object_path("$base/$bucket", source_key)
+    if split < source.len() {
+        let query = parse_query(source[split+1..source.len()].clone())?
+        let id = query.get("versionId") ?? ""
+        if query.len() != 1 || !valid_version(id) { return error_response(400, "InvalidArgument") }
+        if !std.sys.Fs.exists(src)? || metadata(src)?.version != id {
+            src = "${history("$base/$bucket", source_key)}/$id.ver"
+            if !std.sys.Fs.exists(src)? { return error_response(404, "NoSuchVersion") }
+        }
+    }
     if !std.sys.Fs.exists(src)? { return error_response(404, "NoSuchKey") }
     let meta = metadata(src)?
+    if meta.deleted { return error_response(404, "NoSuchKey") }
+    meta.legal = false
+    meta.until = ""
     let length = std.sys.Fs.stat(src)?.len
     if length < meta.size { return error_response(500, "InternalError") }
     if req.header("x-amz-copy-source-if-match") is .Some(expected) {
@@ -119,17 +166,42 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
         meta.headers = stored_headers(req)
         meta.media = req.header("content-type") ?? "application/octet-stream"
     }
+    if !part {
+        if req.header("x-amz-tagging-directive") == .Some("REPLACE") { meta.tags = Map.new<str, str>() }
+        let controls = apply_controls(req, std.path.parent(dest) ?? "", mut meta)?
+        if controls.status != 200 { return controls }
+    }
     let saved = publish(transfer.stage, dest, meta)?
     if saved.status != 200 { return saved }
     let tag = if part { "CopyPartResult" } else { "CopyObjectResult" }
-    xml("<$tag><ETag>${escape(meta.etag)}</ETag><LastModified>${meta.modified}</LastModified></$tag>")
+    let response = xml("<$tag><ETag>${escape(meta.etag)}</ETag><LastModified>${meta.modified}</LastModified></$tag>")
+    if meta.version != "null" { response = response.with_header("x-amz-copy-source-version-id", meta.version) }
+    version_header(move response, saved)
 }
 
-fn object(req: http.Request, base: str, dir: str, key: str, mut transfer: Transfer) -> http.Response
+fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str>, mut transfer: Transfer) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = object_path(dir, key)
     let method = req.method()
+    let control = params.contains("tagging") || params.contains("retention") || params.contains("legal-hold")
+    if params.lookup("versionId") is .Some(id) {
+        if !valid_version(id) { return error_response(400, "InvalidArgument") }
+        if !control && method == .Delete { return remove_version(dir, key, id)? }
+        if !control && method != .Get && method != .Head { return error_response(400, "InvalidRequest") }
+        if !std.sys.Fs.exists(path)? || metadata(path)?.version != id {
+            path = "${history(dir, key)}/$id.ver"
+            if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchVersion") }
+        }
+    }
+    if control { return update_control(req, dir, path, params, transfer)? }
     let exists = std.sys.Fs.exists(path)?
+    if exists && metadata(path)?.deleted {
+        if method == .Get || method == .Head {
+            return error_response(if params.contains("versionId") { 405 } else { 404 }, "NoSuchKey")
+                .with_header("x-amz-delete-marker", "true").with_header("x-amz-version-id", metadata(path)?.version)
+        }
+        exists = false
+    }
     if req.header("if-match") is .Some(expected) {
         if !exists || (expected != "*" && metadata(path)?.etag != expected) { return error_response(412, "PreconditionFailed") }
     }
@@ -144,6 +216,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, mut transfer: Transf
         return put_object(req, path, key, transfer)?
     }
     if method == .Delete {
+        if std.sys.Fs.exists("$dir/.versioning")? { return delete_marker(dir, key, transfer.stage)? }
         erase(dir, key)?
         return http.Response.no_content()
     }
@@ -166,6 +239,13 @@ fn object(req: http.Request, base: str, dir: str, key: str, mut transfer: Transf
         transfer.length = b-a
     }
     let response = http.Response { status, content_type: meta.media.clone(), headers: "", body: .SizedEmpty(b-a) }
+    if meta.version != "null" || params.contains("versionId") { response = response.with_header("x-amz-version-id", meta.version) }
+    if meta.tags.len() > 0 { response = response.with_header("x-amz-tagging-count", "${meta.tags.len()}") }
+    if meta.legal { response = response.with_header("x-amz-object-lock-legal-hold", "ON") }
+    if !meta.until.is_empty() {
+        response = response.with_header("x-amz-object-lock-mode", "COMPLIANCE")
+            .with_header("x-amz-object-lock-retain-until-date", meta.until)
+    }
     if !meta.sha256.is_empty() { response = response.with_header("x-kooler-sha256", meta.sha256) }
     response = response.with_header("Content-Security-Policy", "sandbox; default-src 'none'")
         .with_header("X-Content-Type-Options", "nosniff")

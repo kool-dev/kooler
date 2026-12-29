@@ -1,6 +1,8 @@
 namespace kooler
 
 shareable extern service Native {
+    fn version(mut id: [u8]) -> i32 = "ko_version"
+    fn link(src: [u8], dest: [u8]) -> i32 = "ko_link"
     fn seed(id: [u8]) -> i32 = "ko_seed"
     fn changes(after: u64, mut out: [u8]) -> i32 = "ko_changes"
     fn ack(seq: u64) -> i32 = "ko_ack"
@@ -84,7 +86,17 @@ fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native } fails 
 
 // Keep the existing JSON-line format. Reserve the first 16 KiB for metadata;
 // legacy objects still locate their payload by subtracting size from file length.
-fn publish(stage: str, path: str, meta: Metadata) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let folder = std.path.parent(path) ?? "."
+    let versioned = path.ends_with(".obj") && std.sys.Fs.exists("$folder/.versioning")?
+    let meta = input.clone()
+    meta.version = "null"
+    if versioned && std.sys.Fs.read_text("$folder/.versioning")? == "Enabled" {
+        let id: [u8; 16] = [0; 16]
+        if Native.version(mut id) != 1 { fail std.sys.io(.Invalid, "version ID") }
+        meta.version = std.enc.hex_str(id)
+    }
     let header = std.json.encode(meta)
     if header.len() >= 16384 { return error_response(400, "MetadataTooLarge") }
     let file = std.sys.Fs.open(stage, .ReadWriteNoFollow)?
@@ -92,19 +104,37 @@ fn publish(stage: str, path: str, meta: Metadata) -> http.Response needs { std.s
     if std.sys.Fs.size(file)? != 16384 + meta.size { return error_response(500, "InternalError") }
     let _ = std.sys.Fs.write_at(file, 0, "$header\n")?
     std.sys.Fs.sync(file, .Stable)?
-    let folder = std.path.parent(path) ?? "."
     let bucket = leaf(folder)
     if path.ends_with(".obj") {
         let ok = Native.reserve(bucket, meta.key, meta.size)
         if ok == 0 { return error_response(403, "QuotaExceeded") }
         if ok < 0 { fail std.sys.io(.Invalid, "catalog reservation") }
+        if versioned && std.sys.Fs.exists(path)? {
+            let previous = metadata(path)?
+            if previous.version != "null" || meta.version != "null" {
+                let archive = history(folder, meta.key)
+                std.sys.Fs.make_dir_all(archive)?
+                if Native.link(path, "$archive/${previous.version}.ver") != 1 { fail std.sys.io(.Invalid, path) }
+                sync_dir(archive)?
+                sync_dir(folder)?
+            }
+        }
     }
     std.sys.Fs.rename(stage, path)?
     sync_dir(folder)?
-    if path.ends_with(".obj") && Native.record(bucket, meta.key, header, meta.size, 0) != 1 {
+    if versioned && meta.version == "null" {
+        let archive = history(folder, meta.key)
+        if std.sys.Fs.exists("$archive/null.ver")? {
+            std.sys.Fs.remove("$archive/null.ver")?
+            sync_dir(archive)?
+        }
+    }
+    if path.ends_with(".obj") && Native.record(bucket, meta.key, if meta.deleted { "" } else { header.clone() }, meta.size, 0) != 1 {
         fail std.sys.io(.Invalid, "catalog update")
     }
-    http.Response.empty(200).with_header("ETag", meta.etag)
+    let response = http.Response.empty(200).with_header("ETag", meta.etag)
+    if versioned { response = response.with_header("x-amz-version-id", meta.version) }
+    response
 }
 
 fn leaf(path: str) -> str {
@@ -137,6 +167,7 @@ fn prepare_catalog(base: str, force: bool) needs { std.sys.Fs, std.sys.Stdio, Na
             if !item.name.ends_with(".obj") { continue }
             let path = "$folder/${item.name}"
             let meta = metadata(path)?
+            if meta.deleted { continue }
             if object_path(folder, meta.key) != path ||
                 Native.record(dir.name, meta.key, std.json.encode(meta), meta.size, 1) != 1 {
                 fail std.sys.io(.Invalid, path)

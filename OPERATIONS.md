@@ -5,7 +5,7 @@
 Use a dedicated local Linux filesystem supporting `flock`, `fsync` and atomic
 rename. Never share a data directory between nodes, mount new filesystems
 inside it, or allow untrusted users to create symlinks there. One supervisor
-holds `.owner`. It starts eight workers and exits with an error if a worker
+holds `.owner`. It starts eight workers by default and exits with an error if a worker
 dies unexpectedly. Run under a supervisor with restart on failure. Compose
 includes a restart policy. On SIGTERM workers stop accepting requests and
 finish active transfers; allow enough time for your largest copy or assembly.
@@ -19,16 +19,60 @@ Existing v0.1 files remain readable. Verification uses MD5 for old single-part
 objects; old multipart ETags cannot verify a whole file. Re-upload those from
 a trusted copy to populate SHA-256.
 
-The eight workers handle one HTTP/1.1 request per connection. A shared lock
-allows concurrent readers. A global exclusive lock serializes mutations,
-including multipart assembly and server-side copies. Large assemblies delay
-other requests. List requests scan bucket metadata. Budget space for the old
-object, all parts, and a complete new copy during assembly. There is no
-automatic expiry of uploads, quota enforcement or metadata index.
+Each worker handles one connection at a time, up to 100 requests with a
+350 ms idle wait between requests. Bucket and key locks allow independent
+writes; namespace changes and copies take a global lock. The SQLite WAL
+catalog records intent before publication and indexes the current keys.
+Restart after an interrupted catalog update to trigger recovery. Run
+`kooler reindex` with the server stopped to rebuild from object files.
+Preserve the database and WAL for the replication queue.
+
+Budget space for old versions, parts, staged copies, headers and indexes.
+`KOOLER_BUCKET_QUOTA` counts current payload bytes only. `KOOLER_MIN_FREE_BYTES`
+checks space during streamed writes; concurrent requests, assembly and copies
+can still consume that space. Monitor filesystem usage separately.
+
+## Access and maintenance
+
+`kooler user-add ACCESS BUCKET read|write [TTL_SECONDS]` generates a random
+secret. A TTL of 1–86400 also generates a required session token. Write access
+includes read and delete. Scoped users cannot administer buckets, bulk delete,
+or manage versions, tags and locks. Protect `.users.json` as plaintext secrets.
+`user-remove ACCESS` revokes future requests. Set both `KOOLER_TLS_CERT` and
+`KOOLER_TLS_KEY` for TLS 1.2 or later. Restart after replacing certificates.
+`KOOLER_AUDIT=1` logs status and a hashed target at dispatch; early authentication
+failures and final transfer outcomes are outside these events.
+
+Run `kooler maintain` separately with the same data and replication settings
+as the server. It runs immediately and every `KOOLER_SCRUB_SECONDS` (86400).
+It removes incomplete uploads idle for `KOOLER_UPLOAD_TTL_SECONDS` (604800;
+zero disables this default), runs lifecycle expiration and verifies payloads
+including version history. Use `--once` for cron. Lifecycle rules support
+prefix filters, Expiration Days and AbortIncompleteMultipartUpload
+DaysAfterInitiation, evaluated at UTC day boundaries. Versioned expiry adds
+a delete marker. Protected objects are skipped. There are no storage-class
+transitions or automatic noncurrent-version deletions. Maintenance exits
+on error; monitor its exit status and schedule scans outside peak traffic.
+
+`kooler backup PATH` copies bucket files and history into a new directory
+and verifies payloads before publication. `KOOLER_DATA=NEW kooler restore PATH`
+requires a nonexistent destination. A failed copy can leave a `.partial`
+directory. Back up credentials separately. Snapshots exclude pending uploads,
+the catalog and replication state. First startup rebuilds the catalog.
+
+## Kubernetes and Grafana
+
+Build and push the image to your private registry. Provide an existing Secret
+containing `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` and any optional settings.
+Install with `helm upgrade --install storage deploy/kooler --set image=REGISTRY/IMAGE:TAG --set existingSecret=NAME`.
+Use a local, persistent ReadWriteOnce volume supporting the filesystem
+operations above. Each release runs one writer. Enable `replication` or
+`maintenance` to add the respective worker. Keep the service internal and
+terminate TLS upstream. Import `deploy/grafana.json` with a Prometheus source.
 
 ## Exposure and monitoring
 
-Keep the server on a private network. Terminate TLS at a trusted proxy,
+Keep the server on a private network. If terminating TLS at a trusted proxy,
 preserve the exact `Host`, escaped path and query string for SigV4, and
 disable request and response buffering for large objects. Configure connection
 and request rate limits upstream. Exclude credentials, signatures and
@@ -54,7 +98,30 @@ and `kooler_io_errors_total`, readiness, free space and inodes. I/O failures
 can also reflect a client disconnect. `kooler_received_bytes_total` includes
 control request bodies. `kooler_sent_object_bytes_total` counts file downloads.
 
-## Replicate a bucket
+## Native replication
+
+Configure only the primary and its sender with the same `KOOLER_PEERS`, a
+JSON array like `[{"url":"https://replica.example.test","access":"writer","secret":"REPLACE"}]`.
+Supply it through a secret manager. Use `KOOLER_PEER_CA` for a private CA.
+Use dedicated targets with no other writers. Never configure circular peers.
+Start `kooler replicate` separately against the primary data directory after
+initialization. `--once` drains one pass and exits nonzero on failed delivery.
+New peer sets trigger a backfill. `KOOLER_RESYNC=1 kooler replicate --once`
+replays every current object, overwriting matching destination keys.
+The queue coalesces changes by key, including deletions; it is populated even
+without a sender. Watch `kooler_replication_pending` on the primary.
+
+The default `KOOLER_WRITE_QUORUM=1` acknowledges local publication.
+Set it to 2 for at least one synchronous remote acknowledgement. The primary
+attempts all peers sequentially. **A 503 may follow a committed write**.
+Read back and check the digest or version before retrying. Run the sender
+for failed deliveries. Only current objects up to 4 GiB minus one byte can
+be sent. Larger objects remain queued. History, retention, legal holds,
+empty buckets and bucket settings do not replicate. A replica is unsuitable
+as an independent retention archive. Adding a peer does not purge older
+destination-only keys. Synchronous acknowledgements do not provide consensus.
+
+## Optional Python bucket mirror
 
 Run a second server on a separate host and disk. Use separate keys and
 private HTTPS endpoints. Run the optional Python replication worker on a
@@ -85,9 +152,9 @@ multipart uploads, ETags and modification times are not replicated.
 
 ## Failure and recovery
 
-Replication is asynchronous. A successful primary write can still be lost
-if the primary fails before the next pass. No quorum, leader election,
-automatic failover, erasure coding or split-brain protection is provided.
+With asynchronous replication, a successful primary write can still be lost
+if the primary fails before the next pass. There is no leader election,
+automatic failover, erasure coding or split-brain protection.
 
 1. Stop replication and fence the old primary from all writers. Confirm
    that it cannot accept writes before promoting another node.

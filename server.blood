@@ -231,11 +231,16 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         return send_reply(peer, handle(req, params, mut transfer), false)?
     }
     let ctx = StreamAuth {}
-    if !authenticate(req, params, mut ctx) {
+    if !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
         return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
     }
     let transfer = Transfer { stage: stage.clone() }
-    let stream = head.method == .Put && req.header("x-amz-copy-source").is_none()
+    let target = request_path(req) ?? ""
+    let components = target.split("/")
+    let bucket = if components.len() > 1 { components[1].clone() } else { "" }
+    let object_request = valid_bucket(bucket) && target.len() > bucket.len()+2
+    let stream = head.method == .Put && object_request && req.header("x-amz-copy-source").is_none() &&
+        !params.contains("tagging") && !params.contains("acl") && !params.contains("retention") && !params.contains("legal-hold")
     let out: Option<std.os.Fd> = if stream {
         let .Some(file) = (try new_stage(stage)).ok() else {
             return send_reply(peer, error_response(500, "InternalError"), head_only)?
@@ -254,10 +259,6 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer close_file(move lock)
     // Global, bucket, object in that order. Cross-bucket copies and namespace
     // changes take the global lock alone to avoid inverted lock ordering.
-    let target = request_path(req) ?? ""
-    let components = target.split("/")
-    let bucket = if components.len() > 1 { components[1].clone() } else { "" }
-    let object_request = valid_bucket(bucket) && target.len() > bucket.len()+2
     let exclusive = req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete))
     std.sys.Fs.lock(lock, if exclusive { .Exclusive } else { .Shared })?
@@ -270,6 +271,12 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer close_file(move key_lock)
     std.sys.Fs.lock(key_lock, if head.method == .Get || head_only { .Shared } else { .Exclusive })?
     let reply = handle(req, params, mut transfer)
+    if std.sys.Env.var("KOOLER_AUDIT") == .Some("1") {
+        let audit = Audit { time: std.time.format_rfc3339(std.sys.Clock.wall()),
+            method: std.text.show(head.method), bucket: bucket.clone(), target_hash: key_hash.clone(),
+            status: reply.status, received: transfer.size, response_bytes: transfer.length }
+        std.sys.Stdio.eprintln(std.json.encode(audit))
+    }
     if transfer.download.is_empty() {
         std.sys.Fs.lock(key_lock, .Unlock)?
         std.sys.Fs.lock(bucket_lock, .Unlock)?
@@ -296,4 +303,15 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         sent += n
     }
     let _ = Native.count(6, sent)
+}
+
+@derive(std.Json)
+struct Audit {
+    time: str
+    method: str
+    bucket: str
+    target_hash: str
+    status: u16
+    received: u64
+    response_bytes: u64
 }

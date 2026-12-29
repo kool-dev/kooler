@@ -1,0 +1,84 @@
+import tempfile
+from datetime import UTC, datetime, timedelta
+
+from botocore.exceptions import ClientError
+from s3 import bucket, obj, server
+
+with tempfile.TemporaryDirectory() as data:
+    with server(data) as (s3, _):
+        s3.create_bucket(Bucket=bucket)
+        s3.put_bucket_versioning(
+            Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+        )
+        assert s3.get_bucket_versioning(Bucket=bucket)["Status"] == "Enabled"
+        first = s3.put_object(**obj, Body=b"first")["VersionId"]
+        second = s3.put_object(**obj, Body=b"second")["VersionId"]
+        assert first != second
+        copy = s3.copy_object(
+            Bucket=bucket, Key="copied", CopySource=dict(**obj, VersionId=first)
+        )
+        assert copy["CopySourceVersionId"] == first
+        assert s3.get_object(Bucket=bucket, Key="copied")["Body"].read() == b"first"
+        s3.delete_object(Bucket=bucket, Key="copied", VersionId=copy["VersionId"])
+        assert s3.get_object(**obj, VersionId=first)["Body"].read() == b"first"
+        marker = s3.delete_object(**obj)
+        assert marker["DeleteMarker"]
+        assert not s3.list_objects_v2(Bucket=bucket).get("Contents")
+    with server(data) as (s3, _):
+        listing = s3.list_object_versions(Bucket=bucket)
+        assert listing["DeleteMarkers"][0]["IsLatest"]
+        pages = s3.get_paginator("list_object_versions").paginate(
+            Bucket=bucket, PaginationConfig={"PageSize": 1}
+        )
+        assert [v["VersionId"] for page in pages for v in page.get("Versions", [])] == [
+            second,
+            first,
+        ]
+        assert [v["VersionId"] for v in listing["Versions"]] == [second, first]
+        s3.delete_object(**obj, VersionId=marker["VersionId"])
+        assert s3.get_object(**obj)["Body"].read() == b"second"
+        s3.delete_object(**obj, VersionId=second)
+        assert s3.get_object(**obj)["Body"].read() == b"first"
+        s3.delete_object(**obj, VersionId=first)
+        s3.delete_bucket(Bucket=bucket)
+        s3.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
+        assert (
+            s3.get_object_lock_configuration(Bucket=bucket)["ObjectLockConfiguration"][
+                "ObjectLockEnabled"
+            ]
+            == "Enabled"
+        )
+        tags = [{"Key": "group", "Value": "one & two"}]
+        s3.put_bucket_tagging(Bucket=bucket, Tagging={"TagSet": tags})
+        assert s3.get_bucket_tagging(Bucket=bucket)["TagSet"] == tags
+        put = s3.put_object(
+            **obj,
+            Body=b"old",
+            ObjectLockLegalHoldStatus="ON",
+            Tagging="group=one%20%26%20two",
+        )
+        version = dict(**obj, VersionId=put["VersionId"])
+        assert s3.get_object_tagging(**version)["TagSet"] == tags
+        s3.put_object(**obj, Body=b"new")
+        try:
+            s3.delete_object(**version)
+            raise AssertionError("removed held version")
+        except ClientError as error:
+            assert error.response["Error"]["Code"] == "AccessDenied"
+        s3.put_object_legal_hold(**version, LegalHold={"Status": "OFF"})
+        s3.delete_object(**version)
+        s3.put_object_tagging(**obj, Tagging={"TagSet": tags})
+        assert s3.get_object_tagging(**obj)["TagSet"] == tags
+        s3.delete_object_tagging(**obj)
+        assert not s3.get_object_tagging(**obj)["TagSet"]
+        until = datetime.now(UTC) + timedelta(days=1)
+        s3.put_object_retention(
+            **obj, Retention={"Mode": "COMPLIANCE", "RetainUntilDate": until}
+        )
+        assert s3.get_object_retention(**obj)["Retention"]["Mode"] == "COMPLIANCE"
+        try:
+            s3.delete_object(**obj, VersionId=s3.head_object(**obj)["VersionId"])
+            raise AssertionError("deleted retained version")
+        except ClientError as error:
+            assert error.response["Error"]["Code"] == "AccessDenied"
+print("Version history passed")

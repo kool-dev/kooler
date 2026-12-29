@@ -1,0 +1,35 @@
+{
+  "title": "Kooler storage",
+  "uid": "kooler-storage",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {"list": [{"name": "prom", "type": "datasource", "query": "prometheus"}]},
+  "panels": [
+    {
+      "id": 1, "title": "Object downloads and request bodies", "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 9},
+      "fieldConfig": {"defaults": {"unit": "Bps"}},
+      "targets": [
+        {"refId": "A", "expr": "rate(kooler_received_bytes_total[5m])", "legendFormat": "{{instance}} received"},
+        {"refId": "B", "expr": "rate(kooler_sent_object_bytes_total[5m])", "legendFormat": "{{instance}} sent"}
+      ]
+    },
+    {
+      "id": 2, "title": "Errors per second", "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 0, "y": 9, "w": 12, "h": 8},
+      "targets": [
+        {"refId": "A", "expr": "rate(kooler_http_5xx_total[5m])", "legendFormat": "{{instance}} 5xx"},
+        {"refId": "B", "expr": "rate(kooler_io_errors_total[5m])", "legendFormat": "{{instance}} I/O"}
+      ]
+    },
+    {
+      "id": 3, "title": "Keys awaiting replication", "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 12, "y": 9, "w": 12, "h": 8},
+      "targets": [{"refId": "A", "expr": "kooler_replication_pending", "legendFormat": "{{instance}}"}]
+    }
+  ]
+}

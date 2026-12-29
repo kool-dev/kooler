@@ -111,6 +111,26 @@ with tempfile.TemporaryDirectory() as directory:
     with server(directory) as (client, url):
         assert client.list_objects_v2(Bucket=bucket)["KeyCount"] == 5
     subprocess.run(["./kooler", "reindex"], env=env, check=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        backup = str(Path(scratch, "backup"))
+        restored = str(Path(scratch, "restored"))
+        subprocess.run(["./kooler", "backup", backup], env=env, check=True)
+        subprocess.run(
+            ["./kooler", "restore", backup],
+            env=dict(env, KOOLER_DATA=restored),
+            check=True,
+        )
+        with server(restored) as (client, _):
+            assert client.get_object(**obj)["Body"].read() == bytes(28)
+            upload = client.create_multipart_upload(**obj)
+            folder = Path(restored, bucket, "upload-" + upload["UploadId"])
+            os.utime(folder, (1, 1))
+            subprocess.run(
+                ["./kooler", "maintain", "--once"],
+                env=dict(env, KOOLER_DATA=restored),
+                check=True,
+            )
+            assert not folder.exists()
     with server(directory, KOOLER_MIN_FREE_BYTES=str(2**62)) as (client, url):
         rejected(lambda: client.put_object(**obj, Body=b"x"), "InsufficientStorage")
         assert client.get_object(**obj)["Body"].read() == bytes(28)

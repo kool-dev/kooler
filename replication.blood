@@ -57,7 +57,7 @@ fn deliver(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.s
     if !valid_bucket(change.bucket) || change.key.is_empty() { return false }
     let path = object_path("${root()}/${change.bucket}", change.key)
     let remote = "/${change.bucket}/${encode(change.key).replace(".", "%2E")}"
-    if !std.sys.Fs.exists(path)? {
+    if !std.sys.Fs.exists(path)? || metadata(path)?.deleted {
         let code = empty_call(peer, "DELETE", remote)
         return code == 204 || code == 404
     }
@@ -68,6 +68,13 @@ fn deliver(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.s
     if len < meta.size || meta.key != change.key || meta.size > 4294967295 { return false }
     let digest = if meta.sha256.is_empty() { file_sha256(file, len-meta.size, meta.size)? } else { meta.sha256.clone() }
     let headers = "x-amz-content-sha256: $digest\nContent-Type: ${meta.media}\n"
+    if meta.tags.len() > 0 {
+        let tags = Vec.new<str>()
+        for name in meta.tags.keys_view() {
+            tags.push("${encode(name)}=${encode(meta.tags.get(name) ?? "")}")
+        }
+        headers.push("x-amz-tagging: ${std.text.join(tags, "&")}\n")
+    }
     for name in meta.headers.keys_view() {
         headers.push("$name: ${meta.headers.get(name) ?? ""}\n")
     }

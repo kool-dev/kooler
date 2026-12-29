@@ -56,8 +56,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     let path = request_path(req)?
     let method = req.method()
     if req.header("x-amz-server-side-encryption").is_some() ||
-        req.header("x-amz-server-side-encryption-customer-algorithm").is_some() ||
-        req.header("x-amz-tagging").is_some() { return error_response(501, "NotImplemented") }
+        req.header("x-amz-server-side-encryption-customer-algorithm").is_some() { return error_response(501, "NotImplemented") }
     if path == "/" && method == .Get { return buckets(base)? }
     if !path.starts_with("/") { return error_response(400, "InvalidURI") }
     let end = path.find_from("/", 1) ?? path.len()
@@ -65,6 +64,32 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    if !has_key && params.contains("lifecycle") { return lifecycle(req, dir)? }
+    if browser_post(req) {
+        if has_key || params.len() != 0 { return error_response(400, "InvalidRequest") }
+        return post_upload(req, dir, bucket, transfer.stage)?
+    }
+    if !has_key && params.contains("object-lock") {
+        if method != .Get { return error_response(501, "NotImplemented") }
+        if !std.sys.Fs.exists("$dir/.object-lock")? { return error_response(404, "ObjectLockConfigurationNotFoundError") }
+        return xml("<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>")
+    }
+    if !has_key && params.contains("tagging") {
+        if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
+        let path = "$dir/.tags"
+        if method == .Get {
+            if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchTagSet") }
+            return tags_xml(std.json.decode<Map<str, str>>(std.sys.Fs.read_text(path)?)?)
+        }
+        if method == .Put {
+            let tags = parse_tags(req.body_bytes())?
+            if !valid_tags(tags, 50) { return error_response(400, "InvalidTag") }
+            std.sys.write_text(path, std.json.encode(tags))?
+        } else if method == .Delete {
+            if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        } else { return error_response(405, "MethodNotAllowed") }
+        return http.Response.no_content()
+    }
     let allowed: Vec<str> = ["list-type", "prefix", "delimiter", "encoding-type",
             "max-keys", "continuation-token", "start-after", "marker", "location"]
     for name in params.keys_view() {
@@ -74,16 +99,34 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
             name == "x-amz-checksum-crc32c" || name == "x-amz-checksum-sha256" || name == "x-amz-checksum-sha1") { continue }
         if has_key && method == .Get && name.starts_with("response-") { continue }
         if name == "uploads" || name == "uploadId" || name == "partNumber" || name == "delete" { continue }
+        if has_key && name == "versionId" { continue }
+        if has_key && (name == "tagging" || name == "retention" || name == "legal-hold") { continue }
+        if !has_key && (name == "versioning" || name == "versions" || name == "version-id-marker") { continue }
         if method == .Get && params.contains("uploadId") && (name == "max-parts" || name == "part-number-marker") { continue }
+        if method == .Get && params.contains("versions") && name == "key-marker" { continue }
         if method == .Get && params.contains("uploads") && (name == "max-uploads" || name == "key-marker" || name == "upload-id-marker") { continue }
         if !has_key && method == .Get && allowed.contains(name) { continue }
         return error_response(501, "NotImplemented")
     }
     let multi = params.contains("uploads") || params.contains("uploadId") || params.contains("partNumber")
+    if !has_key && params.contains("versioning") {
+        if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
+        return versioning(req, dir)?
+    }
+    if !has_key && params.contains("versions") {
+        if method != .Get { return error_response(405, "MethodNotAllowed") }
+        if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
+        return versions(dir, bucket, params)?
+    }
     if !has_key && method == .Put && !multi && !params.contains("delete") {
         if std.sys.Fs.exists(dir)? { return error_response(409, "BucketAlreadyOwnedByYou") }
         let pending = "$base/.staging/new-bucket"
+        std.sys.Fs.remove_tree(pending)?
         std.sys.Fs.make_dir_all(pending)?
+        if req.header("x-amz-bucket-object-lock-enabled") == .Some("true") {
+            std.sys.write_text("$pending/.object-lock", "enabled")?
+            std.sys.write_text("$pending/.versioning", "Enabled")?
+        }
         std.sys.write_text("$pending/.created", std.time.format_rfc3339(std.sys.Clock.wall()))?
         std.sys.Fs.rename(pending, dir)?
         sync_dir(base)?
@@ -92,7 +135,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
     if params.contains("delete") {
         if has_key || method != .Post { return error_response(400, "InvalidRequest") }
-        return delete_many(req, dir)?
+        return delete_many(req, dir, transfer.stage)?
     }
     if has_key {
         let key = path[end+1..path.len()].clone()
@@ -101,7 +144,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
             if c < 32 || c == 65534 || c == 65535 { return error_response(400, "InvalidObjectName") }
         }
         let response = if multi { multipart(req, dir, bucket, key, params, transfer)? }
-            else { object(req, base, dir, key, mut transfer)? }
+            else { object(req, base, dir, key, params, mut transfer)? }
         let committed = if multi { method == .Post && params.contains("uploadId") && !params.contains("uploads") }
             else { method == .Put || method == .Delete }
         if committed && response.status < 300 && !acknowledge(bucket, key)? {
@@ -131,7 +174,11 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         return listing(bucket, params)?
     }
     if method == .Delete {
-        if std.sys.Fs.list(dir)?.len() != 1 { return error_response(409, "BucketNotEmpty") }
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" {
+                return error_response(409, "BucketNotEmpty")
+            }
+        }
         let pending = "$base/.staging/deleted-bucket"
         std.sys.Fs.rename(dir, pending)?
         sync_dir(base)?
@@ -173,6 +220,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
         let port = std.num.parse_u64(std.sys.Env.var("KOOLER_PORT") ?? "9000")?
         if port == 0 || port > 65535 || root().is_empty() { fail std.Malformed { at: 0 } }
         if !args.is_empty() && args[0] != "serve" {
+            if args[0] == "backup" && args.len() == 2 { return snapshot(root(), args[1], false)? }
+            if args[0] == "restore" && args.len() == 2 { return snapshot(args[1], root(), true)? }
+            if args[0] == "maintain" { return maintenance(args.len() > 1 && args[1] == "--once")? }
             if args[0] == "replicate" { return replicate(args.len() > 1 && args[1] == "--once")? }
             if args[0].starts_with("user-") { return manage_users(args)? }
             if args[0] == "health" { return probe(port.to_u16())? }
@@ -183,7 +233,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), true)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.2.0\nUsage: kooler [serve | health | stats | verify | --help | --version]\n")?
+            std.sys.Stdio.write_out("kooler 0.3.0\nUsage: kooler [serve | health | stats | verify | reindex]\n  backup PATH | restore PATH\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
             if args[0] != "--help" && args[0] != "--version" { fail std.Malformed { at: 0 } }
             return
         }

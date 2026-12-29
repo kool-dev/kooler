@@ -1,0 +1,144 @@
+namespace kooler
+
+fn version_header(move reply: http.Response, saved: http.Response) -> http.Response {
+    if saved.header("x-amz-version-id") is .Some(id) { return reply.with_header("x-amz-version-id", id) }
+    reply
+}
+
+fn history(dir: str, key: str) -> str {
+    "$dir/history-${std.enc.hex_32(std.crypto.sha256(key))}"
+}
+
+fn valid_version(id: str) -> bool {
+    id == "null" || (id.len() == 32 && (try std.enc.hex_decode_vec(id)).is_ok())
+}
+
+fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let path = "$dir/.versioning"
+    if req.method() == .Get {
+        let status = if std.sys.Fs.exists(path)? { "<Status>${std.sys.Fs.read_text(path)?}</Status>" } else { "" }
+        return xml("<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">$status</VersioningConfiguration>")
+    }
+    if req.method() != .Put { return error_response(405, "MethodNotAllowed") }
+    let fields = elements(req.body_bytes(), "VersioningConfiguration")?
+    let status = value_of(fields, "VersioningConfiguration/Status")
+    if fields.len() != 2 || (status != "Enabled" && status != "Suspended") { return error_response(400, "MalformedXML") }
+    if status == "Suspended" && std.sys.Fs.exists("$dir/.object-lock")? { return error_response(409, "InvalidBucketState") }
+    std.sys.write_text(path, status)?
+    http.Response.empty(200)
+}
+
+fn delete_marker(dir: str, key: str, stage: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let meta = Metadata { key: key.clone(), size: 0, deleted: true, etag: "\"\"",
+        modified: std.time.format_rfc3339(std.sys.Clock.wall()), media: "application/octet-stream",
+        headers: Map.new<str, str>() }
+    close_file(new_stage(stage)?)
+    let result = publish(stage, object_path(dir, key), meta)?
+    if result.status != 200 { return result }
+    http.Response.no_content().with_header("x-amz-delete-marker", "true")
+        .with_header("x-amz-version-id", result.header("x-amz-version-id") ?? "null")
+}
+
+fn remove_version(dir: str, key: str, id: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = object_path(dir, key)
+    let archive = history(dir, key)
+    let current = std.sys.Fs.exists(path)? && metadata(path)?.version == id
+    let target = if current { path.clone() } else { "$archive/$id.ver" }
+    let result = http.Response.no_content().with_header("x-amz-version-id", id)
+    if !std.sys.Fs.exists(target)? { return result }
+    if protected(metadata(target)?) { return error_response(403, "AccessDenied") }
+    if metadata(target)?.deleted { result = result.with_header("x-amz-delete-marker", "true") }
+    if !current {
+        std.sys.Fs.remove(target)?
+        sync_dir(archive)?
+    } else {
+        let newest = ""
+        let time = std.i64.MIN
+        if std.sys.Fs.exists(archive)? {
+            for entry in std.sys.Fs.list(archive)? {
+                if !entry.name.ends_with(".ver") { continue }
+                let candidate = "$archive/${entry.name}"
+                let prev = metadata(candidate)?
+                if prev.version == id { std.sys.Fs.remove(candidate)?; continue }
+                let stamp = std.time.parse_rfc3339(prev.modified)?.ns
+                if stamp > time { newest = candidate.clone(); time = stamp }
+            }
+        }
+        if newest.is_empty() {
+            erase(dir, key)?
+        } else {
+            let prev = metadata(newest)?
+            let bucket = leaf(dir)
+            let ok = Native.reserve(bucket, key, prev.size)
+            if ok == 0 { return error_response(403, "QuotaExceeded") }
+            if ok < 0 { fail std.sys.io(.Invalid, "catalog reservation") }
+            std.sys.Fs.rename(newest, path)?
+            sync_dir(dir)?
+            sync_dir(archive)?
+            let header = if prev.deleted { "" } else { std.json.encode(prev) }
+            if Native.record(bucket, key, header, prev.size, 0) != 1 { fail std.sys.io(.Invalid, "catalog restore") }
+        }
+    }
+    if std.sys.Fs.exists(archive)? && std.sys.Fs.list(archive)?.is_empty() { std.sys.Fs.remove(archive)? }
+    result
+}
+
+fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let prefix = q.get("prefix") ?? ""
+    let marker = q.get("key-marker") ?? ""
+    let version = q.get("version-id-marker") ?? ""
+    let limit = std.num.parse_u64(q.get("max-keys") ?? "1000") ?? 1001
+    if limit > 1000 { return error_response(400, "InvalidArgument") }
+    let keys = Vec.new<str>()
+    for entry in std.sys.Fs.list(dir)? {
+        if !entry.name.ends_with(".obj") { continue }
+        let meta = metadata("$dir/${entry.name}")?
+        if meta.key.starts_with(prefix) && (meta.key > marker || (meta.key == marker && !version.is_empty())) {
+            keys.push(meta.key.clone())
+        }
+    }
+    keys.sort()
+    let out = "<ListVersionsResult><Name>$bucket</Name><Prefix>${escape(prefix)}</Prefix><MaxKeys>$limit</MaxKeys>"
+    let count = 0u64
+    let next_key = ""
+    let next_id = ""
+    let more = false
+    for key in keys {
+        let current = metadata(object_path(dir, key))?
+        let items = Vec.new<Metadata>()
+        let archive = history(dir, key)
+        if std.sys.Fs.exists(archive)? {
+            for entry in std.sys.Fs.list(archive)? {
+                if !entry.name.ends_with(".ver") { continue }
+                let prior = metadata("$archive/${entry.name}")?
+                if prior.version != current.version { items.push(move prior) }
+            }
+        }
+        items.push(current.clone())
+        items.sort_by(|a: Metadata, b: Metadata| -> std.Ordering {
+            let at = (std.time.parse_rfc3339(a.modified) ?? std.time.Timestamp { ns: 0 }).ns
+            let bt = (std.time.parse_rfc3339(b.modified) ?? std.time.Timestamp { ns: 0 }).ns
+            if at > bt { .Less } else if at < bt { .Greater } else { .Equal }
+        })
+        let skip = key == marker
+        for meta in items {
+            if skip { skip = meta.version != version; continue }
+            if count == limit { more = limit > 0; break }
+            let common = "<Key>${escape(key)}</Key><VersionId>${meta.version}</VersionId><IsLatest>${meta.version == current.version}</IsLatest><LastModified>${meta.modified}</LastModified>"
+            if meta.deleted { out.push("<DeleteMarker>$common</DeleteMarker>") }
+            else { out.push("<Version>$common<ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>STANDARD</StorageClass></Version>") }
+            next_key = key.clone()
+            next_id = meta.version.clone()
+            count += 1
+        }
+        if more { break }
+    }
+    if more { out.push("<NextKeyMarker>${escape(next_key)}</NextKeyMarker><NextVersionIdMarker>$next_id</NextVersionIdMarker>") }
+    out.push("<IsTruncated>$more</IsTruncated></ListVersionsResult>")
+    xml(out)
+}

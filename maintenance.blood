@@ -1,0 +1,97 @@
+namespace kooler
+
+// A snapshot contains committed objects, bucket state and a completion marker.
+// It never includes credentials, temporary parts, or a live SQLite database.
+fn copy_tree(from_dir: str, to_dir: str, depth: u64)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if depth > 5 { fail std.sys.io(.Invalid, from_dir) }
+    std.sys.Fs.create_dir_mode(to_dir, 448)?
+    for entry in std.sys.Fs.list(from_dir)? {
+        let src = "$from_dir/${entry.name}"
+        let dest = "$to_dir/${entry.name}"
+        if depth == 0 {
+            if entry.kind == .Dir && valid_bucket(entry.name) && std.sys.Fs.exists("$src/.created")? {
+                copy_tree(src, dest, depth+1)?
+            }
+            continue
+        }
+        if entry.name.starts_with("upload-") || entry.name.ends_with(".partial") { continue }
+        if entry.kind == .Dir {
+            copy_tree(src, dest, depth+1)?
+        } else if entry.kind == .File {
+            let _ = std.sys.Fs.copy_file_with(src, dest, std.sys.CopyOptions {})?
+            let fd = std.sys.Fs.open(dest, .ReadNonBlockNoFollow)?
+            defer close_file(move fd)
+            std.sys.Fs.sync(fd, .Stable)?
+        } else { fail std.sys.io(.Invalid, src) }
+    }
+    sync_dir(to_dir)?
+}
+
+fn snapshot(source: str, destination: str, restore: bool)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let src = std.sys.Fs.resolve(source)?
+    let dst = std.sys.Fs.resolve(destination)?
+    if source.is_empty() || destination.is_empty() || std.sys.Fs.exists(dst)? ||
+        dst.starts_with("$src/") || src == "/" { fail std.sys.io(.Invalid, destination) }
+    if restore && std.sys.Fs.read_text("$src/.snapshot")? != "kooler-v1\n" { fail std.sys.io(.Invalid, src) }
+    let lock = std.sys.Fs.open("$src/.lock", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    let pending = "$dst.partial"
+    copy_tree(src, pending, 0)?
+    inspect_store(true, pending)?
+    if !restore { std.sys.write_text("$pending/.snapshot", "kooler-v1\n")? }
+    std.sys.Fs.rename(pending, dst)?
+    sync_dir(std.path.parent(dst) ?? ".")?
+    std.sys.Stdio.write_out("Verified snapshot: $dst\n")?
+}
+
+fn collect_uploads(max_age: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let base = root()
+    let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    let count = 0u64
+    for bucket in std.sys.Fs.list(base)? {
+        if !valid_bucket(bucket.name) || bucket.kind != .Dir { continue }
+        let dir = "$base/${bucket.name}"
+        if !std.sys.Fs.exists("$dir/.created")? { continue }
+        for item in std.sys.Fs.list(dir)? {
+            if item.kind != .Dir || !item.name.starts_with("upload-") || item.name.len() != 55 { continue }
+            let path = "$dir/${item.name}"
+            let age = std.time.between(std.sys.Fs.stat(path)?.modified, std.sys.Clock.wall()).ns
+            if age > 0 && age.to_u64()/1000000000 >= max_age {
+                std.sys.Fs.remove_tree(path)?
+                count += 1
+            }
+        }
+        sync_dir(dir)?
+    }
+    std.sys.Stdio.write_out("expired_uploads=$count\n")?
+}
+
+fn maintenance(once: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
+    let ttl = std.num.parse_u64(std.sys.Env.var("KOOLER_UPLOAD_TTL_SECONDS") ?? "604800")?
+    let interval = std.num.parse_u64(std.sys.Env.var("KOOLER_SCRUB_SECONDS") ?? "86400")?
+    if interval < 1 || interval > 31536000 { fail std.Malformed { at: 0 } }
+    if !std.sys.Fs.exists("${root()}/.catalog.sqlite")? || Native.catalog("${root()}/.catalog.sqlite", 0, 0) < 0 {
+        fail std.sys.io(.Invalid, "initialize storage with serve before maintenance")
+    }
+    defer Native.catalog_close()
+    Native.signals()
+    while Native.stopping() == 0 {
+        if ttl > 0 { collect_uploads(ttl)? }
+        run_expiry()?
+        inspect_store(true)?
+        if once { return }
+        for _ in 0..interval {
+            if Native.stopping() != 0 { return }
+            std.sys.Clock.sleep(std.time.seconds(1))
+        }
+    }
+}

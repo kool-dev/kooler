@@ -1,0 +1,12 @@
+image: kooler:local
+imagePullSecrets: []
+existingSecret: kooler-credentials
+storage: 100Gi
+storageClass: ""
+workers: 8
+replication: false
+maintenance: false
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi

@@ -155,10 +155,13 @@ uint64_t ko_free(int fd) {
 int ko_seed(const char *id, size_t n) {
     sqlite3_stmt *s;
     if (!exec("BEGIN IMMEDIATE")) return 0;
+    if (!prepare(&s, "DELETE FROM destinations WHERE id<>?1")) goto fail;
+    text(s,1,id,n);
+    if (!finish(s)) goto fail;
     if (!prepare(&s, "INSERT OR IGNORE INTO destinations VALUES(?1)")) goto fail;
     text(s,1,id,n);
     if (!finish(s)) goto fail;
-    if (sqlite3_changes(db) &&
+    if ((sqlite3_changes(db) || getenv("KOOLER_RESYNC")) &&
         !exec("INSERT OR IGNORE INTO queue(bucket,key) SELECT bucket,key FROM objects")) goto fail;
     if (exec("COMMIT")) return 1;
 fail:

@@ -1,0 +1,107 @@
+namespace kooler
+
+struct Expiry {
+    prefix: str = ""
+    days: u64 = 0
+    abort_days: u64 = 0
+    enabled: bool = false
+}
+
+// Reject unknown predicates: dropping one could expire more data than intended.
+fn expiry_rules(body: [u8]) -> Vec<Expiry> fails { std.Malformed } {
+    let fields = elements(body, "LifecycleConfiguration")?
+    let rules = Vec.new<Expiry>()
+    let rule = Expiry {}
+    let seen = Set.new<str>()
+    let ids = Set.new<str>()
+    for field in fields {
+        if field.name == "LifecycleConfiguration" { continue }
+        if field.name == "LifecycleConfiguration/Rule" {
+            if !seen.contains("Status") || (rule.days == 0 && rule.abort_days == 0) ||
+                (seen.contains("Filter") && seen.contains("Prefix")) { fail std.Malformed { at: 0 } }
+            rules.push(move rule)
+            rule = Expiry {}
+            seen = Set.new<str>()
+            continue
+        }
+        let base = "LifecycleConfiguration/Rule/"
+        if !field.name.starts_with(base) { fail std.Malformed { at: 0 } }
+        let name = field.name[base.len()..field.name.len()].clone()
+        if !seen.insert(name.clone()) { fail std.Malformed { at: 0 } }
+        if name == "Status" {
+            if field.value != "Enabled" && field.value != "Disabled" { fail std.Malformed { at: 0 } }
+            rule.enabled = field.value == "Enabled"
+        } else if name == "ID" {
+            if field.value.len() > 255 || !ids.insert(field.value.clone()) { fail std.Malformed { at: 0 } }
+        } else if name == "Filter/Prefix" || name == "Prefix" {
+            rule.prefix = field.value.clone()
+        } else if name == "Expiration/Days" || name == "AbortIncompleteMultipartUpload/DaysAfterInitiation" {
+            let days = std.num.parse_u64(field.value) ?? 0
+            if days == 0 || days > 365000 { fail std.Malformed { at: 0 } }
+            if name == "Expiration/Days" { rule.days = days } else { rule.abort_days = days }
+        } else if (name != "Filter" && name != "Expiration" && name != "AbortIncompleteMultipartUpload") ||
+            !field.value.trim().is_empty() { fail std.Malformed { at: 0 } }
+    }
+    if rules.is_empty() || rules.len() > 1000 { fail std.Malformed { at: 0 } }
+    rules
+}
+
+fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
+    let path = "$dir/.lifecycle"
+    if req.method() == .Get {
+        if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchLifecycleConfiguration") }
+        return xml(std.sys.Fs.read_text(path)?)
+    }
+    if req.method() == .Put {
+        if (try expiry_rules(req.body_bytes())).is_err() { return error_response(400, "InvalidRequest") }
+        std.sys.write_text(path, std.text.from_utf8_slice(req.body_bytes())?)?
+    } else if req.method() == .Delete {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    } else { return error_response(405, "MethodNotAllowed") }
+    sync_dir(dir)?
+    http.Response.no_content()
+}
+
+fn run_expiry() needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base = root()
+    let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    let today = std.sys.Clock.wall().ns / 86400000000000
+    let count = 0u64
+    for bucket in std.sys.Fs.list(base)? {
+        if !valid_bucket(bucket.name) || bucket.kind != .Dir { continue }
+        let dir = "$base/${bucket.name}"
+        if !std.sys.Fs.exists("$dir/.lifecycle")? { continue }
+        let rules = expiry_rules(std.sys.Fs.read_text("$dir/.lifecycle")?)?
+        let versioned = std.sys.Fs.exists("$dir/.versioning")?
+        for item in std.sys.Fs.list(dir)? {
+            let upload = item.kind == .Dir && item.name.starts_with("upload-")
+            if !upload && !item.name.ends_with(".obj") { continue }
+            let path = "$dir/${item.name}"
+            let meta = metadata(if upload { "$path/info" } else { path.clone() })?
+            if meta.deleted || protected(meta) { continue }
+            let created = std.time.parse_rfc3339(meta.modified)?.ns / 86400000000000
+            for rule in rules {
+                let age = if upload { rule.abort_days } else { rule.days }
+                if !rule.enabled || age == 0 || !meta.key.starts_with(rule.prefix) || today <= created + age.to_i64() { continue }
+                if upload {
+                    std.sys.Fs.remove_tree(path)?
+                    sync_dir(dir)?
+                } else {
+                    if versioned {
+                        let reply = delete_marker(dir, meta.key, "$base/.staging/expiry.partial")?
+                        if reply.status != 204 { fail std.sys.io(.Invalid, path) }
+                    } else { erase(dir, meta.key)? }
+                    if !acknowledge(bucket.name, meta.key)? { fail std.sys.io(.Invalid, "replication") }
+                }
+                count += 1
+                break
+            }
+        }
+    }
+    std.sys.Stdio.write_out("lifecycle_expired=$count\n")?
+}

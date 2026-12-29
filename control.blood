@@ -1,0 +1,163 @@
+namespace kooler
+
+struct Element { name: str, value: str }
+
+// Parse the small XML documents used for bucket and object controls. Keep
+// qualified paths so an unrelated nested tag cannot set a control value.
+fn elements(body: [u8], expected: str) -> Vec<Element> fails { std.Malformed } {
+    if body.len() > 65536 { fail std.Malformed { at: 0 } }
+    let scanner = xml.Scanner.new()
+    scanner.push(body)
+    scanner.finish()
+    let stack = Vec.new<str>()
+    let result = Vec.new<Element>()
+    let text = ""
+    let closed = false
+    while true {
+        let .Some(step) = (try scanner.next()).ok() else { fail std.Malformed { at: 0 } }
+        if step is .Eof { break }
+        let .Token { token } = step else { fail std.Malformed { at: 0 } }
+        let buf = scanner.buffer()
+        if token.kind == .Comment || token.kind == .Pi { continue }
+        if token.kind == .Text || token.kind == .Cdata {
+            let value = if token.kind == .Text { xml.decode(token.content(buf)) }
+                else { std.text.from_utf8_slice(token.content(buf))? }
+            if stack.is_empty() && !value.trim().is_empty() { fail std.Malformed { at: 0 } }
+            text.push(value)
+            continue
+        }
+        let name = std.text.from_utf8_slice(token.local(buf))?
+        if token.kind == .StartTag || token.kind == .EmptyTag {
+            if closed || stack.len() > 12 || (stack.is_empty() && name != expected) || !text.trim().is_empty() {
+                fail std.Malformed { at: 0 }
+            }
+            stack.push(name.clone())
+            text = ""
+            if token.kind == .StartTag { continue }
+        }
+        if token.kind != .EndTag && token.kind != .EmptyTag { fail std.Malformed { at: 0 } }
+        if stack.is_empty() || stack[stack.len()-1] != name { fail std.Malformed { at: 0 } }
+        result.push(Element { name: std.text.join(stack, "/"), value: text.clone() })
+        text = ""
+        let _ = stack.pop() ?? ""
+        if stack.is_empty() { closed = true }
+    }
+    if !closed { fail std.Malformed { at: 0 } }
+    result
+}
+
+fn value_of(fields: Vec<Element>, name: str) -> str {
+    let found = false
+    let result = ""
+    for field in fields {
+        if field.name == name {
+            if found { return "" }
+            found = true
+            result = field.value.clone()
+        }
+    }
+    result
+}
+
+fn parse_tags(body: [u8]) -> Map<str, str> fails { std.Malformed } {
+    let fields = elements(body, "Tagging")?
+    let tags = Map.new<str, str>()
+    let key = ""
+    let value: Option<str> = .None
+    for field in fields {
+        if field.name == "Tagging/TagSet/Tag/Key" { key = field.value.clone() }
+        if field.name == "Tagging/TagSet/Tag/Value" { value = .Some(field.value.clone()) }
+        if field.name == "Tagging/TagSet/Tag" {
+            if key.is_empty() || tags.contains(key) || value.is_none() { fail std.Malformed { at: 0 } }
+            tags.insert(key.clone(), value ?? "")
+            value = .None
+            key = ""
+        }
+    }
+    tags
+}
+
+fn valid_tags(tags: Map<str, str>, limit: u64) -> bool {
+    if tags.len() > limit { return false }
+    for key in tags.keys_view() {
+        let value = tags.get(key) ?? ""
+        if key.is_empty() || key.len() > 128 || value.len() > 256 || key.starts_with("aws:") { return false }
+        for c in "$key$value".chars() { if c < 32 { return false } }
+    }
+    true
+}
+
+fn tags_xml(tags: Map<str, str>) -> http.Response {
+    let out = "<Tagging><TagSet>"
+    for key in tags.keys_view() {
+        let value = tags.get(key) ?? ""
+        out.push("<Tag><Key>${escape(key)}</Key><Value>${escape(value)}</Value></Tag>")
+    }
+    out.push("</TagSet></Tagging>")
+    xml(out)
+}
+
+fn protected(meta: Metadata) -> bool needs { std.sys.Clock } {
+    if meta.legal { return true }
+    if meta.until.is_empty() { return false }
+    let .Some(date) = (try std.time.parse_rfc3339(meta.until)).ok() else { return true }
+    std.sys.Clock.wall().ns < date.ns
+}
+
+fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>, transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchKey") }
+    let meta = metadata(path)?
+    if meta.deleted { return error_response(404, "NoSuchKey") }
+    let method = req.method()
+    if params.contains("tagging") {
+        if method == .Get { return tags_xml(meta.tags) }
+        if method == .Delete { meta.tags = Map.new<str, str>() }
+        else if method == .Put {
+            meta.tags = parse_tags(req.body_bytes())?
+            if !valid_tags(meta.tags, 10) { return error_response(400, "InvalidTag") }
+        } else { return error_response(405, "MethodNotAllowed") }
+    } else {
+        if !std.sys.Fs.exists("$dir/.object-lock")? { return error_response(400, "InvalidRequest") }
+        if params.contains("retention") {
+            if method == .Get {
+                if meta.until.is_empty() { return error_response(404, "NoSuchObjectLockConfiguration") }
+                return xml("<Retention><Mode>COMPLIANCE</Mode><RetainUntilDate>${meta.until}</RetainUntilDate></Retention>")
+            }
+            if method != .Put { return error_response(405, "MethodNotAllowed") }
+            let fields = elements(req.body_bytes(), "Retention")?
+            if value_of(fields, "Retention/Mode") != "COMPLIANCE" { return error_response(501, "NotImplemented") }
+            let date = value_of(fields, "Retention/RetainUntilDate")
+            let until = std.time.parse_rfc3339(date)?
+            if until.ns <= std.sys.Clock.wall().ns || (!meta.until.is_empty() && until.ns < std.time.parse_rfc3339(meta.until)?.ns) {
+                return error_response(403, "AccessDenied")
+            }
+            meta.until = std.time.format_rfc3339(until)
+        } else {
+            if method == .Get {
+                let status = if meta.legal { "ON" } else { "OFF" }
+                return xml("<LegalHold><Status>$status</Status></LegalHold>")
+            }
+            if method != .Put { return error_response(405, "MethodNotAllowed") }
+            let status = value_of(elements(req.body_bytes(), "LegalHold")?, "LegalHold/Status")
+            if status != "ON" && status != "OFF" { return error_response(400, "InvalidArgument") }
+            meta.legal = status == "ON"
+        }
+    }
+    // Replace the complete generation atomically, including legacy variable
+    // headers, without changing the object's LastModified or version ID.
+    let length = std.sys.Fs.stat(path)?.len
+    let fd = new_stage(transfer.stage)?
+    defer close_file(move fd)
+    append_range(path, fd, length-meta.size, meta.size, meta.sha256)?
+    let header = std.json.encode(meta)
+    if header.len() >= 16384 { return error_response(400, "MetadataTooLarge") }
+    let _ = std.sys.Fs.write_at(fd, 0, "$header\n")?
+    std.sys.Fs.sync(fd, .Stable)?
+    let current = path.ends_with(".obj")
+    if current && Native.reserve(leaf(dir), meta.key, meta.size) != 1 { fail std.sys.io(.Invalid, path) }
+    std.sys.Fs.rename(transfer.stage, path)?
+    sync_dir(std.path.parent(path) ?? dir.clone())?
+    if current && Native.record(leaf(dir), meta.key, header, meta.size, 0) != 1 { fail std.sys.io(.Invalid, path) }
+    http.Response.empty(if method == .Delete { 204 } else { 200 })
+}

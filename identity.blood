@@ -49,12 +49,16 @@ fn allowed_request(user: Identity, req: http.Request, q: Map<str, str>) -> bool 
     let has_key = end+1 < path.len()
     let arn = if has_key { "arn:aws:s3:::${path[1..path.len()]}" } else { "arn:aws:s3:::$bucket" }
     if req.header("x-amz-copy-source") is .Some(raw) {
+        if raw.contains("?") { return false }
         let .Some(value) = (try std.enc.percent_decode_bytes(raw)).ok() else { return false }
         let source = std.text.from_utf8(value) ?? ""
         let start = if source.starts_with("/") { 1u64 } else { 0u64 }
         if !permits(user.Statement, "s3:GetObject", "arn:aws:s3:::${source[start..source.len()]}") { return false }
     }
-    if q.contains("delete") { return false }
+    if q.contains("delete") || q.contains("lifecycle") { return false }
+    if q.contains("object-lock") || q.contains("legal-hold") || q.contains("retention") || q.contains("tagging") ||
+        req.header("x-amz-object-lock-mode").is_some() || req.header("x-amz-object-lock-legal-hold").is_some() { return false }
+    if q.contains("versioning") || q.contains("versions") || q.contains("versionId") { return false }
     let action = if has_key {
         match req.method() {
             .Get => if q.contains("uploadId") { "s3:ListMultipartUploadParts" } else { "s3:GetObject" },

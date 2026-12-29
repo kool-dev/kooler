@@ -12,6 +12,24 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <openssl/rand.h>
+#include <string.h>
+#include <stdlib.h>
+
+int ko_version(unsigned char *out, size_t n) {
+    return n == 16 && RAND_bytes(out, 16) == 1;
+}
+
+int ko_link(const char *src, size_t sn, const char *dst, size_t dn) {
+    char *a = strndup(src, sn), *b = strndup(dst, dn);
+    int ok = a && b && link(a, b) == 0;
+    if (!ok && a && b && errno == EEXIST) {
+        struct stat x, y;
+        ok = !lstat(a,&x) && !lstat(b,&y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+    }
+    free(a); free(b);
+    return ok;
+}
 
 void ko_private_files(void) { umask(0077); }
 

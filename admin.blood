@@ -14,9 +14,9 @@ fn file_sha256(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Fs }
     std.enc.hex_32(hash.finish())
 }
 
-fn inspect_store(verify: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
+fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let base = root()
+    let base = if source.is_empty() { root() } else { source.clone() }
     let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
@@ -29,28 +29,47 @@ fn inspect_store(verify: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, N
         if !std.sys.Fs.exists("$folder/.created")? { fail std.sys.io(.Invalid, folder) }
         buckets += 1
         for entry in std.sys.Fs.list(folder)? {
+            if verify && entry.kind == .Dir && entry.name.starts_with("history-") {
+                let archive = "$folder/${entry.name}"
+                for prior in std.sys.Fs.list(archive)? {
+                    let old = "$archive/${prior.name}"
+                    let meta = metadata(old)?
+                    if history(folder, meta.key) != archive || prior.name != "${meta.version}.ver" {
+                        fail std.sys.io(.Invalid, old)
+                    }
+                    verify_payload(old, meta)?
+                }
+            }
             if !entry.name.ends_with(".obj") { continue }
             let path = "$folder/${entry.name}"
             let meta = metadata(path)?
+            if verify {
+                if object_path(folder, meta.key) != path { fail std.sys.io(.Invalid, path) }
+                verify_payload(path, meta)?
+            }
+            if meta.deleted { continue }
             objects += 1
             bytes += meta.size
-            if !verify { continue }
-            let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
-            defer close_file(move fd)
-            let len = std.sys.Fs.size(fd)?
-            if len < meta.size || object_path(folder, meta.key) != path { fail std.sys.io(.Invalid, path) }
-            let ok = if !meta.sha256.is_empty() {
-                file_sha256(fd, len-meta.size, meta.size)? == meta.sha256
-            } else {
-                "\"${file_md5(fd, len-meta.size, meta.size)?}\"" == meta.etag
-            }
-            if !ok {
-                std.sys.Stdio.eprintln("Failed integrity check: $path")
-                fail std.sys.io(.Invalid, path)
-            }
         }
     }
     std.sys.Stdio.write_out("buckets=$buckets objects=$objects bytes=$bytes verified=$verify\n")?
+}
+
+fn verify_payload(path: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    if meta.deleted && meta.size == 0 { return }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer close_file(move fd)
+    let len = std.sys.Fs.size(fd)?
+    if len < meta.size { fail std.sys.io(.Invalid, path) }
+    let ok = if !meta.sha256.is_empty() {
+        file_sha256(fd, len-meta.size, meta.size)? == meta.sha256
+    } else {
+        "\"${file_md5(fd, len-meta.size, meta.size)?}\"" == meta.etag
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("Failed integrity check: $path")
+        fail std.sys.io(.Invalid, path)
+    }
 }
 
 fn probe(port: u16) needs { std.sys.Net, std.sys.Stdio, Native } fails { std.sys.IoError } {
