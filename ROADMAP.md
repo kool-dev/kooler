@@ -197,6 +197,12 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 4. HA and recovery
 
+- [x] Cut guest power during checkpoint creation and immediately after
+  an acknowledged overwrite on `main`. [The QEMU test](tests/power/power.py)
+  recovered two standalone versions and all 125 HA versions plus a delete
+  marker. The isolated voter refused GET, PUT and DELETE at commit 128.
+  All three voters reached commit 131 with 121 current keys, 65,659 bytes
+  and no pending SQLite writes. Two runs passed on four virtual ext4 disks.
 - [x] Persist each voter's applied position on `main`. In a second
   [million-key run](benchmarks/README.md#ha-recovery-with-one-million-keys),
   initial reconstruction took 322.54 seconds. After SIGKILL, three voters
@@ -238,7 +244,7 @@ tag identifies a build; production readiness requires the checks below.
   Both modes preserved the previous object and accepted a smaller write.
   Both encrypted HA versions survived leader isolation.
 - [ ] Test full disks during log and checkpoint writes, prolonged partitions
-  and power loss on persistent storage. Compare recovered versions and
+  and physical power loss on deployment storage. Compare recovered versions and
   bytes against the acknowledged write history.
 - [ ] Measure failover and restore times on real persistent volumes. Rehearse
   upgrade, rollback and disaster recovery using the published runbooks.

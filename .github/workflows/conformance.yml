@@ -44,6 +44,8 @@ jobs:
       - run: make image
       - run: python3 tests/docker_test.py
       - run: uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
+      - name: Cut VM power during checkpoint and after acknowledged overwrite
+        run: make power-test
       - name: Validate chart and test Kubernetes pod replacement
         run: |
           go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0

@@ -32,6 +32,7 @@ make js-test       # AWS SDK v3; needs Node 24+ and npm
 make console-test  # Playwright; needs Chromium on PATH or installed by Playwright
 make image
 make ha-test       # same image, disposable four-node kind cluster
+make power-test    # cut power to a disposable Linux guest with four ext4 disks
 python3 tests/docker_test.py
 uv run --with boto3 python tests/load.py --objects 10000
 uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
@@ -45,3 +46,21 @@ The suite uses temporary storage, credentials and local ports. It exercises
 concurrent writes, stale reads, a worker crash during overwrite, restart,
 corruption detection, a 136 MiB multipart transfer, replica downtime and
 client interoperability. The GitHub Actions workflow repeats these checks on Linux.
+
+### Guest power loss
+
+On Linux amd64, `make power-test` builds a separate Debian test image
+with QEMU. It uses software emulation and needs no KVM device or
+privileged container. The test runs with Docker networking disabled.
+Each of the three voters and the standalone server gets its own 256 MiB
+ext4 disk. The disk images survive guest resets and disappear when the
+test container exits.
+
+The driver stops the leader while it links files into checkpoint 128 and
+kills QEMU before the checkpoint is published. On reboot it starts the
+former leader alone and checks that it refuses GET, PUT and DELETE. Once
+the voters have quorum, it compares the version IDs and bytes with the
+client's records. It cuts guest power again after a successful overwrite
+and repeats the checks. SQLite's integrity check, current keys, version
+IDs, sizes, quota usage and pending writes must agree with the recovered
+objects on each volume.

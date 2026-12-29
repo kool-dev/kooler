@@ -1,4 +1,4 @@
-.PHONY: build test image console-test js-test chart-test kubernetes-test ha-test benchmark
+.PHONY: build test image console-test js-test chart-test kubernetes-test ha-test benchmark power-test
 
 build:
 	blood build --release -o kooler
@@ -52,6 +52,12 @@ image: build
 
 ha-test: image
 	uv run --with boto3 python tests/ha_test.py
+
+power-test: image
+	docker build -t kooler:power tests/power
+	docker run --rm --network none -v "$(CURDIR)/.docker/rootfs:/libs:ro" \
+		-v "$(CURDIR)/kooler:/binary:ro" -v "$(CURDIR)/tests/power/run.sh:/run.sh:ro" \
+		-v "$(CURDIR)/tests/power/power.py:/driver.py:ro" kooler:power
 
 benchmark: image
 	uv run --with boto3==1.45.9 python tests/benchmark.py $(BENCH_ARGS)

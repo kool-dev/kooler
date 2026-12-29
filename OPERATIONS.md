@@ -763,6 +763,8 @@ the index manually.
 Before production use, run workload-specific sustained load, disk-full and
 power-loss tests on the target filesystem, exercise backup restoration,
 measure recovery time and replica lag, and arrange independent security
-review. The included tests cover process failure, byte corruption and
-exhaustion of a 4 MiB Docker tmpfs. These tests do not establish the same
-guarantees for your deployment.
+review. The included tests cover process failure, byte corruption,
+upload space exhaustion and guest power loss on virtual ext4 disks.
+`make power-test` drops the guest's RAM and filesystem cache. The host
+and its drives stay powered. Test the actual storage controller, write
+cache and volume provider separately before relying on their durability.

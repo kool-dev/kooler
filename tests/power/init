@@ -1,0 +1,72 @@
+#!/bin/busybox sh
+set -eu
+/bin/busybox --install -s /bin
+export PATH=/bin
+ip() { /ip "$@"; }
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+for m in $(cat /modules); do insmod "$m"; done
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip link add br0 type bridge
+ip addr add 10.1.0.10/24 dev br0
+ip link set br0 up
+mount -t proc proc /app/proc
+mount -o bind /dev /app/dev
+for i in 0 1 2 3; do
+    mkdir /mnt/$i
+    mount -t ext4 LABEL=store$i /mnt/$i
+    if [ "$i" = 3 ]; then
+        mount -o bind /mnt/3 /app/single
+        continue
+    fi
+    ip netns add n$i
+    ip link add v$i type veth peer name p$i
+    ip link set v$i master br0 up
+    ip link set p$i netns n$i
+    ip -n n$i link set lo up
+    ip -n n$i addr add 10.1.0.$((i+1))/24 dev p$i
+    ip -n n$i link set p$i up
+    socat TCP-LISTEN:900$i,reuseaddr,fork TCP:10.1.0.$((i+1)):9000 &
+done
+export KOOLER_GROUP=store KOOLER_WORKERS=2
+export KOOLER_ACCESS_KEY=test KOOLER_SECRET_KEY=secret KOOLER_DATA=/data
+export KOOLER_BIND=0.0.0.0
+echo GUEST_READY
+while read -r op i; do
+    vol=/mnt/$i
+    case $op in
+        single) KOOLER_DATA=/single KOOLER_PORT=9003 chroot /app /kooler serve & ;;
+        start)
+            ip netns exec n$i sh -ec '
+                mount -o bind "$1" /app/data
+                export HOSTNAME=store-$2
+                echo $$ > /run/pid$2
+                exec chroot /app /kooler cluster
+            ' sh "$vol" "$i" &
+            ;;
+        state) cat "$vol/.raft/state"; echo ;;
+        sql)
+            if [ "$i" != 3 ]; then vol=$vol/.work; fi
+            sqlite3 -readonly "$vol/.catalog.sqlite" '
+                PRAGMA integrity_check;
+                SELECT bytes FROM usage;
+                SELECT count(*) FROM pending;
+                SELECT key,json_extract(meta,"$.version"),size FROM objects ORDER BY key;'
+            ;;
+        cursor) cat "$vol/.work/.resume" 2>/dev/null || true; echo ;;
+        arm)
+            pid=$(cat "/run/pid$i")
+            # Ordinary appends contain fewer than nine files in this workload.
+            # Freeze the coordinator while it is linking the checkpoint.
+            while [ ! -e "$vol/.raft/tmp/8" ]; do test ! -e "$vol/.raft/s128"; done
+            kill -STOP "$pid"
+            test -e "$vol/.raft/tmp/8"
+            test ! -e "$vol/.raft/s128"
+            echo CHECKPOINT_IN_PROGRESS
+            ;;
+    esac
+    echo DONE
+done
