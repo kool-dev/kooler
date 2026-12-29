@@ -1,0 +1,82 @@
+# Kooler development checklist
+
+Goal: one lightweight Blood server that works on a single Linux machine or
+as a highly available Kubernetes cluster. Keep standalone setup independent
+of cluster services. Protect acknowledged writes in both modes.
+
+**Current work:** verify `0.9.0` conformance CI. **Next:** complete S3
+checksum responses for multipart objects. HA remains experimental.
+
+Update this page with each milestone. Check an item only when its test,
+measurement or review is recorded here or linked from the change. A release
+tag identifies a build; production readiness requires the checks below.
+
+## 1. Release verification
+
+- [x] Confirm anonymous pull of `ghcr.io/kool-dev/kooler:0.8.0` and private source repository.
+- [x] Align package, CLI and Helm versions at `0.9.0`. Run `make chart-test`,
+  package the chart and verify the [annotated tag](https://github.com/kool-dev/kooler/tree/v0.9.0)
+  resolves to `accbe6a` on GitHub.
+- [x] Pull `ghcr.io/kool-dev/kooler:0.9.0` anonymously. Digest matched the
+  [image build](https://github.com/kool-dev/kooler/actions/runs/52559084891):
+  `sha256:0391868a890163ad32b981a70146a9b2c7fc443c93b3a163563235d80c97ca5c`.
+- [x] Start the published image with [Compose](compose.yaml), write an object,
+  restart the container and read back all 65,536 bytes unchanged.
+- [ ] Confirm [release conformance CI](https://github.com/kool-dev/kooler/actions/runs/52559084545).
+
+## 2. S3 compatibility
+
+- [x] Pass 207 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
+  and 14 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
+  Terraform state locking and rclone with [client tests](tests/clients.py).
+- [x] Test bucket defaults, retention bypass permissions, legal holds and
+  [standalone lifecycle expiration](tests/lifecycle_test.py).
+- [ ] Return correct full-object and composite checksum values on multipart
+  completion, GET and HEAD. Test SDK validation, bad checksums and restart.
+- [ ] Publish an operation-by-operation compatibility table. Map partial
+  coverage to failing or missing tests, starting with multipart pagination,
+  conditional requests, response headers and S3 error codes.
+- [ ] Close those gaps with upstream cases and SDK regressions. Track
+  unsupported features explicitly, including KMS, SSE-C and broader IAM.
+
+## 3. Lightweight Blood implementation
+
+- [x] Run standalone and three-voter Blood Raft from one executable and image.
+  Verify a 4 GiB + 17 byte upload, replication, ETag and range reads.
+- [ ] Add reproducible benchmarks for idle and peak memory, CPU, image size,
+  throughput and p95 latency. Report standalone and HA separately, with
+  hardware, concurrency, object sizes and encryption settings.
+- [ ] Set regression limits from the baseline. Verify memory stays bounded
+  as object sizes grow and measure listings with a million keys.
+- [ ] Inventory the six C files (`catalog`, `channel`, `native`, `storage_crypto`,
+  `tls`, `transport`). Move application logic into Blood with parity tests.
+  Document remaining OS and library calls; use maintained crypto libraries.
+- [ ] Test the documented transfer and multipart limits on suitable storage.
+  Publish the largest verified sizes and measured resource usage.
+
+## 4. HA and recovery
+
+- [x] Exercise minority refusal, failover, rolling restart, lost PVC replacement
+  and stale-volume rejection in the [Kubernetes suite](tests/ha_test.py).
+- [x] Restore an encrypted online backup after concurrent writes and failover.
+  The `0.9.0` test restored commit 157 on three fresh PVCs and enforced
+  COMPLIANCE retention. Wrong digests and missing metadata were rejected.
+- [ ] Execute lifecycle rules through replicated mutations. Interrupt cleanup
+  during an election and verify identical results, protected versions and
+  no duplicate markers after retry. HA currently only stores the rules.
+- [ ] Automate sustained partition, disk-full, interrupted write, checkpoint
+  and power-loss tests. Compare recovered versions and bytes against the
+  acknowledged write history and check that minorities cannot commit.
+- [ ] Measure failover and restore times on real persistent volumes. Rehearse
+  upgrade, rollback and disaster recovery using the published runbooks.
+- [ ] Evaluate online voter replacement, rebalancing and live erasure coding
+  against measured recovery needs and the cost to operate a small cluster.
+
+## 5. Production decision
+
+- [ ] Obtain independent security and consensus reviews. Resolve critical
+  findings and add tests for each fix.
+- [ ] Publish supported configurations, measured limits, backup requirements
+  and remaining S3 differences in [operations](OPERATIONS.md).
+- [ ] Qualify standalone and HA separately. Record the exact release, test
+  results and unresolved risks before removing either pre-production warning.

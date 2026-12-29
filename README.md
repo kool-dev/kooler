@@ -6,6 +6,9 @@ It listens on `127.0.0.1:9000` and stores objects under `./data` by default.
 This is a pre-production release. Review [operational limits](OPERATIONS.md)
 before storing important data.
 
+Follow the [development checklist](ROADMAP.md) for current work, test results
+and the remaining production requirements.
+
 ## Kubernetes
 
 The [Helm chart](deploy/kooler/README.md) supports a lightweight single pod,
