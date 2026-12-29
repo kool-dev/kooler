@@ -29,6 +29,11 @@ image reference. Create the namespace and provision a Secret named
 your secret manager. Keep credentials out of Helm values. For a private
 registry, supply `imagePullSecrets` as a list of `{name: ...}` entries.
 
+For example, after publishing to GHCR, set `IMAGE=ghcr.io/kool-dev/kooler:0.8.0`
+or pin the digest returned by the registry. For private images, create a
+`ghcr` image pull Secret in `storage` with a read-only package token and add
+`--set-string 'imagePullSecrets[0].name=ghcr'` to the installation command.
+
 ```sh
 helm upgrade --install storage deploy/kooler -n storage \
   -f deploy/kooler/values-small.yaml --set-string image="$IMAGE" \
@@ -152,10 +157,64 @@ and cause elections under heavy load. This implementation is experimental.
 HA requires the same
 credentials and optional encryption key on every voter. It does not support
 standalone user files, lifecycle execution, the maintenance and mirror
-sidecars, direct server TLS or online cluster backup. Omit `KOOLER_PEERS`,
+sidecars or direct server TLS. Omit `KOOLER_PEERS`,
 `KOOLER_WRITE_QUORUM`, `KOOLER_TLS_CERT` and `KOOLER_TLS_KEY`. Keep independent
 backups. Do not run standalone storage commands against `/data`, `/data/.work`
 or `/data/.raft`.
+
+## Online HA backups
+
+Set `backupClaim` to a dedicated existing ReadWriteMany PVC in the release
+namespace. All three voters mount it at `/backup`. Use a trusted filesystem
+that supports shared advisory locks, atomic directory rename and durable
+flushes. Restrict access to the backup volume. Keep an independent immutable
+copy, the printed SHA-256 digest and the encryption key in separate storage.
+
+Find the leader using `X-Kooler-Leader` on `/.kooler/ready`. Run the export
+on that pod, using a new bucket-style name for each backup:
+
+```sh
+kubectl -n storage exec "$LEADER" -- /kooler cluster-backup nightly-001
+# Record the sha256 value printed after verification.
+kubectl -n storage exec storage-0 -- /kooler cluster-verify nightly-001 "$SHA256"
+```
+
+The backup process obtains a quorum-confirmed commit index, then pins its
+immutable files on the leader with hard links. It copies and verifies the
+data while the cluster serves requests. An election after pinning leaves
+the copy valid if the exporting process survives. If compaction wins the
+race to pin files, retry on the current leader. Allow local space for old
+generations during the export. Failed exports may leave `NAME.partial` on
+the backup volume. Remove it only after confirming the exporter has stopped.
+The next export on that pod clears any abandoned local pins.
+
+The HA format includes bucket settings, versions, delete markers, tags and
+incomplete multipart uploads. Encrypted data stays encrypted. The export
+checks payloads and compares source and copy digests. `cluster-verify`
+checks the saved tree against the supplied digest and checks the storage
+key. These backups exclude credentials and live Raft voting state.
+
+### Restore to a fresh HA release
+
+Prepare a distinct release name, three empty claims, fresh peer TLS
+credentials and the original storage encryption key. Supply the trusted
+digest separately. The backup mount is read-only during bootstrap.
+
+```sh
+helm install recovery deploy/kooler -n storage -f deploy/kooler/values-ha.yaml \
+  --set-string image="$IMAGE" --set peerSecret=recovery-peer,encryptionSecret=kooler-sse \
+  --set bootstrap=true,backupClaim=vault --set-string restore="nightly-001:$SHA256" \
+  --wait --timeout 1h
+helm upgrade recovery deploy/kooler -n storage --reuse-values \
+  --set bootstrap=false,restore=,backupClaim= --wait --timeout 30m
+```
+
+Each voter verifies its copy before publishing a new initial checkpoint.
+The digest identifies the restored group in `cluster-status`. Confirm all
+three voters agree, then check known versions and bucket settings over S3.
+Fence the original cluster before directing writers to the restored one.
+Omit `encryptionSecret` for a plaintext backup. The standalone `restore`
+command uses a different snapshot format.
 
 ## Replace one lost HA volume
 

@@ -142,7 +142,7 @@ fn sweep_log(state: HardState) needs { std.sys.Fs } fails { std.sys.IoError } {
 
 // Fold the log only at election and checkpoint time. Regular writes do not
 // enumerate the store. A removed bucket or upload also removes descendants.
-fn materialize(state: HardState, checkpoint: bool) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn committed_paths(state: HardState) -> Map<str,str> needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let paths = Map.new<str,str>()
     for i in std.num.max(1,state.base)..state.commit+1 {
@@ -162,6 +162,12 @@ fn materialize(state: HardState, checkpoint: bool) needs { Native, std.sys.Fs, s
             } else { paths.insert(file.name.clone(),"${log_dir(state,i)}/$j") }
         }
     }
+    paths
+}
+
+fn materialize(state: HardState, checkpoint: bool) needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let paths = committed_paths(state)?
     let entry = LogEntry { epoch: log_term(state,state.commit)? }
     if checkpoint { begin_entry()? }
     else {

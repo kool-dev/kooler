@@ -23,12 +23,12 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
         if std.sys.Fs.stat("/data/.work/.changes")?.len > 0 {
             add_local(mut voter.disk,false)?
         }
-    } else if req.op != "check" { return no }
+    } else if req.op != "check" && req.op != "backup" { return no }
     if !majority(mut voter)? {
         if req.op == "publish" { follow(mut voter,voter.disk.term,3)? }
         return no
     }
-    Answer { term:voter.disk.term,ok:true }
+    Answer { term:voter.disk.term,ok:true,base:voter.disk.base,commit:voter.disk.commit }
 }
 
 fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
@@ -96,12 +96,25 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let bootstrap = std.sys.Env.var("KOOLER_BOOTSTRAP")==.Some("1")
     let plan = std.sys.Env.var("KOOLER_REPLACEMENT") ?? ""
+    let restore = std.sys.Env.var("KOOLER_RESTORE") ?? ""
     let generation = "initial"
     let previous = ""
+    let seed = ""
+    let digest = ""
+    if !restore.is_empty() {
+        let parts = restore.split(":")
+        if !bootstrap || !plan.is_empty() || parts.len()!=2 || !valid_bucket(parts[0]) || !valid_seed(parts[1]) {
+            fail std.sys.io(.Invalid,"restore requires fresh bootstrap")
+        }
+        seed = parts[0].clone()
+        digest = parts[1].clone()
+        generation = "restore-$digest"
+    }
     if !plan.is_empty() {
         let fields = plan.split(":")
         if bootstrap || fields.len()!=2 || !valid_generation(fields[0]) ||
-            (fields[1]!="initial" && !valid_generation(fields[1])) || fields[0]==fields[1] {
+            (fields[1]!="initial" && !valid_generation(fields[1]) &&
+                !(fields[1].starts_with("restore-") && valid_seed(fields[1][8..fields[1].len()]))) || fields[0]==fields[1] {
             fail std.sys.io(.Invalid,"invalid replacement plan")
         }
         generation = fields[0].clone()
@@ -110,6 +123,7 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
     let peer = peer_fingerprint()?
     if !std.sys.Fs.exists("/data/.raft")? {
         for item in std.sys.Fs.list("/data")? {
+            if item.name==".seed" && !seed.is_empty() { continue }
             if item.name!=".owner" && item.name!="lost+found" && item.name!=".pending" && item.name!=".pending.tmp" {
                 fail std.sys.io(.Invalid,"expected empty claim")
             }
@@ -128,11 +142,18 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
         } else if std.sys.Fs.exists("/data/.pending")? {
             fail std.sys.io(.Invalid,"cannot bootstrap a pending replacement")
         }
-        std.sys.Fs.make_dir_all("/data/.raft")?
-        persist(HardState { member:member.clone(), generation:generation.clone(), peer:peer.clone(), learner:!bootstrap })?
+        let initial = HardState { member:member.clone(), generation:generation.clone(), peer:peer.clone(), learner:!bootstrap }
+        if !seed.is_empty() { seed_cluster(seed,digest,initial)? }
+        else {
+            std.sys.Fs.make_dir_all("/data/.raft")?
+            persist(initial)?
+        }
         sync_dir("/data")?
     }
     let disk = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    if !bootstrap && plan.is_empty() && disk.generation.starts_with("restore-") {
+        generation = disk.generation.clone()
+    }
     if disk.member!=member || disk.base>disk.commit || disk.commit>disk.last ||
         (disk.last>0 && log_term(disk,disk.last)?==0) || (disk.learner && disk.last!=0) {
         fail std.sys.io(.Invalid,"invalid voter state")

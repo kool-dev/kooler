@@ -20,7 +20,7 @@ HA volumes when migrating from the experimental 0.5.0 HA format.**
 
 ## Run
 
-Install Blood 0.0.23, Clang 16+, OpenSSL 3, SQLite and libcurl development
+Install Blood 0.0.26, Clang 16+, OpenSSL 3, SQLite and libcurl development
 headers (`libssl-dev libsqlite3-dev libcurl4-openssl-dev` on Ubuntu 24.04).
 Native bindings handle process supervision, socket timeouts, shared counters,
 checksums, TLS, catalog transactions and signed replication transport.
@@ -43,10 +43,31 @@ Use `localhost`, `127.0.0.1`, or HTTPS. The console supports creating and
 deleting buckets, listing and filtering keys, uploading, downloading and deleting
 files. Downloads in the browser use a Blob; use an SDK for large transfers.
 
-For Docker, export the same credentials and run `make image` then `docker compose up`.
-The local image uses the release binary and its Linux shared libraries. Compose
+## Docker Compose
+
+Export the same credentials as above. From this repository, run `make image`
+then `docker compose up -d --wait` to use the local build. Compose
 binds the host port to loopback, runs without root privileges and persists data
 in the `objects` volume. `docker compose down` keeps the volume; `down -v` erases it.
+
+To use the Linux amd64 image from GitHub Container Registry, set `KOOLER_IMAGE`:
+
+```sh
+export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.8.0
+docker compose pull
+docker compose up -d --wait
+curl -fsS http://127.0.0.1:9000/.kooler/ready
+```
+
+For an existing Compose project, add the service and named volume from
+[`compose.yaml`](compose.yaml). Other containers on that network can use
+`http://kooler:9000` with path-style S3 requests. Use `http://127.0.0.1:9000`
+from the host. Generate presigned URLs with the hostname clients will use.
+
+The `v0.8.0` Git tag builds and smoke-tests `ghcr.io/kool-dev/kooler:0.8.0`
+in GitHub Actions. Pin the digest reported by the workflow for deployments.
+
+## Configuration
 
 Optional settings:
 

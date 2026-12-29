@@ -1,0 +1,46 @@
+name: Publish image
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate release version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fx "version: $version" deploy/kooler/Chart.yaml
+          grep -Fx "appVersion: \"$version\"" deploy/kooler/Chart.yaml
+          grep -Fx "    version: \"$version\"" package.blood
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build Linux amd64 image
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          export PATH="$RUNNER_TEMP/blood:$PATH"
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libsqlite3-dev libcurl4-openssl-dev
+          blood pkg fetch
+          make image
+          docker run --rm kooler:local --version | grep -Fx "kooler $VERSION"
+          python3 tests/docker_test.py
+      - name: Publish versioned image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/kool-dev/kooler:$VERSION"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag kooler:local "$image"
+          docker push "$image"
+          docker image inspect "$image" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"

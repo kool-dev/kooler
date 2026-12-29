@@ -1,8 +1,8 @@
 Package {
     name: "kooler"
-    version: "0.3.0"
+    version: "0.8.0"
     entry: "kooler.main"
-    toolchain: "0.0.23"
+    toolchain: "0.0.26"
     ffi: Ffi {
         symbols: ["ko_*"]
         linux: Link { c_sources: ["native.c", "catalog.c", "tls.c", "transport.c", "storage_crypto.c", "channel.c"], libs: ["ssl", "crypto", "sqlite3", "curl"] }

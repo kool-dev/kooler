@@ -1,5 +1,6 @@
 """Exercise real leader loss, follower routing and quorum loss in disposable kind workers."""
 
+import fcntl
 import json
 import os
 import re
@@ -333,14 +334,189 @@ def replace_voter():
     )
 
 
+def backup_volume():
+    # All kind workers mount the same disposable host directory to emulate
+    # an existing RWX claim. The three Raft data claims remain independent.
+    manifest = Path(tmp, "backup.json")
+    capacity = {"storage": "1Gi"}
+    common = {"accessModes": ["ReadWriteMany"], "storageClassName": ""}
+    pv = {
+        "kind": "PersistentVolume",
+        "apiVersion": "v1",
+        "metadata": {"name": "vault"},
+        "spec": {**common, "capacity": capacity, "hostPath": {"path": "/test-vault"}},
+    }
+    pvc = {
+        "kind": "PersistentVolumeClaim",
+        "apiVersion": "v1",
+        "metadata": {"name": "vault"},
+        "spec": {**common, "volumeName": "vault", "resources": {"requests": capacity}},
+    }
+    manifest.write_text(
+        json.dumps({"apiVersion": "v1", "kind": "List", "items": [pv, pvc]})
+    )
+    kube("create", "-f", manifest)
+
+
+def rejected(pod, *args):
+    result = subprocess.run(
+        ["kubectl", "exec", pod, "--", "/kooler", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=False,
+    )
+    assert result.returncode and "IoError" in result.stderr, result
+
+
+@contextmanager
+def busy_destination():
+    # Hold the shared export lock across the election to make the overlap
+    # deterministic even on fast tmpfs. No timing assumptions about hashing.
+    with (vault / ".export-lock").open("w") as lock:
+        os.fchmod(lock.fileno(), 0o666)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.lockf(lock, fcntl.LOCK_EX)
+        yield lock
+
+
+def online_backup():
+    with connect("storage-0") as s3:
+        leader = ready(s3)
+    follower = next(p for p in workers if p != leader)
+    rejected(follower, "cluster-backup", "not-leader")
+    live = {"Bucket": bucket, "Key": "concurrent"}
+    pending = {"Bucket": bucket, "Key": "incomplete"}
+    with connect(follower) as s3:
+        ready(s3)
+        s3.create_bucket(Bucket="empty-bucket")
+        before = s3.put_object(**live, Body=b"before")["VersionId"]
+        payload = os.urandom(8 * 1024 * 1024)
+        for i in range(4):
+            s3.put_object(Bucket=bucket, Key=f"payload-{i}", Body=payload)
+        pending["UploadId"] = s3.create_multipart_upload(**pending)["UploadId"]
+        etag = s3.upload_part(**pending, PartNumber=1, Body=b"pending")["ETag"]
+        cut = state(leader)["commit"]
+        with (
+            busy_destination() as lock,
+            subprocess.Popen(
+                [
+                    "kubectl",
+                    "exec",
+                    leader,
+                    "--",
+                    "/kooler",
+                    "cluster-backup",
+                    "nightly",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                text=True,
+            ) as export,
+            closing(lock),
+        ):
+            pinned = export.stdout.readline().strip()
+            print(pinned, flush=True)
+            assert f"commit={cut} " in pinned
+            s3.put_object(**live, Body=b"after")
+            assert export.poll() is None, "expected write to overlap export"
+            with pause(leader):
+                new = ready(s3, leader)
+                assert export.poll() is None
+                s3.abort_multipart_upload(**pending)
+                s3.put_object(Bucket=bucket, Key="later", Body=b"after failover")
+                assert s3.get_object(**live)["Body"].read() == b"after"
+            lock.close()
+            output = export.communicate(timeout=90)[0]
+            assert export.returncode == 0, output
+            print(output.strip(), flush=True)
+            digest = re.search(r"sha256=([0-9a-f]{64})", output)[1]
+    print(
+        f"Concurrent overwrite and failover {leader} -> {new} during backup", flush=True
+    )
+    verify = ("cluster-verify", "nightly", digest)
+    kube("exec", new, "--", "/kooler", *verify)
+    rejected(new, "cluster-backup", "nightly")
+    rejected(new, "cluster-verify", "nightly", "0" * 64)
+    # Remove a bucket setting from the independent copy, then put it back.
+    path = f"/test-vault/nightly/{bucket}/.versioning"
+    run("docker", "exec", workers[new], "mv", path, "/test-vault/held")
+    rejected(new, *verify)
+    run("docker", "exec", workers[new], "mv", "/test-vault/held", path)
+    kube("exec", new, "--", "/kooler", *verify)
+    print("Wrong digest and missing bucket metadata rejected", flush=True)
+    peer_secret("recovery-peer")
+    run(
+        "helm",
+        "install",
+        "recovery",
+        "deploy/kooler",
+        "-f",
+        "deploy/kooler/values-ha.yaml",
+        "--set",
+        "storage=2Gi,bootstrap=true,encryptionSecret=test-sse,peerSecret=recovery-peer,"
+        f"backupClaim=vault,restore=nightly:{digest}",
+        "--wait",
+        "--timeout",
+        "180s",
+    )
+    for i in range(3):
+        assert state(f"recovery-{i}")["generation"] == "restore-" + digest
+    run(
+        "helm",
+        "upgrade",
+        "recovery",
+        "deploy/kooler",
+        "--reuse-values",
+        "--set",
+        "bootstrap=false,restore=,backupClaim=",
+        "--wait",
+        "--timeout",
+        "220s",
+    )
+    kube("rollout", "status", "statefulset/recovery", "--timeout=180s")
+    with connect("recovery-0") as s3:
+        ready(s3)
+        s3.head_bucket(Bucket="empty-bucket")
+        restored = s3.get_object(**live)
+        assert restored["VersionId"] == before and restored["Body"].read() == b"before"
+        assert restored["ServerSideEncryption"] == "AES256"
+        assert s3.get_object(Bucket=bucket, Key="payload-3")["Body"].read() == payload
+        assert s3.get_object(**obj, VersionId=version)["Body"].read() == body
+        assert s3.get_object_tagging(**obj, VersionId=version)["TagSet"] == [
+            {"Key": "color", "Value": "red"}
+        ]
+        history = s3.list_object_versions(Bucket=bucket)
+        assert (
+            len(history["DeleteMarkers"]) == 1
+            and history["DeleteMarkers"][0]["IsLatest"]
+        )
+        assert not any(v["Key"] == "later" for v in history["Versions"])
+        s3.complete_multipart_upload(
+            **pending, MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": etag}]}
+        )
+        assert (
+            s3.get_object(Bucket=bucket, Key="incomplete")["Body"].read() == b"pending"
+        )
+    print(
+        f"Restored commit {cut} on three fresh PVCs: encrypted history, tags, delete marker, multipart and point-in-time isolation passed",
+        flush=True,
+    )
+
+
 with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, KUBECONFIG=str(Path(tmp, "config")))
     cluster = f"kooler-ha-{secrets.token_hex(4)}"
     secret = secrets.token_hex(32)
     config = Path(tmp, "nodes.yaml")
+    vault = Path(tmp, "vault")
+    vault.mkdir()
+    vault.chmod(0o777)
     config.write_text(
         "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnodes:\n- role: control-plane\n"
-        + "- role: worker\n" * 3
+        + f"- role: worker\n  extraMounts:\n  - hostPath: {vault}\n    containerPath: /test-vault\n"
+        * 3
     )
     key, crt = Path(tmp, "tls.key"), Path(tmp, "tls.crt")
     try:
@@ -357,6 +533,7 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         run("kind", "load", "docker-image", "--name", cluster, "kooler:local")
         peer_secret("kooler-peer")
+        backup_volume()
         encryption = Path(tmp, "key")
         encryption.write_bytes(os.urandom(32))
         kube("create", "secret", "generic", "test-sse", f"--from-file=key={encryption}")
@@ -376,7 +553,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "-f",
             "deploy/kooler/values-ha.yaml",
             "--set",
-            "storage=2Gi,bootstrap=true,encryptionSecret=test-sse",
+            "storage=2Gi,bootstrap=true,encryptionSecret=test-sse,backupClaim=vault",
             "--wait",
             "--timeout",
             "150s",
@@ -386,7 +563,7 @@ with tempfile.TemporaryDirectory() as tmp:
             for p in json.loads(kube("get", "pods", "-o", "json"))["items"]
         }
         assert len(set(workers.values())) == 3
-        assert len(json.loads(kube("get", "pvc", "-o", "json"))["items"]) == 3
+        assert len(json.loads(kube("get", "pvc", "-o", "json"))["items"]) == 4
         with ExitStack() as stack:
             clients = {pod: stack.enter_context(connect(pod)) for pod in workers}
             leader = ready(next(iter(clients.values())))
@@ -511,6 +688,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "HA leader failover, multipart recovery, minority refusal and rolling restart passed"
         )
         replace_voter()
+        online_backup()
     except Exception:
         subprocess.run(
             ["kubectl", "get", "pods,pvc", "-o", "wide"],
@@ -533,4 +711,14 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         raise
     finally:
+        if any(vault.iterdir()):
+            run(
+                "docker",
+                "exec",
+                cluster + "-worker",
+                "chmod",
+                "-R",
+                "a+rwX",
+                "/test-vault",
+            )
         run("kind", "delete", "cluster", "--name", cluster)

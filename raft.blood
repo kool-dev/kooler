@@ -29,6 +29,8 @@ struct Rpc {
 @derive(std.Json, Copy)
 struct Answer {
     term: u64
+    base: u64 = 0
+    commit: u64 = 0
     ok: bool = false
     want: u64 = 0
     checkpoint: bool = false

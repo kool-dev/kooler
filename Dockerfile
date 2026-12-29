@@ -1,5 +1,6 @@
 # Build with `make image` to stage the release binary's exact Linux libraries.
 FROM scratch
+LABEL org.opencontainers.image.source="https://github.com/kool-dev/kooler"
 COPY --chown=65532:65532 .docker/rootfs/ /
 COPY kooler /kooler
 COPY console/ /console/

@@ -1,4 +1,10 @@
 {{- $ha := eq .Values.mode "ha" }}
+{{- if and .Values.backupClaim (not $ha) }}
+{{- fail "backupClaim requires mode ha" }}
+{{- end }}
+{{- if and .Values.restore (or (not .Values.backupClaim) (not .Values.bootstrap)) }}
+{{- fail "restore requires backupClaim and bootstrap=true" }}
+{{- end }}
 {{- if and .Values.replacement (or (not $ha) .Values.bootstrap) }}
 {{- fail "replacement requires HA with bootstrap disabled" }}
 {{- end }}
@@ -96,6 +102,12 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       {{- if or $ha .Values.encryptionSecret }}
       volumes:
+        {{- if .Values.backupClaim }}
+        - name: backup
+          persistentVolumeClaim:
+            claimName: {{ .Values.backupClaim | quote }}
+            readOnly: {{ not (empty .Values.restore) }}
+        {{- end }}
         {{- if $ha }}
         - name: peer
           secret:
@@ -139,6 +151,8 @@ spec:
               value: {{ ternary "1" "0" $.Values.bootstrap | quote }}
             - name: KOOLER_REPLACEMENT
               value: {{ $.Values.replacement | default "" | quote }}
+            - name: KOOLER_RESTORE
+              value: {{ $.Values.restore | default "" | quote }}
             {{- end }}
             - name: KOOLER_DATA
               value: /data
@@ -157,6 +171,11 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if $.Values.backupClaim }}
+            - name: backup
+              mountPath: /backup
+              readOnly: {{ not (empty $.Values.restore) }}
+            {{- end }}
             {{- if $ha }}
             - name: peer
               mountPath: /peer

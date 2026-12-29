@@ -3,6 +3,8 @@ mode: single
 peerSecret: ""
 bootstrap: false
 replacement: ""
+backupClaim: ""
+restore: ""
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: kooler-credentials

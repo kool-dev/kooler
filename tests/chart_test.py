@@ -76,6 +76,17 @@ render(*ha_args, "--set-string", plan, ha=True)
 render(*ha_args, "--set-string", plan, "--set", "bootstrap=true", reject=True)
 render("--set-string", plan, reject=True)
 render(*ha_args, "--set-string", "replacement=3-unknown:initial", reject=True)
+restore = "restore=nightly:" + "b" * 64
+render(*ha_args, "--set", restore, reject=True)
+render(*ha_args, "--set", "bootstrap=true," + restore, reject=True)
+render(*ha_args, "--set", "backupClaim=vault," + restore, reject=True)
+render("--set", "backupClaim=vault", reject=True)
+_, _, containers = render(
+    *ha_args, "--set", "bootstrap=true,backupClaim=vault," + restore, ha=True
+)
+assert next(v for v in containers[0]["volumeMounts"] if v["name"] == "backup")[
+    "readOnly"
+]
 for invalid in ["peerSecret=", "replicas=1", "replication=true", "maintenance=true"]:
     render(*ha_args, "--set", invalid, reject=True)
 for invalid in ["replicas=3", "workers=0", "workers=129", "storageMode=multiwriter"]:

@@ -59,7 +59,7 @@ fn snapshot_digest(dir: str, depth: u64) -> str needs { std.sys.Fs, std.sys.Stdi
 
 // A snapshot contains committed objects, bucket state and a completion marker.
 // It never includes credentials, temporary parts, or a live SQLite database.
-fn copy_tree(from_dir: str, to_dir: str, depth: u64)
+fn copy_tree(from_dir: str, to_dir: str, depth: u64, cluster_copy: bool = false)
     needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if depth > 5 { fail std.sys.io(.Invalid, from_dir) }
     std.sys.Fs.create_dir_mode(to_dir, 448)?
@@ -67,17 +67,16 @@ fn copy_tree(from_dir: str, to_dir: str, depth: u64)
         let src = "$from_dir/${entry.name}"
         let dest = "$to_dir/${entry.name}"
         if depth == 0 {
-            if entry.name == ".sse-key-id" {
-                let _ = std.sys.Fs.copy_file_with(src, dest, std.sys.CopyOptions {})?
-            }
             if entry.kind == .Dir && valid_bucket(entry.name) && std.sys.Fs.exists("$src/.created")? {
-                copy_tree(src, dest, depth+1)?
+                copy_tree(src, dest, depth+1,cluster_copy)?
+                continue
             }
-            continue
+            if entry.name != ".sse-key-id" && !(cluster_copy && entry.name==".checkpoint") { continue }
+            if entry.kind != .File { fail std.sys.io(.Invalid,src) }
         }
-        if entry.name.starts_with("upload-") || entry.name.ends_with(".partial") { continue }
+        if !cluster_copy && (entry.name.starts_with("upload-") || entry.name.ends_with(".partial")) { continue }
         if entry.kind == .Dir {
-            copy_tree(src, dest, depth+1)?
+            copy_tree(src, dest, depth+1,cluster_copy)?
         } else if entry.kind == .File {
             let _ = std.sys.Fs.copy_file_with(src, dest, std.sys.CopyOptions {})?
             let fd = std.sys.Fs.open(dest, .ReadNonBlockNoFollow)?

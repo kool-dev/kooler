@@ -1,0 +1,149 @@
+namespace kooler
+
+@derive(std.Json)
+struct BackupPoint {
+    generation: str
+    term: u64
+    commit: u64
+    files: Vec<LogFile> = []
+}
+
+fn clear_stage(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if (try std.sys.Fs.remove_tree(path)).is_err() {
+        std.sys.Stdio.eprintln("Kooler: could not clean up $path")
+    }
+}
+
+// The coordinator supplies a linearizable cut. Only this CLI process walks
+// the committed prefix. If compaction unlinks a source before we pin it,
+// abandon the entire cut; never substitute files from the working tree.
+fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let state = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    if Native.dial("127.0.0.1",9001,120000)!=1 { fail std.sys.io(.Invalid,"local voter") }
+    let reply = {
+        defer Native.hangup(1)
+        let request = Rpc { op:"backup",term:state.term }
+        if Native.frame(1,std.json.encode(request))!=1 { fail std.sys.io(.Invalid,"backup barrier") }
+        std.json.decode<Answer>(message(1))?
+    }
+    if !reply.ok || reply.term!=state.term || reply.commit==0 || reply.base>reply.commit {
+        std.sys.Stdio.eprintln("Kooler: run cluster-backup on the quorum-ready leader")
+        fail std.sys.io(.Invalid,"no quorum checkpoint")
+    }
+    state.base = reply.base
+    state.commit = reply.commit
+    let paths = committed_paths(state)?
+    let point = BackupPoint { generation:state.generation.clone(),term:reply.term,commit:reply.commit }
+    for name in paths.keys_view() {
+        let path = "$dir/$name"
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/data/.backup-pin")?
+        let src = paths.get(name) ?? ""
+        if Native.link(src,path)!=1 { fail std.sys.io(.Invalid,"checkpoint pin; retry backup") }
+        point.files.push(LogFile { name:name.clone(),size:std.sys.Fs.stat(path)?.len })
+    }
+    raft_write(dir,".checkpoint",std.json.encode(point))?
+    point
+}
+
+fn verify_point(dir: str, point: BackupPoint) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if point.term==0 || point.commit==0 { fail std.sys.io(.Invalid,"checkpoint position") }
+    check_store_key(dir,false)?
+    inspect_store(true,dir)?
+    let seen = Set.new<str>()
+    for file in point.files {
+        if file.removed || !safe_file(file.name) || !seen.insert(file.name.clone()) {
+            fail std.sys.io(.Invalid,"invalid checkpoint path")
+        }
+        let path = "$dir/${file.name}"
+        if std.sys.Fs.stat(path)?.len != file.size { fail std.sys.io(.Invalid,path) }
+        if file.name.contains("/upload-") {
+            let meta = metadata(path)?
+            if !file.name.ends_with("/info") { verify_payload(path,meta)? }
+        }
+    }
+}
+
+fn cluster_backup(name: str) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if root()!="/data" || !valid_bucket(name) || name.ends_with(".partial") {
+        fail std.sys.io(.Invalid,"backup name")
+    }
+    let dst = "/backup/$name"
+    let pending = "$dst.partial"
+    let lock = std.sys.Fs.open("/data/.backup-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    let pin = "/data/.backup-pin"
+    std.sys.Fs.remove_tree(pin)?
+    std.sys.Fs.create_dir_mode(pin,448)?
+    defer clear_stage(pin)
+    let point = pin_checkpoint(pin)?
+    std.sys.Stdio.write_out("Pinned term=${point.term} commit=${point.commit} files=${point.files.len()}\n")?
+    // A former leader may still be exporting after an election. Serialize
+    // publication on the shared destination, outside the consensus process.
+    let publish = std.sys.Fs.open("/backup/.export-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move publish)
+    std.sys.Fs.lock(publish,.Exclusive)?
+    if std.sys.Fs.exists(dst)? || std.sys.Fs.exists(pending)? { fail std.sys.io(.Invalid,"backup already exists") }
+    let digest = snapshot_digest(pin,0)?
+    copy_tree(pin,pending,0,true)?
+    verify_point(pending,point)?
+    if digest!=snapshot_digest(pending,0)? { fail std.sys.io(.Invalid,"backup copy mismatch") }
+    raft_write(pending,".snapshot","kooler-ha-v1:$digest\n")?
+    std.sys.Fs.rename(pending,dst)?
+    sync_dir("/backup")?
+    std.sys.Stdio.write_out("Verified HA backup $name commit=${point.commit} sha256=$digest\n")?
+}
+
+fn valid_seed(digest: str) -> bool {
+    digest.len()==64 && (try std.enc.hex_decode_vec(digest)).is_ok()
+}
+
+fn verify_backup(name: str, digest: str) needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    if !valid_bucket(name) || !valid_seed(digest) || name.ends_with(".partial") {
+        fail std.sys.io(.Invalid,"invalid backup reference")
+    }
+    let src = "/backup/$name"
+    if std.sys.Fs.read_text("$src/.snapshot")? != "kooler-ha-v1:$digest\n" || snapshot_digest(src,0)?!=digest {
+        fail std.sys.io(.Invalid,"HA backup digest mismatch")
+    }
+    check_store_key(src,false)?
+}
+
+// Build an independent initial checkpoint. Never import the old group's
+// votes, terms, membership or TLS identity. Publish the complete directory
+// atomically, only after verifying the local copy against the external digest.
+fn seed_cluster(name: str, digest: str, initial: HardState) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    verify_backup(name,digest)?
+    let stage = "/data/.seed"
+    let tree = "$stage/tree"
+    let log = "$stage/log"
+    std.sys.Fs.remove_tree(stage)?
+    std.sys.Fs.create_dir_mode(stage,448)?
+    defer clear_stage(stage)
+    copy_tree("/backup/$name",tree,0,true)?
+    if snapshot_digest(tree,0)?!=digest { fail std.sys.io(.Invalid,"restored checkpoint mismatch") }
+    let point = std.json.decode<BackupPoint>(std.sys.Fs.read_text("$tree/.checkpoint")?)?
+    verify_point(tree,point)?
+    std.sys.Fs.make_dir_all("$log/s1")?
+    for i in 0..point.files.len() {
+        let src = "$tree/${point.files[i].name}"
+        if Native.link(src,"$log/s1/$i")!=1 { fail std.sys.io(.Invalid,src) }
+    }
+    let entry = LogEntry { epoch:1,files:point.files.clone() }
+    raft_write("$log/s1","term","1")?
+    raft_write("$log/s1","entry",std.json.encode(entry))?
+    let disk = initial.clone()
+    disk.term=1
+    disk.base=1
+    disk.commit=1
+    disk.last=1
+    raft_write(log,"state",std.json.encode(disk))?
+    std.sys.Fs.rename(log,"/data/.raft")?
+    sync_dir("/data")?
+    std.sys.Stdio.eprintln("Kooler: verified restore of $name term=${point.term} commit=${point.commit}")
+}
