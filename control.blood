@@ -163,7 +163,8 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
 // Replace the complete generation atomically, including legacy variable
 // headers, without changing the object's LastModified or version ID.
 fn replace_metadata(dir: str, path: str, stage: str, input: Metadata) -> http.Response
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    seal_acl(dir,input,stage)?
     let meta = input.clone()
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
     let fd = new_stage(stage)?

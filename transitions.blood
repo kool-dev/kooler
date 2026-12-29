@@ -80,7 +80,7 @@ fn transition_target(meta: Metadata, rules: Vec<Expiry>, today: i64, since: i64,
 }
 
 fn transition_object(dir: str, path: str, meta: Metadata, target: str)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let stage="${root()}/.staging/transition.partial"
     if std.sys.Fs.exists(stage)? { discard(stage) }
     defer discard(stage)

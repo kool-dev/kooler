@@ -95,7 +95,7 @@ fn public_object(req: http.Request, bucket: str, key: str, mut transfer: Transfe
     let path=object_path(dir,key)
     if !std.sys.Fs.exists(path)? { return denied }
     let meta=metadata(path)?
-    if !meta.public_read || meta.deleted || meta.key!=key { return denied }
+    if meta.deleted || meta.key!=key || !acl_visible(dir,meta)? { return denied }
     let reply=site_file(req,dir,key,200,mut transfer,true)?
     reply.with_header("Content-Security-Policy","sandbox; default-src 'none'").with_header("Cache-Control","no-store")
 }

@@ -54,8 +54,16 @@ The worker opens the file before releasing the lock and
 streams it through the same download path as S3. The hostname mapping comes
 from the environment and stays outside backups.
 
-On `main`, the [public-read ACL](OPERATIONS.md#public-object-reads) lives
-in each version's metadata. An anonymous GET checks the current object's
+On `main`, each [public-read ACL](OPERATIONS.md#public-object-reads) change
+updates a record under `.acls/` in the bucket. Its name binds it to the
+bucket, key and version. Unversioned writes get a fresh random ID so an
+old grant cannot apply to a replacement, even with identical contents.
+Kooler prepares a public grant before publishing the matching object.
+ACL changes use atomic rename or removal under the key lock. Encrypted
+stores authenticate the record with the same 16 KiB header format used
+for objects. Older inline grants remain effective until overridden.
+
+An anonymous GET checks the current object's
 grant, bucket controls and applicable denies under the same locks as
 signed reads. HA checks quorum first. Raft and backups preserve the grant.
 External S3 mirrors omit it.

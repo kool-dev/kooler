@@ -30,6 +30,12 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Change visibility without rewriting payloads on `main`. In a local
+  [4 GiB + 17 byte test](tests/large_test.py), ten signed ACL changes
+  averaged 4.08 ms (8.82 ms maximum). The grant used 515 bytes. The inode,
+  size, mtime and ctime stayed unchanged. [Regression tests](tests/visibility_test.py)
+  cover encrypted updates, stale grants and revocation of legacy grants.
+  HA restored the encrypted public object and grant at commits 334 and 335.
 - [x] Verify opt-in [Laravel public visibility](tests/php/test.php) with
   public uploads, `url()`, `getVisibility`, `setVisibility`, copy and a
   17 MiB multipart round trip. [Standalone tests](tests/visibility_test.py)

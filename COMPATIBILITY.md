@@ -62,7 +62,7 @@ before switching to a newer build.
 | DeleteObject | Core | Idempotent missing targets, version removal, delete markers and conditional deletes. |
 | DeleteObjects | Core | Up to 1,000 keys. Conditions apply per entry. Quiet mode retains errors. |
 | GetObjectAcl | Partial | Owner full control plus AllUsers READ for an enabled public object ACL. Supports version IDs. |
-| PutObjectAcl | Partial | `private`, `bucket-owner-full-control` and opt-in `public-read`. No XML grants, public writes or group ACLs beyond AllUsers READ. |
+| PutObjectAcl | Partial | `private`, `bucket-owner-full-control` and opt-in `public-read`. [Per-version ACL updates](OPERATIONS.md#public-object-reads) leave payloads intact. No XML grants, public writes or group ACLs beyond AllUsers READ. |
 | GetObjectTagging | Core | Current or specified version. |
 | PutObjectTagging | Core | Replaces up to 10 tags. |
 | DeleteObjectTagging | Core | Clears tags on the selected version. |

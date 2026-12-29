@@ -38,6 +38,7 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                         fail std.sys.io(.Invalid, old)
                     }
                     verify_payload(old, meta)?
+                    let _=acl_visible(folder,meta)?
                 }
             }
             if !entry.name.ends_with(".obj") { continue }
@@ -46,6 +47,7 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
             if verify {
                 if object_path(folder, meta.key) != path { fail std.sys.io(.Invalid, path) }
                 verify_payload(path, meta)?
+                let _=acl_visible(folder,meta)?
             }
             if meta.deleted { continue }
             objects += 1

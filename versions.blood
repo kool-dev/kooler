@@ -126,6 +126,7 @@ fn remove_version(dir: str, key: str, id: str, override_governance: bool, condit
         std.sys.Fs.remove(target)?
         changed(target)?
         sync_dir(archive)?
+        remove_acl(dir,meta)?
     } else {
         let newest = ""
         let time = std.i64.MIN
@@ -152,6 +153,7 @@ fn remove_version(dir: str, key: str, id: str, override_governance: bool, condit
             changed(path)?
             sync_dir(dir)?
             sync_dir(archive)?
+            remove_acl(dir,meta)?
             let header = if prev.deleted { "" } else { std.json.encode(prev) }
             if Native.record(bucket, key, header, prev.size, 0) != 1 { fail std.sys.io(.Invalid, "catalog restore") }
         }

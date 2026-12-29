@@ -1,9 +1,12 @@
 """Object ACLs on a dedicated assets bucket, using signed and bare requests."""
 
 import json
+import os
+import subprocess
 import tempfile
 import urllib.error
 import urllib.request
+from pathlib import Path
 from urllib.parse import quote
 
 import keys_test as keys
@@ -63,6 +66,103 @@ def start(client):
         **OBJ, Body=DATA, Metadata={"internal": "hidden"}, ACL="public-read"
     )
     visible(client)
+
+
+def unchanged(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def upgrade():
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp, "store")
+        with server(str(data)) as (client, _):
+            start(client)
+            client.put_object_acl(**OBJ, ACL="private")
+        # Before separate ACL records the grant lived in the object header.
+        (path,) = (data / BUCKET).glob("*.obj")
+        with path.open("r+b") as f:
+            header = json.loads(f.readline())
+            del header["acl_id"]
+            header["public_read"] = True
+            f.seek(0)
+            f.write((json.dumps(header) + "\n").encode().ljust(16384))
+        before = unchanged(path)
+        with server(str(data)) as (client, _):
+            visible(client)
+            client.put_object_acl(**OBJ, ACL="private")
+            private(client)
+            assert unchanged(path) == before
+        key = Path(tmp, "key")
+        key.write_bytes(os.urandom(32))
+        with server(str(data), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
+            private(client)
+            client.put_object_tagging(
+                **OBJ, Tagging={"TagSet": [{"Key": "kind", "Value": "photo"}]}
+            )
+            private(client)
+            client.put_object_acl(**OBJ, ACL="public-read")
+            visible(client)
+            client.put_object_acl(**OBJ, ACL="private")
+            private(client)
+    print(
+        "Legacy public ACL revocation survived restart and encryption during tag update"
+    )
+
+
+def generations():
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp, "store")
+        root = data / BUCKET
+        records = root / ".acls"
+        with server(str(data)) as (client, _):
+            start(client)
+            (path,) = root.glob("*.obj")
+            before = unchanged(path)
+            client.put_object_acl(**OBJ, ACL="private")
+            private(client)
+            assert not list(records.iterdir())
+            client.put_object_acl(**OBJ, ACL="public-read")
+            assert unchanged(path) == before
+            (old,) = records.iterdir()
+            stale = old.read_bytes()
+            client.put_object(**OBJ, Body=DATA)
+            assert not old.exists()
+            old.write_bytes(stale)  # simulate interrupted cleanup
+            private(client)
+            old.unlink()
+            client.put_object_acl(**OBJ, ACL="public-read")
+        key = Path(tmp, "key")
+        key.write_bytes(os.urandom(32))
+        settings = {"KOOLER_SSE_KEY_FILE": str(key)}
+        for cmd in ["encrypt", "verify"]:
+            subprocess.run(
+                ["./kooler", cmd],
+                check=True,
+                env=dict(os.environ, KOOLER_DATA=str(data), **settings),
+            )
+        with server(str(data), **settings) as (client, _):
+            visible(client)
+            before = unchanged(path)
+            client.put_object_acl(**OBJ, ACL="private")
+            private(client)
+            client.put_object_acl(**OBJ, ACL="public-read")
+            visible(client)
+            assert unchanged(path) == before
+            (record,) = records.iterdir()
+            sealed = record.read_bytes()
+            assert len(sealed) == 16384 and sealed.startswith(b"!")
+            # Keep the public bit intact so only authentication rejects it.
+            record.write_bytes(sealed.replace(b'"sha256":"e3', b'"sha256":"03'))
+            assert record.read_bytes() != sealed
+            read(client, 403)
+            record.write_bytes(sealed)
+            client.delete_object(**OBJ)
+            assert not list(records.iterdir())
+            client.delete_bucket(Bucket=BUCKET)
+    print(
+        "ACL updates left plaintext and encrypted payloads unchanged; stale and corrupt grants rejected"
+    )
 
 
 def standalone():
@@ -186,4 +286,6 @@ def standalone():
 
 
 if __name__ == "__main__":
+    upgrade()
+    generations()
     standalone()

@@ -232,6 +232,9 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64, m
             if rule.noncurrent==0 || i<rule.keep || today<=since+rule.noncurrent.to_i64() || !expiry_matches(rule,meta) { continue }
             std.sys.Fs.remove("$archive/${meta.version}.ver")?
             changed("$archive/${meta.version}.ver")?
+            // Persist deletion before dropping a legacy private override.
+            if meta.public_read { sync_dir(archive)? }
+            remove_acl(dir,meta)?
             count+=1
             break true
         } else { false }

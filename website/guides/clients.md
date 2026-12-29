@@ -97,7 +97,8 @@ $assets->setVisibility($path, 'private');
 
 Use `getVisibility($path)` to check the ACL. After revocation, a new
 anonymous request returns 403. See [public object reads](OPERATIONS.md#public-object-reads)
-for bucket-wide controls and the cost of changing an existing ACL.
+for bucket-wide controls. On `main`, `setVisibility()` leaves the file
+contents in place, even for large multipart uploads.
 
 ## Presigned uploads and downloads
 

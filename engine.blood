@@ -116,7 +116,8 @@ fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native } fails 
 fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let folder = std.path.parent(path) ?? "."
-    let versioned = path.ends_with(".obj") && std.sys.Fs.exists("$folder/.versioning")?
+    let object_file=path.ends_with(".obj")
+    let versioned = object_file && std.sys.Fs.exists("$folder/.versioning")?
     let meta = input.clone()
     meta.version = "null"
     if versioned && std.sys.Fs.read_text("$folder/.versioning")? == "Enabled" {
@@ -125,6 +126,13 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
         if Native.version(mut id) != 1 { fail std.sys.io(.Invalid, "version ID") }
         meta.version = std.enc.hex_str(id)
     }
+    meta.acl_id=""
+    if object_file && meta.version=="null" && !meta.deleted {
+        meta.acl_id=request_id()
+        if meta.acl_id.is_empty() { fail std.sys.io(.Invalid,"ACL identity") }
+    }
+    let grant=object_file && meta.public_read
+    meta.public_read=false
     meta.encrypted = Native.encrypted() == 1
     let header = std.json.encode(meta)
     if header.len() >= 16335 { return error_response(400, "MetadataTooLarge") }
@@ -134,31 +142,38 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
     write_header(file, header)?
     std.sys.Fs.sync(file, .Stable)?
     let bucket = leaf(folder)
-    if path.ends_with(".obj") {
+    let obsolete: Option<Metadata> = .None
+    if object_file {
         let ok = Native.reserve(bucket, meta.key, meta.size)
         if ok == 0 { return error_response(403, "QuotaExceeded") }
         if ok < 0 { fail std.sys.io(.Invalid, "catalog reservation") }
-        if versioned && std.sys.Fs.exists(path)? {
+        if (versioned || std.sys.Fs.exists("$folder/.acls")?) && std.sys.Fs.exists(path)? {
             let previous = metadata(path)?
-            if previous.version != "null" || meta.version != "null" {
+            if versioned && (previous.version != "null" || meta.version != "null") {
                 let archive = history(folder, meta.key)
                 std.sys.Fs.make_dir_all(archive)?
                 if Native.link(path, "$archive/${previous.version}.ver") != 1 { fail std.sys.io(.Invalid, path) }
                 changed("$archive/${previous.version}.ver")?
                 sync_dir(archive)?
                 sync_dir(folder)?
-            }
+            } else { obsolete=.Some(previous.clone()) }
         }
+        // Prepare a grant before publishing its unique generation. Until
+        // rename, readers of the old object cannot address the new grant.
+        if grant { store_acl(folder,meta,true,stage)? }
     }
     std.sys.Fs.rename(stage, path)?
     changed(path)?
     sync_dir(folder)?
+    if obsolete is .Some(old) { remove_acl(folder,old)? }
     if versioned && meta.version == "null" {
         let archive = history(folder, meta.key)
         if std.sys.Fs.exists("$archive/null.ver")? {
+            let old=metadata("$archive/null.ver")?
             std.sys.Fs.remove("$archive/null.ver")?
             changed("$archive/null.ver")?
             sync_dir(archive)?
+            remove_acl(folder,old)?
         }
     }
     if path.ends_with(".obj") && Native.record(bucket, meta.key, if meta.deleted { "" } else { header.clone() }, meta.size, 0) != 1 {
@@ -176,14 +191,16 @@ fn leaf(path: str) -> str {
     parts[parts.len()-1].clone()
 }
 
-fn erase(dir: str, key: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn erase(dir: str, key: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = object_path(dir, key)
     if !std.sys.Fs.exists(path)? { return }
     let bucket = leaf(dir)
     if Native.reserve(bucket, key, 0) != 1 { fail std.sys.io(.Invalid, "catalog reservation") }
+    let old=metadata(path)?
     std.sys.Fs.remove(path)?
     changed(path)?
     sync_dir(dir)?
+    remove_acl(dir,old)?
     if Native.record(bucket, key, "", 0, 0) != 1 { fail std.sys.io(.Invalid, "catalog delete") }
 }
 

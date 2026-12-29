@@ -3,6 +3,7 @@ namespace kooler
 @derive(std.Json)
 struct Metadata {
     public_read: bool = false
+    acl_id: str = ""
     completion: str = ""
     upload_id: str = ""
     encrypted: bool = false

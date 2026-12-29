@@ -314,8 +314,16 @@ Those controls suppress stored grants. Reopening access can expose old
 grants again, including after restoring a backup. Deleting the public
 access block or ownership configuration also suppresses public ACLs.
 Responses use `Cache-Control: no-store`; a request already streaming can
-finish. Changing an ACL rewrites the object while preserving its version
-ID and ETag. Budget for a full write and, in HA, replication of those bytes.
+finish. On `main`, `PutObjectAcl` atomically replaces or removes a small
+record under `.acls/`. The payload, version ID, ETag and multipart index
+stay unchanged. HA replicates the ACL change without resending the object.
+
+**Upgrade all voters together.** Keep `.acls/` with the bucket when moving
+or restoring data. Older `main` builds stored public grants in the object
+header. Removing the directory or running a binary that ignores it can
+restore access to a previously public file whose grant you revoked.
+For rollback, restore a complete pre-upgrade backup to fresh storage and
+review public access before serving traffic.
 
 ### Bucket policies
 

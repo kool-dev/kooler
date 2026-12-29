@@ -208,12 +208,9 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             if !std.sys.Fs.exists(target)? { return error_response(404,"NoSuchKey") }
             let meta=metadata(target)?
             if meta.deleted || meta.key!=key { return error_response(404,"NoSuchKey") }
-            if method==.Get { return object_acl(meta.public_read && public_acl_enabled(dir)?) }
+            if method==.Get { return object_acl(public_acl_enabled(dir)? && acl_visible(dir,meta)?) }
             let visible=req.header("x-amz-acl")==.Some("public-read")
-            if meta.public_read!=visible {
-                meta.public_read=visible
-                return replace_metadata(dir,target,transfer.stage,meta)?
-            }
+            store_acl(dir,meta,visible,transfer.stage)?
         }
         if method==.Put { return http.Response.empty(200) }
         return object_acl()
@@ -354,7 +351,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             .with_header("X-Kooler-Delete",if permits(rules,"s3:DeleteObject",object) { "true" } else { "false" })
     }
     if method == .Delete {
-        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",
+        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",".acls",
             ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
