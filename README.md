@@ -4,9 +4,12 @@
 
 # Kooler
 
-Kooler is an S3-compatible object storage server written in Blood. It streams
-uploads to disk and includes a browser console. Run it on a single Linux host
-or use the same image on Kubernetes.
+Kooler is an S3-compatible object store written in Blood. Point your app's
+S3 client at a Linux machine you control. Uploads stream to disk, and you
+can browse the same files in the built-in console.
+
+One server needs a persistent directory. If you need automatic failover,
+the same image runs a [three-node cluster](https://kool-dev.github.io/kooler/architecture/).
 
 [Documentation](https://kool-dev.github.io/kooler/) · [Docker Compose](https://kool-dev.github.io/kooler/docker/#docker-compose) · [Kubernetes & Helm](https://kool-dev.github.io/kooler/helm/) · [S3 compatibility](https://kool-dev.github.io/kooler/compatibility/)
 

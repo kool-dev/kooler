@@ -1,0 +1,163 @@
+namespace kooler
+
+@derive(std.Json)
+struct Subscription {
+    dest: LogDestination
+    id: str = ""
+    events: Vec<str> = []
+    prefix: str = ""
+    suffix: str = ""
+}
+
+struct Notice {
+    name: str
+    key: str
+    version: str = ""
+    size: u64 = 0
+    etag: str = ""
+}
+
+fn created_notice(mut transfer: Transfer, kind: str, meta: Metadata, saved: http.Response) {
+    if !transfer.notify { return }
+    transfer.notices.push(Notice { name:"ObjectCreated:$kind", key:meta.key.clone(),
+        size:meta.size, etag:meta.etag.replace("\"",""), version:saved.header("x-amz-version-id") ?? "" })
+}
+
+fn notification_rule(fields: Vec<Element>) -> Subscription fails { std.Malformed } {
+    let rule = Subscription { dest:LogDestination { prefix:"events/" } }
+    let base = "NotificationConfiguration/QueueConfiguration"
+    let filter = "$base/Filter/S3Key/FilterRule"
+    let seen = Set.new<str>()
+    let name = ""
+    let value = ""
+    for field in fields {
+        let path = field.name
+        let text = field.value
+        if path=="$base/Event" {
+            if rule.events.contains(text) || rule.events.len()>=8 { fail std.Malformed { at:0 } }
+            rule.events.push(text.clone())
+        } else if path=="$filter/Name" {
+            if !name.is_empty() || (text!="prefix" && text!="suffix") { fail std.Malformed { at:0 } }
+            name=text.clone()
+        } else if path=="$filter/Value" {
+            if !value.is_empty() || text.is_empty() || text.len()>1024 || text.contains("*") { fail std.Malformed { at:0 } }
+            value=text.clone()
+        } else if path==filter {
+            if !text.trim().is_empty() || name.is_empty() || value.is_empty() || !seen.insert(name.clone()) { fail std.Malformed { at:0 } }
+            if name=="prefix" { rule.prefix=value.clone() } else { rule.suffix=value.clone() }
+            name=""
+            value=""
+        } else {
+            if !seen.insert(path.clone()) { fail std.Malformed { at:0 } }
+            if path=="$base/Id" {
+                if text.is_empty() || text.len()>255 { fail std.Malformed { at:0 } }
+                rule.id=text.clone()
+            } else if path=="$base/Queue" {
+                let arn="arn:kooler:sqs:us-east-1:local:"
+                if !text.starts_with(arn) || !valid_bucket(text[arn.len()..text.len()]) { fail std.Malformed { at:0 } }
+                rule.dest.bucket=text[arn.len()..text.len()].clone()
+            } else {
+                if !text.trim().is_empty() { fail std.Malformed { at:0 } }
+                if path==base {
+                    if rule.dest.bucket.is_empty() || rule.events.is_empty() { fail std.Malformed { at:0 } }
+                } else if path=="$base/Filter" || path=="$base/Filter/S3Key" {
+                    if rule.prefix.is_empty() && rule.suffix.is_empty() { fail std.Malformed { at:0 } }
+                } else if path!="NotificationConfiguration" { fail std.Malformed { at:0 } }
+            }
+        }
+    }
+    rule
+}
+
+fn notification_xml(rule: Subscription) -> http.Response {
+    let out="<NotificationConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+    if !rule.dest.bucket.is_empty() {
+        out.push("<QueueConfiguration><Id>${escape(rule.id)}</Id><Queue>arn:kooler:sqs:us-east-1:local:${rule.dest.bucket}</Queue>")
+        for event in rule.events { out.push("<Event>${escape(event)}</Event>") }
+        if !rule.prefix.is_empty() || !rule.suffix.is_empty() {
+            out.push("<Filter><S3Key>")
+            if !rule.prefix.is_empty() { out.push("<FilterRule><Name>prefix</Name><Value>${escape(rule.prefix)}</Value></FilterRule>") }
+            if !rule.suffix.is_empty() { out.push("<FilterRule><Name>suffix</Name><Value>${escape(rule.suffix)}</Value></FilterRule>") }
+            out.push("</S3Key></Filter>")
+        }
+        out.push("</QueueConfiguration>")
+    }
+    out.push("</NotificationConfiguration>")
+    xml(out)
+}
+
+fn filter_text(value: str) -> str fails { std.Malformed } {
+    std.text.from_utf8(std.enc.percent_decode_bytes(value.replace("+"," "))?)?
+}
+
+fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir="${root()}/$bucket"
+    let path="$dir/.notification"
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    if req.method()==.Get {
+        if !std.sys.Fs.exists(path)? { return notification_xml(Subscription { dest:LogDestination {} }) }
+        return notification_xml(std.json.decode<Subscription>(std.sys.Fs.read_text(path)?)?)
+    }
+    if req.method()!=.Put { return error_response(405,"MethodNotAllowed") }
+    let .Some(fields)=(try elements(req.body_bytes(),"NotificationConfiguration")).ok() else { return error_response(400,"MalformedXML") }
+    for field in fields {
+        if field.name=="NotificationConfiguration/TopicConfiguration" || field.name=="NotificationConfiguration/CloudFunctionConfiguration" ||
+            field.name=="NotificationConfiguration/EventBridgeConfiguration" ||
+            (field.name=="NotificationConfiguration/QueueConfiguration/Queue" && field.value.starts_with("arn:aws:")) {
+            return error_response(501,"NotImplemented")
+        }
+    }
+    let rule=notification_rule(fields)?
+    if rule.dest.bucket.is_empty() {
+        if std.sys.Fs.exists(path)? {
+            std.sys.Fs.remove(path)?
+            changed(path)?
+            sync_dir(dir)?
+        }
+        return http.Response.empty(200)
+    }
+    let supported: Vec<str>=["s3:ObjectCreated:*","s3:ObjectCreated:Put","s3:ObjectCreated:Copy","s3:ObjectCreated:Post",
+        "s3:ObjectCreated:CompleteMultipartUpload","s3:ObjectRemoved:*","s3:ObjectRemoved:Delete","s3:ObjectRemoved:DeleteMarkerCreated"]
+    for event in rule.events { if !supported.contains(event) { return error_response(501,"NotImplemented") } }
+    let _ = filter_text(rule.prefix)?
+    let _ = filter_text(rule.suffix)?
+    let target="${root()}/${rule.dest.bucket}"
+    if rule.dest.bucket==bucket || !std.sys.Fs.exists("$target/.created")? || std.sys.Fs.exists("$target/.object-lock")? {
+        return error_response(400,"InvalidArgument")
+    }
+    if rule.id.is_empty() { rule.id=request_id() }
+    if rule.id.is_empty() { return error_response(500,"InternalError") }
+    rule.dest.installer=access.clone()
+    rule.dest.created=std.sys.Fs.read_text("$target/.created")?
+    if !can_deliver(rule.dest,"events/*") { return error_response(403,"AccessDenied") }
+    raft_write(dir,".notification",std.json.encode(rule))?
+    changed(path)?
+    http.Response.empty(200)
+}
+
+fn deliver_notifications(event: LogEvent, notices: Vec<Notice>, stage: str, reserve: u64) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path="${root()}/${event.bucket}/.notification"
+    let rule=std.json.decode<Subscription>(std.sys.Fs.read_text(path)?)?
+    let prefix=filter_text(rule.prefix)?
+    let suffix=filter_text(rule.suffix)?
+    let records=Vec.new<str>()
+    for item in notices {
+        if !item.key.starts_with(prefix) || !item.key.ends_with(suffix) { continue }
+        let selected=for pattern in rule.events { if matches(pattern,"s3:${item.name}") { break true } } else { false }
+        if !selected { continue }
+        let key=encode(item.key).replace("%20","+")
+        let obj="{\"key\":${std.json.encode(key)}"
+        if !item.etag.is_empty() { obj.push(",\"size\":${item.size},\"eTag\":${std.json.encode(item.etag)}") }
+        if !item.version.is_empty() { obj.push(",\"versionId\":${std.json.encode(item.version)}") }
+        obj.push("}")
+        let bucket="{\"name\":\"${event.bucket}\",\"arn\":\"arn:aws:s3:::${event.bucket}\"}"
+        let s3="{\"s3SchemaVersion\":\"1.0\",\"configurationId\":${std.json.encode(rule.id)},\"bucket\":$bucket,\"object\":$obj}"
+        records.push("{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-east-1\",\"eventTime\":\"${event.stamp}\",\"eventName\":\"${item.name}\",\"responseElements\":{\"x-amz-request-id\":\"${event.id}\"},\"s3\":$s3}")
+    }
+    if records.is_empty() { return true }
+    deliver_record(event,rule.dest,"{\"Records\":[${std.text.join(records,",")}]}",stage,reserve,"application/json")?
+}

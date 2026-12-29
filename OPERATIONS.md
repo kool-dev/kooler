@@ -138,6 +138,15 @@ Set both `KOOLER_TLS_CERT` and
 including failed signatures and rejected bodies. Final transfer outcomes are
 outside these events.
 
+### Bucket notifications
+
+On `main`, [route create and delete events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).
+If delivery stops, search stderr for `notification delivery failed` and the
+source request ID. Check destination quota, free disk space and the configuring
+principal's current `s3:PutObject` permission under `events/`. Reapply the rule
+if the destination was deleted and recreated. Reconcile missing events against
+the source bucket because Kooler does not retry failed deliveries.
+
 ### Bucket access logs
 
 On `main`, create a separate destination bucket without Object Lock. Give

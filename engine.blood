@@ -62,6 +62,8 @@ shareable extern service Native {
 }
 
 struct Transfer {
+    notify: bool = false
+    notices: Vec<Notice> = []
     access: str = ""
     encrypted: bool = false
     stage: str

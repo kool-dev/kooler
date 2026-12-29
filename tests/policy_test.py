@@ -45,6 +45,12 @@ with tempfile.TemporaryDirectory() as data:
         denied(lambda: app.get_bucket_cors(Bucket="other-bucket"))
         denied(lambda: app.get_public_access_block(Bucket="other-bucket"))
         denied(lambda: app.get_bucket_logging(Bucket="other-bucket"))
+        denied(lambda: app.get_bucket_notification_configuration(Bucket="other-bucket"))
+        denied(
+            lambda: app.put_bucket_notification_configuration(
+                Bucket="other-bucket", NotificationConfiguration={}
+            )
+        )
         denied(
             lambda: app.put_bucket_logging(
                 Bucket="other-bucket", BucketLoggingStatus={}

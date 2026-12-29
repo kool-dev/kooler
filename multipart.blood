@@ -54,7 +54,7 @@ fn records(body: [u8], envelope: str, item: str) -> (Vec<Map<str, str>>, bool) f
     (rows, quiet)
 }
 
-fn delete_many(req: http.Request, dir: str, stage: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native }
+fn delete_many(req: http.Request, dir: str, mut transfer: Transfer) -> http.Response needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, quiet)) = (try records(req.body_bytes(), "Delete", "Object")).ok()
         else { return error_response(400, "MalformedXML") }
@@ -71,8 +71,8 @@ fn delete_many(req: http.Request, dir: str, stage: str) -> http.Response needs {
         let fields = "<Key>${escape(key)}</Key>"
         let result = if row.lookup("VersionId") is .Some(id) {
             fields.push("<VersionId>$id</VersionId>")
-            remove_version(dir, key, id, bypass(req),conditions[i])?
-        } else { delete_current(dir,key,stage,conditions[i])? }
+            remove_version(dir, key, id, bypass(req),conditions[i],mut transfer)?
+        } else { delete_current(dir,key,mut transfer,conditions[i])? }
         if result.status==412 {
             out.push("<Error>$fields<Code>PreconditionFailed</Code><Message>Precondition failed</Message></Error>")
             continue
@@ -204,7 +204,7 @@ fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs
     xml(out)
 }
 
-fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, transfer: Transfer, q: Map<str,str>) -> http.Response
+fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, mut transfer: Transfer, q: Map<str,str>) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, _)) = (try records(req.body_bytes(), "CompleteMultipartUpload", "Part")).ok()
         else { return error_response(400, "MalformedXML") }
@@ -274,13 +274,14 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     if !valid_completion(req,q,meta) { return error_response(400,"BadDigest") }
     let result = publish(transfer.stage, object_path(dir, info.key), meta)?
     if result.status != 200 { return result }
+    created_notice(mut transfer,"CompleteMultipartUpload",meta,result)
     std.sys.Fs.remove_tree(folder)?
     changed(folder)?
     sync_dir(dir)?
     version_header(completion_xml(bucket,meta), result)
 }
 
-fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str>, transfer: Transfer) -> http.Response
+fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str>, mut transfer: Transfer) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let fields = "<Bucket>$bucket</Bucket><Key>${escape(key)}</Key>"
     if req.method() == .Post && q.contains("uploads") {
@@ -357,9 +358,9 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         let n = std.num.parse_u64(q.get("partNumber") ?? "") ?? 0
         if n == 0 || n > 10000 { return error_response(400, "InvalidArgument") }
         if req.header("x-amz-copy-source").is_some() {
-            return copy_object(req, std.path.parent(dir) ?? ".", "$folder/$n", key, transfer, true,info.sum_algorithm)?
+            return copy_object(req, std.path.parent(dir) ?? ".", "$folder/$n", key, mut transfer, true,info.sum_algorithm)?
         }
-        return put_object(req, "$folder/$n", key, transfer,q,info.sum_algorithm)?
+        return put_object(req, "$folder/$n", key, mut transfer,q,info.sum_algorithm)?
     }
     if req.method() == .Get {
         if !info.sum_algorithm.is_empty() {
@@ -373,6 +374,6 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         sync_dir(dir)?
         return http.Response.no_content()
     }
-    if req.method() == .Post { return complete(req, dir, folder, info, bucket, transfer,q)? }
+    if req.method() == .Post { return complete(req, dir, folder, info, bucket, mut transfer,q)? }
     error_response(405, "MethodNotAllowed")
 }

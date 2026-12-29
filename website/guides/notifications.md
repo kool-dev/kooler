@@ -1,0 +1,81 @@
+# Process new uploads
+
+On `main`, Kooler can write a JSON event to a second bucket when a file
+arrives. For example, a thumbnail worker can watch `photo-events` for new
+JPEGs in `photos/incoming/`. It reads each event through the same S3 API
+it uses to fetch the photo.
+
+This is a Kooler extension. The queue ARN names a bucket on this server.
+Kooler does not contact AWS or run your worker.
+
+## Route JPEG uploads to a bucket
+
+Use the [AWS CLI settings](/kooler/clients/) and a build from `main`.
+Choose a separate destination without Object Lock. The identity setting up
+the rule needs `s3:PutBucketNotification` on the source and `s3:PutObject`
+under `events/` on the destination. To inspect the rule, grant
+`s3:GetBucketNotification` on the source.
+
+```sh
+aws s3 mb s3://photos
+aws s3 mb s3://photo-events
+aws s3api put-bucket-notification-configuration --bucket photos \
+  --notification-configuration '{
+    "QueueConfigurations": [{
+      "Id": "thumbnails",
+      "QueueArn": "arn:kooler:sqs:us-east-1:local:photo-events",
+      "Events": ["s3:ObjectCreated:*"],
+      "Filter": {"Key": {"FilterRules": [
+        {"Name": "prefix", "Value": "incoming/"},
+        {"Name": "suffix", "Value": ".jpg"}
+      ]}}
+    }]
+  }'
+aws s3api get-bucket-notification-configuration --bucket photos
+aws s3 cp cover.jpg s3://photos/incoming/cover.jpg
+aws s3 ls s3://photo-events/events/
+```
+
+Use a local `cover.jpg` for the upload. Both filters must match. Encode
+spaces as `+` and literal plus signs as `%2B`. Omit `Filter` to match all
+keys. Each PUT replaces the entire configuration. Kooler accepts one queue
+with one or more events:
+
+| Event group | Individual events |
+| --- | --- |
+| `s3:ObjectCreated:*` | `Put`, `Post`, `Copy`, `CompleteMultipartUpload` |
+| `s3:ObjectRemoved:*` | `Delete`, `DeleteMarkerCreated` |
+
+To select one event, replace the star with its name, for example
+`s3:ObjectCreated:Copy`. Multipart uploads produce a record at completion.
+Sending individual parts or retrying the same completed upload adds no record.
+
+## Read an event
+
+Download the JSON object with `aws s3 cp s3://photo-events/events/NAME.json -`,
+using the name from the listing. Loop over `Records`: a batch delete may
+include several keys. Decode `s3.object.key` with `urllib.parse.unquote_plus`
+in Python. A creation record includes `size` and `eTag`. Use `versionId` when
+present so the worker reads the photo that triggered the event, even if the
+client has already uploaded another photo under the same key.
+
+Delivery is synchronous and best effort. It takes an exclusive lock and,
+in HA, a separate Raft commit after the source write. A crash between commits
+can leave you with the photo and no event. Kooler logs delivery failures to
+stderr and doesn't retry. If every upload needs a thumbnail, periodically
+compare source keys with completed thumbnails. Multiple workers can read
+the same event, so make processing safe to repeat.
+
+Protect the queue as you would the source bucket. Records contain object
+names. Kooler rechecks write permission on delivery. If you recreate the
+destination, submit the rule again to authorize the new bucket.
+
+## Stop delivery
+
+```sh
+aws s3api put-bucket-notification-configuration --bucket photos \
+  --notification-configuration '{}'
+```
+
+Existing event objects remain until you delete them or a lifecycle rule
+expires them.

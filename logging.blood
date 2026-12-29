@@ -161,9 +161,20 @@ fn deliver_log(event: LogEvent, line: str, stage: str, reserve: u64) -> bool
     let bucket = event.bucket
     if std.sys.Fs.exists("$base/.fenced")? || !std.sys.Fs.exists("$base/$bucket/.logging")? { return true }
     let dest = std.json.decode<LogDestination>(std.sys.Fs.read_text("$base/$bucket/.logging")?)?
+    deliver_record(event,dest,line,stage,reserve,"text/plain")?
+}
+
+// Internal delivery bypasses HTTP dispatch, so even reciprocal destinations
+// cannot recursively generate logs or notifications.
+fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, reserve: u64, media: str) -> bool
+    needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base = root()
+    let bucket = event.bucket
     if !valid_bucket(dest.bucket) || dest.bucket==bucket { return false }
     let dir = "$base/${dest.bucket}"
     let key = log_key(dest,bucket,event.stamp,event.id)
+    if media=="application/json" { key.push(".json") }
     let path = object_path(dir,key)
     if !can_deliver(dest,key) || std.sys.Fs.exists(path)? || std.sys.Fs.exists("$dir/.object-lock")? ||
         std.sys.Fs.read_text("$dir/.created")?!=dest.created { return false }
@@ -176,11 +187,14 @@ fn deliver_log(event: LogEvent, line: str, stage: str, reserve: u64) -> bool
     }
     write_payload(file,line)?
     finish_payload(file)?
-    let meta = Metadata { key, size:line.len(), media:"text/plain", headers:Map.new<str,str>(),
+    let meta = Metadata { key, size:line.len(), media:media.clone(), headers:Map.new<str,str>(),
         modified:event.stamp.clone(), sha256:std.enc.hex_32(std.crypto.sha256(line)), etag:"\"${std.enc.hex_str(std.crypto.md5(line))}\"" }
     let journal = "/data/.work/.changes"
     let cluster = Native.member()!=0
-    if cluster { std.sys.write_text(journal,"")? }
+    if cluster {
+        if std.sys.Fs.exists(journal)? { return false }
+        std.sys.write_text(journal,"")?
+    }
     errdefer { if cluster { let _ = barrier("abort") } }
     let result = publish(stage,path,meta)?
     if cluster {

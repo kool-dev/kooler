@@ -74,7 +74,7 @@ fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Fs, Native 
     meta
 }
 
-fn put_object(req: http.Request, path: str, key: str, transfer: Transfer, params: Map<str,str>, algorithm: str = "") -> http.Response
+fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, params: Map<str,str>, algorithm: str = "") -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if req.header("x-amz-copy-source").is_some() || (req.header("content-encoding") == .Some("aws-chunked") &&
         !stream_mode(req.header("x-amz-content-sha256") ?? "")) {
@@ -102,6 +102,7 @@ fn put_object(req: http.Request, path: str, key: str, transfer: Transfer, params
     let controls = apply_controls(req, std.path.parent(path) ?? "", mut meta)?
     if controls.status != 200 { return controls }
     let result = publish(transfer.stage, path, meta)?
+    if result.status==200 && path.ends_with(".obj") { created_notice(mut transfer,"Put",meta,result) }
     if result.status==200 && !meta.sum_value.is_empty() {
         result = result.with_header(checksum_name(meta.sum_algorithm),meta.sum_value)
     }
@@ -148,7 +149,7 @@ fn byte_range(spec: str, size: u64) -> Option<(u64, u64)> {
     .Some((start, std.num.min(size - 1, last) + 1))
 }
 
-fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Transfer, part: bool, algorithm: str = "") -> http.Response
+fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: Transfer, part: bool, algorithm: str = "") -> http.Response
     needs { std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = req.header("x-amz-copy-source") ?? ""
     let split = source.find("?") ?? source.len()
@@ -222,6 +223,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     }
     let saved = publish(transfer.stage, dest, meta)?
     if saved.status != 200 { return saved }
+    if !part { created_notice(mut transfer,"Copy",meta,saved) }
     let tag = if part { "CopyPartResult" } else { "CopyObjectResult" }
     let response = xml("<$tag><ETag>${escape(meta.etag)}</ETag><LastModified>${meta.modified}</LastModified>${checksum_xml(meta)}</$tag>")
     if meta.version != "null" { response = response.with_header("x-amz-copy-source-version-id", meta.version) }
@@ -277,9 +279,9 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         conditions.excluded = req.header("if-none-match")
         if params.lookup("versionId") is .Some(id) {
             if !valid_version(id) { return error_response(400,"InvalidArgument") }
-            return remove_version(dir,key,id,bypass(req),conditions)?
+            return remove_version(dir,key,id,bypass(req),conditions,mut transfer)?
         }
-        return delete_current(dir,key,transfer.stage,conditions)?
+        return delete_current(dir,key,mut transfer,conditions)?
     }
     if params.lookup("versionId") is .Some(id) {
         if !valid_version(id) { return error_response(400, "InvalidArgument") }
@@ -306,8 +308,8 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         if req.header("if-none-match") is .Some(excluded) {
             if exists && etag_matches(excluded,metadata(path)?.etag) { return error_response(412,"PreconditionFailed") }
         }
-        if req.header("x-amz-copy-source").is_some() { return copy_object(req, base, path, key, transfer, false)? }
-        return put_object(req, path, key, transfer,params)?
+        if req.header("x-amz-copy-source").is_some() { return copy_object(req, base, path, key, mut transfer, false)? }
+        return put_object(req, path, key, mut transfer,params)?
     }
     if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
     if !exists { return error_response(404, "NoSuchKey") }

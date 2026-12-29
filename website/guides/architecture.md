@@ -1,0 +1,95 @@
+# How Kooler stores an object
+
+Suppose a client replaces `photos/cover.jpg` while someone else is
+downloading it. The download should finish with the old photo, and the
+next reader should get the new one. Here's how Kooler keeps those two
+requests apart.
+
+## On one server
+
+```text
+S3 client or console
+        │ signed PUT
+        ▼
+  kooler serve ──► staging file ──► current object
+                                         │
+                                         └──► SQLite listing index
+```
+
+1. **Check the request.** A worker verifies the signature and checks
+   write access before staging a streamed PUT. It calculates checksums
+   as the bytes arrive. With [payload encryption](OPERATIONS.md#payload-encryption)
+   enabled, Kooler encrypts the staged bytes too.
+2. **Publish the file.** The worker takes the publication locks and
+   rechecks permissions and conditions. If another client replaced the
+   photo during the upload, an `If-Match` request with the old ETag fails
+   here. A successful write syncs the file and renames it into place.
+3. **Update the index.** The object file holds its metadata and payload
+   together. SQLite makes listings faster. Kooler can rebuild that index
+   from the files. Back up the object store, including its bucket settings.
+
+The first reader opened its file before releasing the lock. Its file
+descriptor still refers to the old photo after the rename. A new GET
+opens the replacement. Enable versioning if you also want to retrieve
+the old photo by version ID later.
+
+On `main`, [bucket notifications](/kooler/notifications/) and access logs
+add separate writes after the source operation. Internal delivery bypasses
+the S3 request handler, so writing an event never triggers another event.
+
+### How much memory does that take?
+
+The server works through a large PUT in chunks. The operating system
+also caches file data. In one [standalone benchmark](benchmarks/README.md#first-baseline),
+peak anonymous memory was 5.07 MiB while peak total memory reached 724 MiB.
+Use total memory when sizing a container and repeat the benchmark with
+your own object sizes and concurrency. Browser downloads buffer the file,
+so use an SDK or the CLI for large transfers.
+
+## What changes in a cluster
+
+```text
+           S3 service
+                │
+                ▼
+         leader + volume
+           /          \
+     follower        follower
+     + volume        + volume
+```
+
+`kooler cluster` runs three Raft voters. A client can reach any voter
+through the Service. Followers forward requests to the elected leader,
+which runs the same S3 handler as a standalone server.
+
+The leader records the changed files and replicates them to the other
+voters over mutual TLS. A successful write requires a majority: the leader
+and at least one follower. Reads also require quorum confirmation, so an
+isolated former leader can't serve a stale copy of the photo.
+
+Every voter stores a full copy. For 100 GiB of live objects, plan for at
+least 100 GiB **on each voter**, plus space for history, staged uploads,
+the Raft log and recovery. Three 100 GiB volumes won't hold 300 GiB of
+distinct photos.
+
+### When a request fails
+
+| Situation | What your application should do |
+| --- | --- |
+| One voter stops | Retry transient errors with backoff while the surviving pair elects a leader if needed. Keep the same endpoint. |
+| Two voters are unreachable | Expect `503 ServiceUnavailable`. Restore quorum before resuming traffic. |
+| The connection drops during PUT | Check the current object and checksum before retrying. The write may have committed before the response was lost. |
+| A user deletes the wrong file | Check version history or restore a backup. The cluster replicates deletes too. |
+
+HA is experimental. Start with [fresh volumes and peer certificates](deploy/kooler/README.md#three-voter-ha-experimental).
+For an existing standalone store, copy data through S3 into a new cluster.
+A [standalone mirror](OPERATIONS.md#standalone-s3-mirrors) copies current
+objects and has no leader election.
+
+## Where to read the code
+
+The [server](server.blood) streams requests and takes locks.
+[Storage](engine.blood) publishes files, and [Raft](raft.blood) coordinates
+replication. These paths are written in Blood. The executable still uses
+native code for SQLite, transport, cryptography and operating system calls.
+See the [build guide](/kooler/development/) for dependencies and tests.

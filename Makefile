@@ -26,6 +26,7 @@ test: build
 	uv run --with boto3 python tests/public_access_test.py
 	uv run --with boto3 python tests/ownership_test.py
 	uv run --with boto3 python tests/logging_test.py
+	uv run --with boto3 --with requests python tests/notifications_test.py
 	uv run --with boto3 python tests/encryption_test.py
 	uv run --with boto3 --with requests python tests/policy_test.py
 

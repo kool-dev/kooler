@@ -116,7 +116,7 @@ fn check_policy(form: Form) -> bool needs { std.sys.Env, std.sys.Clock, std.sys.
     checked.contains("bucket") && checked.contains("key")
 }
 
-fn post_upload(req: http.Request, dir: str, bucket: str, stage: str) -> http.Response
+fn post_upload(req: http.Request, dir: str, bucket: str, mut transfer: Transfer) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Env }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let form = parse_form(req, bucket)?
@@ -155,12 +155,13 @@ fn post_upload(req: http.Request, dir: str, bucket: str, stage: str) -> http.Res
     let meta = Metadata { key: key.clone(), size: data.len(), media, headers,
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), sha256: std.enc.hex_32(std.crypto.sha256(data)),
         etag: "\"${std.enc.hex_str(std.crypto.md5(data))}\"" }
-    let out = new_stage(stage)?
+    let out = new_stage(transfer.stage)?
     defer close_file(move out)
     write_payload(out, data)?
     finish_payload(out)?
-    let result = publish(stage, object_path(dir, key), meta)?
+    let result = publish(transfer.stage, object_path(dir, key), meta)?
     if result.status != 200 { return result }
+    created_notice(mut transfer,"Post",meta,result)
     if !acknowledge(bucket, key)? { return error_response(503, "ServiceUnavailable") }
     let status = form.fields.get("success_action_status") ?? "204"
     let reply = if status == "201" {

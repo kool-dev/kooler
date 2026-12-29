@@ -31,6 +31,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Deliver [local queue notifications](tests/notifications_test.py) for object
+  creation and removal. Verified filters, multipart retries, batch deletes
+  and the [AWS CLI example](https://kool-dev.github.io/kooler/notifications/).
+  [HA tests](tests/ha_test.py) verified leader loss, minority refusal, restart
+  and fresh delivery after restoring the encrypted queue at commit 276.
 - [x] Manage [scoped access keys](tests/keys_test.py) from the CLI and
   [browser console](tests/console_test.py). Verify read/write changes,
   filtered listings, revocation, HA leader loss and minority refusal.

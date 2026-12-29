@@ -83,7 +83,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if path=="/.kooler/keys" { return key_api(req,transfer.access)? }
     let controls = 0u64
     for name in ["policy", "policyStatus", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
-        "delete", "lifecycle", "cors", "encryption", "logging", "uploads", "uploadId", "location", "acl", "attributes"] {
+        "delete", "lifecycle", "cors", "encryption", "logging", "notification", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
     if controls > 1 || (params.contains("versionId") && controls > 0 && !params.contains("tagging") &&
@@ -137,6 +137,10 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             return error_response(400,"AccessControlListNotSupported")
         }
     }
+    if params.contains("notification") {
+        if has_key { return error_response(400,"InvalidRequest") }
+        return bucket_notification(req,bucket,transfer.access)?
+    }
     if params.contains("logging") {
         if has_key { return error_response(400,"InvalidRequest") }
         return bucket_logging(req,bucket,transfer.access)?
@@ -188,7 +192,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     }
     if browser_post(req) {
         if has_key || params.len() != 0 { return error_response(400, "InvalidRequest") }
-        return post_upload(req, dir, bucket, transfer.stage)?
+        return post_upload(req, dir, bucket, mut transfer)?
     }
     if !has_key && params.contains("object-lock") { return bucket_lock_config(req,dir)? }
     if !has_key && params.contains("tagging") {
@@ -269,7 +273,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
     if params.contains("delete") {
         if has_key || method != .Post { return error_response(400, "InvalidRequest") }
-        return delete_many(req, dir, transfer.stage)?
+        return delete_many(req, dir, mut transfer)?
     }
     if has_key {
         let key = path[end+1..path.len()].clone()
@@ -277,7 +281,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         for c in key.chars() {
             if c < 32 || c == 65534 || c == 65535 { return error_response(400, "InvalidObjectName") }
         }
-        let response = if multi { multipart(req, dir, bucket, key, params, transfer)? }
+        let response = if multi { multipart(req, dir, bucket, key, params, mut transfer)? }
             else { object(req, base, dir, key, params, mut transfer)? }
         let committed = if multi { method == .Post && params.contains("uploadId") && !params.contains("uploads") }
             else { method == .Put || method == .Delete }
@@ -313,7 +317,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     }
     if method == .Delete {
         let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",
-            ".policy",".cors",".public-access",".ownership",".encryption",".logging"]
+            ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
             if !settings.contains(entry.name) {

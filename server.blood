@@ -392,7 +392,10 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     // any narrower locks, then recheck the settings during delivery.
     let logging = !preflight && !params.contains("logging") && valid_bucket(bucket) &&
         std.sys.Fs.exists("${root()}/$bucket/.logging")?
-    if logging && !exclusive {
+    transfer.notify = (object_request || browser_post(req) || params.contains("delete")) &&
+        (head.method==.Put || head.method==.Post || head.method==.Delete) &&
+        valid_bucket(bucket) && std.sys.Fs.exists("${root()}/$bucket/.notification")?
+    if (logging || transfer.notify) && !exclusive {
         std.sys.Fs.lock(lock,.Unlock)?
         std.sys.Fs.lock(lock,.Exclusive)?
     }
@@ -425,12 +428,18 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.remove(journal)?
     }
     audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
-    let id = if logging { request_id() } else { "" }
+    let notify = reply.status<300 && !transfer.notices.is_empty()
+    let id = if logging || notify { request_id() } else { "" }
     if !id.is_empty() {
         let event = LogEvent { bucket:bucket.clone(), id:id.clone(), stamp:std.time.format_rfc3339(std.sys.Clock.wall()) }
-        let line = access_record(req,event,target,ctx.access,reply,transfer.length)
-        if !(deliver_log(event,line,"$stage.log.partial",reserve) ?? false) {
-            std.sys.Stdio.eprintln("Kooler: access log delivery failed for $bucket request $id")
+        if notify && !(deliver_notifications(event,transfer.notices,"$stage.event.partial",reserve) ?? false) {
+            std.sys.Stdio.eprintln("Kooler: notification delivery failed for $bucket request $id")
+        }
+        if logging {
+            let line = access_record(req,event,target,ctx.access,reply,transfer.length)
+            if !(deliver_log(event,line,"$stage.log.partial",reserve) ?? false) {
+                std.sys.Stdio.eprintln("Kooler: access log delivery failed for $bucket request $id")
+            }
         }
     }
     if transfer.download.is_empty() {
