@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 import boto3
 from botocore.auth import S3SigV4Auth
 from botocore.awsrequest import AWSRequest
+from botocore.config import Config
 from public_access_test import expect
 from s3 import server
 
@@ -39,6 +40,7 @@ def scoped(client, key):
         "s3",
         endpoint_url=client.meta.endpoint_url,
         region_name="us-east-1",
+        config=Config(signature_version="s3v4"),
         aws_access_key_id=key["access"],
         aws_secret_access_key=key["secret"],
     )

@@ -30,6 +30,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Move bucket permissions, scoped keys, policy validation, storage
+  defaults and lifecycle validation into [six direct Blood tests](bucket_controls_tests.blood).
+  `blood test bucket_controls_tests.blood` checks 34 method and subresource
+  combinations across 13 bucket settings. Signed integration tests cover
+  policy persistence, presigned POST, multipart completion and maintenance.
 - [x] Exercise ACL storage and all 12 combinations of ownership mode and
   ACL blocks in [direct Blood tests](visibility_tests.blood). Run
   `blood test -k public` without starting a server. Keep signed requests,

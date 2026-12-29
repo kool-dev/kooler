@@ -1,0 +1,156 @@
+namespace kooler
+
+// Exercise the same request parser and handlers as the server without a socket.
+fn bucket_request(method: str, query: str, body: str = "") -> http.Request fails { http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("$method /photos?$query HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.len()}\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    let body_span = std.bytes.Span { off:rx.len().to_u32(), len:body.len().to_u32() }
+    rx.push_str(body)
+    http.Request { head, rx, body_span }
+}
+
+test "bucket controls require the specific management action even for a writer" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        std.sys.Fs.make_dir_all("/store/photos")?
+        let users: Vec<Identity> = [Identity { access:"app", secret:"local", Statement:key_rules("photos","write")? }]
+        std.sys.write_text("/store/.users.json",std.json.encode(users))?
+        assert allowed_request("app",bucket_request("GET","")?,parse_query("")?)
+        // DELETE usually shares the write grant. Website has a distinct
+        // delete action. Empty means there is no DELETE operation.
+        for (query,action,delete_grant) in [
+            ("cors","BucketCORS","Put"),
+            ("replication","ReplicationConfiguration","Put"),
+            ("website","BucketWebsite","Delete"),
+            ("publicAccessBlock","BucketPublicAccessBlock","Put"),
+            ("logging","BucketLogging",""),
+            ("notification","BucketNotification",""),
+            ("encryption","EncryptionConfiguration","Put"),
+            ("ownershipControls","BucketOwnershipControls","Put"),
+            ("metrics","MetricsConfiguration","Put"),
+            ("default-storage-class","BucketDefaultStorageClass",""),
+            ("versioning","BucketVersioning",""),
+            ("lifecycle","LifecycleConfiguration","Put"),
+            ("requestPayment","BucketRequestPayment","")
+        ] {
+            let params=parse_query(query)?
+            for method in ["GET","PUT","DELETE"] {
+                if method=="DELETE" && delete_grant.is_empty() { continue }
+                let req=bucket_request(method,query)?
+                assert allowed_request("owner",req,params)
+                assert !allowed_request("app",req,params)
+                let expected=if method=="GET" { "Get" } else if method=="DELETE" { delete_grant } else { "Put" }
+                for grant in ["Get","Put","Delete"] {
+                    let policy=r#"{"Version":"2012-10-17","Statement":{"Principal":{"AWS":"app"},"Effect":"Allow","Resource":"arn:aws:s3:::photos","Action":"s3:ACTION"}}"#
+                    std.sys.write_text("/store/photos/.policy",policy.replace("ACTION","$grant$action"))?
+                    std.r#test.assert_eq("$method ?$query with s3:$grant$action",allowed_request("app",req,params),grant==expected && query!="requestPayment")
+                }
+                std.sys.Fs.remove("/store/photos/.policy")?
+            }
+        }
+    }
+}
+
+test "scoped credentials match whole bucket names and never grant administration" {
+    for mode in ["read","write"] {
+        let rules=key_rules("photos,docs",mode)?
+        for bucket in ["photos","docs","photos-old","other"] {
+            let arn="arn:aws:s3:::$bucket"
+            let selected=bucket=="photos" || bucket=="docs"
+            assert permits(rules,"s3:ListBucket",arn)==selected
+            assert permits(rules,"s3:GetObject","$arn/a/b")==selected
+            assert permits(rules,"s3:PutObject","$arn/a/b")==(selected && mode=="write")
+            assert permits(rules,"s3:DeleteObject","$arn/a/b")==(selected && mode=="write")
+            assert !permits(rules,"s3:PutObjectAcl","$arn/a/b")
+            assert !permits(rules,"s3:DeleteBucket",arn)
+        }
+    }
+    for invalid in ["","photos,*","photos,","photos,photos","photos,,docs","photos/docs"] {
+        assert (try key_rules(invalid,"read")).is_err()
+    }
+    assert (try key_rules("photos","admin")).is_err()
+}
+
+test "bucket policy rejects ambiguous grants even for an unrelated principal" {
+    provide { Native } {
+        let rule=r#"{"Version":"2012-10-17","Statement":{"Principal":"app","Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::photos/*"}}"#
+        assert bucket_rules(rule,"photos","app")?.rules.len()==1
+        for bad in [
+            rule.replace("photos","another"), rule.replace("GetObject","*Object"),
+            rule.replace("Principal","NotPrincipal"), rule.replace("app","app*"),
+            rule.replace(r#""Effect""#,r#""Effect":"Deny","Effect""#),
+            rule.replace(r#""Effect""#,r#""Condition":{"StringLike":{}},"Effect""#)
+        ] {
+            let parsed: Option<BucketPolicy> = try bucket_rules(bad,"photos","other")
+            assert parsed.is_none()
+        }
+    }
+}
+
+fn control_error(reply: http.Response, code: str) fails { std.Malformed } {
+    assert reply.status==400
+    assert value_of(elements(reply.body.as_bytes(),"Error")?,"Error/Code")==code
+}
+
+test "invalid default storage classes and XML preserve the saved default" {
+    provide { std.sys.Host, Native } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir=tmp.path()
+        let query="default-storage-class"
+        let doc="<DefaultStorageClassConfiguration><DefaultStorageClass>INTELLIGENT_TIERING</DefaultStorageClass></DefaultStorageClassConfiguration>"
+        assert bucket_storage_class(bucket_request("PUT",query,doc)?,dir)?.status==404
+        std.sys.write_text("$dir/.created","")?
+        assert default_class(dir)?=="STANDARD"
+        assert bucket_storage_class(bucket_request("PUT",query,doc)?,dir)?.status==200
+        for name in ["STANDARD_IA","GLACIER","unknown",""] {
+            let req=bucket_request("PUT",query,doc.replace("INTELLIGENT_TIERING",name))?
+            control_error(bucket_storage_class(req,dir)?,"InvalidStorageClass")?
+        }
+        for bad in ["<Wrong/>",doc.replace("</DefaultStorageClassConfiguration>","<Extra/></DefaultStorageClassConfiguration>"),
+            doc.replace("INTELLIGENT_TIERING","STANDARD</DefaultStorageClass><DefaultStorageClass>STANDARD")] {
+            control_error(bucket_storage_class(bucket_request("PUT",query,bad)?,dir)?,"MalformedXML")?
+        }
+        assert default_class(dir)?=="INTELLIGENT_TIERING"
+    }
+}
+
+test "destination defaults replace copied classes and explicit choices take priority" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/photos")?
+        let meta=Metadata { key:"cover",size:1,etag:"e",media:"image/jpeg",modified:"",headers:Map.new<str,str>() }
+        meta.headers.insert("x-amz-storage-class","ONEZONE_IA")
+        assert assign_storage_class("/photos",.None,mut meta)?
+        assert storage_class(meta)=="STANDARD"
+        std.sys.write_text("/photos/.storage-class","INTELLIGENT_TIERING")?
+        assert assign_storage_class("/photos",.None,mut meta)?
+        assert storage_class(meta)=="INTELLIGENT_TIERING"
+        assert assign_storage_class("/photos",.Some("STANDARD"),mut meta)?
+        assert !meta.headers.contains("x-amz-storage-class")
+        assert assign_storage_class("/photos",.Some("STANDARD_IA"),mut meta)?
+        assert storage_class(meta)=="STANDARD_IA"
+        assert !assign_storage_class("/photos",.Some("GLACIER"),mut meta)?
+    }
+}
+
+test "invalid lifecycle transitions cannot replace a working schedule" {
+    provide { std.sys.Host, Native } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir=tmp.path()
+        std.sys.write_text("$dir/.created","")?
+        let doc="<LifecycleConfiguration><Rule><Status>Enabled</Status><Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition></Rule></LifecycleConfiguration>"
+        assert lifecycle(bucket_request("PUT","lifecycle",doc)?,dir)?.status==200
+        for bad in [
+            doc.replace("30","29"), doc.replace("STANDARD_IA","DEEP_ARCHIVE"),
+            doc.replace("<Days>30</Days>",""), doc.replace("<Days>30</Days>","<Date>2000-01-01T01:00:00Z</Date>"),
+            doc.replace("<Days>30</Days>","<Days>0</Days><Date>2000-01-01T00:00:00Z</Date>").replace("STANDARD_IA","GLACIER_IR"),
+            doc.replace("</Rule>","<Transition><Days>15</Days><StorageClass>GLACIER_IR</StorageClass></Transition></Rule>")
+        ] {
+            control_error(lifecycle(bucket_request("PUT","lifecycle",bad)?,dir)?,"InvalidRequest")?
+            assert std.sys.Fs.read_text("$dir/.lifecycle")?==doc
+        }
+    }
+}

@@ -1,7 +1,6 @@
 """Signed bucket storage class defaults for standalone and Raft."""
 
 import tempfile
-import urllib.request
 
 from public_access_test import expect
 from s3 import server
@@ -60,32 +59,6 @@ def standalone():
             check(client, bucket, STANDARD)
             client.put_object(Bucket=bucket, Key="before", Body=b"before")
             configure(client, bucket)
-            for invalid in ["STANDARD_IA", "GLACIER", "unknown"]:
-                expect(
-                    400,
-                    "InvalidStorageClass",
-                    client.put_bucket_default_storage_class,
-                    Bucket=bucket,
-                    DefaultStorageClassConfiguration={"DefaultStorageClass": invalid},
-                )
-            url = client.generate_presigned_url(
-                "get_bucket_default_storage_class",
-                Params={"Bucket": bucket},
-                HttpMethod="PUT",
-            )
-            for body in [
-                b"<Wrong/>",
-                b"<DefaultStorageClassConfiguration><DefaultStorageClass>STANDARD</DefaultStorageClass><Extra/></DefaultStorageClassConfiguration>",
-            ]:
-                try:
-                    urllib.request.urlopen(
-                        urllib.request.Request(url, data=body, method="PUT"), timeout=5
-                    )
-                except urllib.error.HTTPError as exc:
-                    assert exc.code == 400 and b"MalformedXML" in exc.read()
-                else:
-                    raise AssertionError("malformed configuration accepted")
-            check(client, bucket)
         with server(root) as (client, _):
             check(client, bucket)
             verify(client, bucket, "before", STANDARD)

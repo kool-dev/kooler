@@ -142,25 +142,6 @@ def standalone():
         root = Path(tmp, "store")
         with server(str(root), **settings) as (s3, _):
             before = prepare(s3)
-            for steps in [
-                [{"StorageClass": "STANDARD_IA", "Days": 29}],
-                [{"StorageClass": "DEEP_ARCHIVE", "Days": 90}],
-                [{"StorageClass": "GLACIER_IR", "Days": 0, "Date": PAST}],
-                [{"StorageClass": "STANDARD_IA", "Date": PAST.replace(hour=1)}],
-                [{"StorageClass": "GLACIER_IR"}],
-                [
-                    {"StorageClass": "STANDARD_IA", "Days": 60},
-                    {"StorageClass": "GLACIER_IR", "Days": 30},
-                ],
-            ]:
-                expect(
-                    400,
-                    "InvalidRequest",
-                    s3.put_bucket_lifecycle_configuration,
-                    Bucket=BUCKET,
-                    LifecycleConfiguration={"Rules": [{**RULE, "Transitions": steps}]},
-                )
-            check(s3, [RULE])
             maintain(root, settings, 1)
             verify(s3, before)
             maintain(root, settings, 0)
