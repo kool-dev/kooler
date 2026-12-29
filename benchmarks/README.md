@@ -25,6 +25,9 @@ the settings and measurements.
 
 ## First baseline
 
+See the [HA write profile](ha-writes.md) for the follow-up experiments,
+including the interleaved comparison of two builds.
+
 Server [4abbadd](https://github.com/kool-dev/kooler/commit/4abbadd), Blood
 release build, local Docker image **32.2 MiB** (`docker image inspect` size).
 [Raw measurements](baseline.jsonl) include the image ID and all three trials.

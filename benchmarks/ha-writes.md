@@ -1,0 +1,86 @@
+# HA write latency
+
+With four concurrent clients sending 1 MiB PUTs, median p95 latency fell
+from **551 to 504 ms** in four interleaved trials per build. Three of the
+four pairs improved. Throughput rose from 8.13 to 8.60 MiB/s. The global
+write lock remains the largest source of request delay.
+
+## Where the time went
+
+Run on the [baseline host](README.md#what-the-numbers-cover) with the same
+Docker volumes, TLS settings and workload. To reproduce the trace locally:
+
+```sh
+make benchmark BENCH_ARGS="--mode ha --profile --sizes 1 --output /tmp/ha-profile.jsonl"
+```
+
+`KOOLER_HA_PROFILE=1` enables `ha_ms` lines in server logs. Leave it unset
+for throughput tests. The driver collects logs from all voters after the
+workload. Each value below is the median of three trial means, in ms.
+The profile includes setup and warm-up operations. Each trial has 42 PUTs
+(bucket creation, one warm-up and 40 uploads). The monotonic timer resolves
+whole milliseconds. Short operations can register zero.
+
+| Phase | [Before](ha-profile-before.jsonl) | [After](ha-profile-after.jsonl) |
+| --- | ---: | ---: |
+| Receive body and prepare to lock | 4.5 | 5.4 |
+| Wait for global lock | 353.8 | 209.6 |
+| Acquire remaining locks, confirm quorum and open journal | 27.4 | 21.7 |
+| Apply request locally | 19.5 | 11.5 |
+| Publish through Raft and unlock | 87.7 | 50.7 |
+
+Publication includes the following nested measurements. Each peer RPC
+includes the follower's work. Adding the rows would double-count time.
+
+| Measurement | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Leader local log append | 19.6 | 8.5 |
+| Replication and commit | 64.4 | 37.8 |
+| One peer RPC, including TLS and acknowledgement | 29.3 | 17.5 |
+| Follower payload receive and write, before sync | 0.6 | 0.8 |
+| Follower payload sync | 7.8 | 5.0 |
+| Follower entry metadata and directory publication | 11.3 | 4.2 |
+
+The leader holds the lock while contacting two followers sequentially.
+The payload transfer itself took less than a millisecond on this host.
+Much of the wait came from durable writes inside the peer calls.
+
+## What changed
+
+[179ab8d](https://github.com/kool-dev/kooler/commit/179ab8d) writes metadata
+directly in the private staging directory, syncs each new file and syncs
+the directory once before publishing it. An append with a verified matching
+predecessor links its immutable term file. New terms and snapshots get fresh
+files. Removing the old entry during compaction leaves the new link intact.
+The on-disk format, payload flushes, parent directory sync, durable state
+updates and quorum requirements are unchanged.
+
+Across each profiled trial the recorded term file sync count dropped from
+128 to 2. The separate 128 term-directory syncs went away. All 128 staging
+directory syncs after writing the entry remained. The trace excludes the
+leader's election no-op from these metadata counts.
+
+## How much faster?
+
+In the [full rerun](after-term-reuse.jsonl) versus the [first baseline](baseline.jsonl),
+HA 1 MiB PUT p95 went from 625 to 363 ms, and throughput from 7.9 to
+12.5 MiB/s. HA 16 MiB PUT p95 was essentially flat (700 to 701 ms).
+HA GET p95 increased from 49 to 54 ms at 1 MiB and 70 to 95 ms at 16 MiB.
+Standalone 1 MiB PUT p95 also varied, from 57 to 69 ms.
+
+Even unchanged payload and state syncs ran faster during the second profile.
+To reduce the effect of changing host load, we ran a separate
+[interleaved comparison](ha-interleaved.jsonl) with profiling disabled.
+Each pair used fresh stores, 40 PUTs and 40 GETs per build, with the order
+reversed every other pair. Both builds include the same instrumentation.
+
+| 1 MiB PUT p95 (ms) | Pair 1 | Pair 2 | Pair 3 | Pair 4 | Median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 9e5e95f | 579 | 523 | 498 | 588 | 551 |
+| 179ab8d | 507 | 501 | 530 | 496 | 504 |
+
+The interleaved result (8.5% lower median p95) is the more useful estimate.
+GET p95 was 45.7 and 45.9 ms respectively. All eight runs converged at
+commit 43. The next experiment should time overlapping follower transfers
+while preserving quorum, term fencing and recovery. Power-loss behavior
+still needs independent testing on persistent storage.
