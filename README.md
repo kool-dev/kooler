@@ -170,7 +170,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 133 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 154 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

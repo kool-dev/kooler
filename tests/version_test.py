@@ -65,6 +65,29 @@ with tempfile.TemporaryDirectory() as data:
             raise AssertionError("removed held version")
         except ClientError as error:
             assert error.response["Error"]["Code"] == "AccessDenied"
+        temporary = s3.put_object(Bucket=bucket, Key="temporary", Body=b"unlocked")
+        batch = s3.delete_objects(
+            Bucket=bucket,
+            Delete={
+                "Quiet": True,
+                "Objects": [
+                    {"Key": obj["Key"], "VersionId": put["VersionId"]},
+                    {"Key": "temporary", "VersionId": temporary["VersionId"]},
+                ],
+            },
+        )
+        assert "Deleted" not in batch
+        assert batch["Errors"] == [
+            {
+                "Key": obj["Key"],
+                "VersionId": put["VersionId"],
+                "Code": "AccessDenied",
+                "Message": "Access Denied",
+            }
+        ]
+        assert "Versions" not in s3.list_object_versions(
+            Bucket=bucket, Prefix="temporary"
+        )
         s3.put_object_legal_hold(**version, LegalHold={"Status": "OFF"})
         s3.delete_object(**version)
         s3.put_object_tagging(**obj, Tagging={"TagSet": tags})
@@ -82,6 +105,37 @@ with tempfile.TemporaryDirectory() as data:
         except ClientError as error:
             assert error.response["Error"]["Code"] == "AccessDenied"
 print("Version history passed")
+
+with tempfile.TemporaryDirectory() as data, server(data) as (s3, _):
+    s3.create_bucket(Bucket=bucket)
+    s3.put_bucket_versioning(
+        Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+    )
+    prefix = "ü +%&/"
+    for name in ["a/1", "a/2", "b", "b", "c/1", "z"]:
+        s3.put_object(Bucket=bucket, Key=prefix + name, Body=b"data")
+    marker = s3.delete_object(Bucket=bucket, Key=prefix + "b")
+    pages = list(
+        s3.get_paginator("list_object_versions").paginate(
+            Bucket=bucket,
+            Prefix=prefix,
+            Delimiter="/",
+            PaginationConfig={"PageSize": 1},
+        )
+    )
+    assert len(pages) == 6
+    assert pages[0]["CommonPrefixes"] == [{"Prefix": prefix + "a/"}]
+    assert pages[1]["KeyMarker"] == prefix + "a/"
+    assert pages[1]["DeleteMarkers"][0]["VersionId"] == marker["VersionId"]
+    assert pages[2]["VersionIdMarker"] == marker["VersionId"]
+    assert pages[2]["Versions"][0]["VersionId"] != pages[3]["Versions"][0]["VersionId"]
+    assert pages[4]["CommonPrefixes"] == [{"Prefix": prefix + "c/"}]
+    assert pages[5]["Versions"][0]["Key"] == prefix + "z"
+    assert not pages[5]["IsTruncated"]
+    encoded = s3.list_object_versions(Bucket=bucket, Prefix=prefix, EncodingType="url")
+    assert encoded["Prefix"] == "%C3%BC%20%2B%25%26/"
+    assert encoded["Versions"][0]["Key"] == encoded["Prefix"] + "a/1"
+print("Version pagination and URL encoding passed")
 
 with tempfile.TemporaryDirectory() as data:
     with server(data) as (s3, _):

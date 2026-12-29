@@ -26,7 +26,10 @@ fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, 
     if req.method() != .Put { return error_response(405, "MethodNotAllowed") }
     let fields = elements(req.body_bytes(), "VersioningConfiguration")?
     let status = value_of(fields, "VersioningConfiguration/Status")
-    if fields.len() != 2 || (status != "Enabled" && status != "Suspended") { return error_response(400, "MalformedXML") }
+    let mfa = value_of(fields, "VersioningConfiguration/MfaDelete")
+    if mfa == "Enabled" { return error_response(501, "NotImplemented") }
+    if (fields.len() != 2 && !(fields.len() == 3 && mfa == "Disabled")) ||
+        (status != "Enabled" && status != "Suspended") { return error_response(400, "MalformedXML") }
     if status == "Suspended" && std.sys.Fs.exists("$dir/.object-lock")? { return error_response(409, "InvalidBucketState") }
     std.sys.write_text(path, status)?
     changed(path)?
@@ -99,6 +102,11 @@ fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
     let prefix = q.get("prefix") ?? ""
     let marker = q.get("key-marker") ?? ""
     let version = q.get("version-id-marker") ?? ""
+    let delimiter = q.get("delimiter") ?? ""
+    let encoded = q.lookup("encoding-type") == .Some("url")
+    if (q.contains("encoding-type") && !encoded) || (!version.is_empty() && marker.is_empty()) {
+        return error_response(400, "InvalidArgument")
+    }
     let limit = std.num.parse_u64(q.get("max-keys") ?? "1000") ?? 1001
     if limit > 1000 { return error_response(400, "InvalidArgument") }
     let keys = Vec.new<str>()
@@ -110,12 +118,26 @@ fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
         }
     }
     keys.sort()
-    let out = "<ListVersionsResult><Name>$bucket</Name><Prefix>${escape(prefix)}</Prefix><MaxKeys>$limit</MaxKeys>"
+    let out = "<ListVersionsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>$bucket</Name><Prefix>${display_key(prefix,encoded)}</Prefix><MaxKeys>$limit</MaxKeys><KeyMarker>${display_key(marker,encoded)}</KeyMarker><VersionIdMarker>${escape(version)}</VersionIdMarker>"
+    if encoded { out.push("<EncodingType>url</EncodingType>") }
+    if !delimiter.is_empty() { out.push("<Delimiter>${display_key(delimiter,encoded)}</Delimiter>") }
     let count = 0u64
     let next_key = ""
     let next_id = ""
     let more = false
     for key in keys {
+        if !delimiter.is_empty() {
+            if (try key.find_from(delimiter,prefix.len())).ok() is .Some(i) {
+                let group = key[0..i+delimiter.len()].clone()
+                if group <= marker || group == next_key { continue }
+                if count == limit { more = limit > 0; break }
+                out.push("<CommonPrefixes><Prefix>${display_key(group,encoded)}</Prefix></CommonPrefixes>")
+                next_key = move group
+                next_id = ""
+                count += 1
+                continue
+            }
+        }
         let current = metadata(object_path(dir, key))?
         let items = Vec.new<Metadata>()
         let archive = history(dir, key)
@@ -126,17 +148,19 @@ fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
                 if prior.version != current.version { items.push(move prior) }
             }
         }
-        items.push(current.clone())
         items.sort_by(|a: Metadata, b: Metadata| -> std.Ordering {
             let at = (std.time.parse_rfc3339(a.modified) ?? std.time.Timestamp { ns: 0 }).ns
             let bt = (std.time.parse_rfc3339(b.modified) ?? std.time.Timestamp { ns: 0 }).ns
-            if at > bt { .Less } else if at < bt { .Greater } else { .Equal }
+            if at < bt { .Less } else if at > bt { .Greater } else { .Equal }
         })
+        // The published generation is always first, even after clock rollback.
+        items.push(move current)
         let skip = key == marker
-        for meta in items {
+        for i in 0..items.len() {
+            let meta = items[items.len()-1-i]
             if skip { skip = meta.version != version; continue }
             if count == limit { more = limit > 0; break }
-            let common = "<Key>${escape(key)}</Key><VersionId>${meta.version}</VersionId><IsLatest>${meta.version == current.version}</IsLatest><LastModified>${meta.modified}</LastModified>${owner_xml()}"
+            let common = "<Key>${display_key(key,encoded)}</Key><VersionId>${meta.version}</VersionId><IsLatest>${i==0}</IsLatest><LastModified>${meta.modified}</LastModified>${owner_xml()}"
             if meta.deleted { out.push("<DeleteMarker>$common</DeleteMarker>") }
             else { out.push("<Version>$common<ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>STANDARD</StorageClass></Version>") }
             next_key = key.clone()
@@ -145,7 +169,10 @@ fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
         }
         if more { break }
     }
-    if more { out.push("<NextKeyMarker>${escape(next_key)}</NextKeyMarker><NextVersionIdMarker>$next_id</NextVersionIdMarker>") }
+    if more {
+        out.push("<NextKeyMarker>${display_key(next_key,encoded)}</NextKeyMarker>")
+        if !next_id.is_empty() { out.push("<NextVersionIdMarker>$next_id</NextVersionIdMarker>") }
+    }
     out.push("<IsTruncated>$more</IsTruncated></ListVersionsResult>")
     xml(out)
 }

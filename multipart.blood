@@ -65,15 +65,25 @@ fn delete_many(req: http.Request, dir: str, stage: str) -> http.Response needs {
     let out = "<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
     for row in rows {
         let key = row.get("Key") ?? ""
-        if row.lookup("VersionId") is .Some(id) {
-            let result = remove_version(dir, key, id)?
-            if result.status != 204 { return result }
+        let fields = "<Key>${escape(key)}</Key>"
+        let result = if row.lookup("VersionId") is .Some(id) {
+            fields.push("<VersionId>$id</VersionId>")
+            remove_version(dir, key, id)?
         } else if std.sys.Fs.exists("$dir/.versioning")? {
-            let result = delete_marker(dir, key, stage)?
-            if result.status != 204 { return result }
-        } else { erase(dir, key)? }
+            delete_marker(dir, key, stage)?
+        } else { erase(dir, key)?; http.Response.no_content() }
+        if result.status == 403 {
+            out.push("<Error>$fields<Code>AccessDenied</Code><Message>Access Denied</Message></Error>")
+            continue
+        }
+        if result.status != 204 { return result }
         if !acknowledge(leaf(dir), key)? { return error_response(503, "ServiceUnavailable") }
-        if !quiet { out.push("<Deleted><Key>${escape(key)}</Key></Deleted>") }
+        if quiet { continue }
+        if result.header("x-amz-delete-marker") == .Some("true") {
+            let marker = result.header("x-amz-version-id") ?? "null"
+            fields.push("<DeleteMarker>true</DeleteMarker><DeleteMarkerVersionId>$marker</DeleteMarkerVersionId>")
+        }
+        out.push("<Deleted>$fields</Deleted>")
     }
     sync_dir(dir)?
     out.push("</DeleteResult>")

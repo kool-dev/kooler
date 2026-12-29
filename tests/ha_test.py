@@ -70,7 +70,7 @@ def ready(client, exclude=None):
         except OSError:
             pass
         time.sleep(0.25)
-    raise AssertionError("no quorum-ready leader")
+    raise AssertionError(f"no quorum-ready leader via {client.meta.endpoint_url}")
 
 
 @contextmanager
@@ -221,7 +221,18 @@ with tempfile.TemporaryDirectory() as tmp:
                     MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": etag}]},
                 )
                 assert s3.get_object(**obj)["Body"].read() == b"after"
-            ready(clients[leader], leader)
+            # A TCP reset during demotion terminates kubectl port-forward.
+            # Wait for the old backend to be fenced before opening a new
+            # tunnel; still require the resumed voter to forward a real GET.
+            term = state(new)["term"]
+            for _ in range(60):
+                if state(leader)["term"] >= term:
+                    break
+                time.sleep(0.25)
+            else:
+                raise AssertionError(f"{leader} did not observe term {term}")
+            clients[leader] = stack.enter_context(connect(leader))
+            assert ready(clients[leader], leader) == new
             assert (
                 clients[leader].get_object(**obj, VersionId=version)["Body"].read()
                 == body
