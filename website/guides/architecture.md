@@ -54,6 +54,12 @@ The worker opens the file before releasing the lock and
 streams it through the same download path as S3. The hostname mapping comes
 from the environment and stays outside backups.
 
+On `main`, the [public-read ACL](OPERATIONS.md#public-object-reads) lives
+in each version's metadata. An anonymous GET checks the current object's
+grant, bucket controls and applicable denies under the same locks as
+signed reads. HA checks quorum first. Raft and backups preserve the grant.
+External S3 mirrors omit it.
+
 On `main`, a [per-object redirect](/kooler/hosting/#redirect-one-object)
 lives in the same header as the object's other metadata. Raft and backups
 preserve it with the version. The website can return a 301 after checking

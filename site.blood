@@ -107,7 +107,7 @@ fn site_redirect(site: Site, host: str, key: str, status: u16) -> Option<http.Re
 
 // The caller holds the bucket lock until the download descriptor is open.
 // Only public response headers cross from object storage to the web origin.
-fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: Transfer) -> http.Response
+fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: Transfer, direct: bool = false) -> http.Response
     needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path=object_path(dir,key)
     if !std.sys.Fs.exists(path)? { return http.Response.empty(404) }
@@ -119,7 +119,7 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
     let end=meta.size
     let result=status
     if status==200 {
-        if meta.headers.lookup("x-amz-website-redirect-location") is .Some(location) {
+        if !direct && meta.headers.lookup("x-amz-website-redirect-location") is .Some(location) {
             if !valid_object_redirect(location) { return http.Response.empty(500) }
             return http.Response.empty(301).with_header("Location",location)
         }
@@ -138,6 +138,7 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
     let reply=http.Response { status:result,content_type:meta.media.clone(),headers:"",body:.SizedEmpty(end-start) }
     if result==206 { reply=reply.with_header("Content-Range","bytes $start-${end-1}/${meta.size}") }
     for name in ["cache-control","content-encoding","content-language","expires"] {
+        if direct && (name=="cache-control" || name=="expires") { continue }
         if meta.headers.lookup(name) is .Some(value) { reply=reply.with_header(name,value) }
     }
     if req.method()==.Get {

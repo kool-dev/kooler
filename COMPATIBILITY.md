@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -44,7 +44,7 @@ before switching to a newer build.
 | PutBucketPolicy | Partial | Local principals, explicit denies, trailing wildcards and secure transport. Public `s3:GetObject` grants apply only to the [website host](https://kool-dev.github.io/kooler/hosting/). |
 | DeleteBucketPolicy | Partial | Primary credentials only. |
 | GetPublicAccessBlock | Core | Returns all four bucket settings or `NoSuchPublicAccessBlockConfiguration`. |
-| PutPublicAccessBlock | Partial | Replaces all four flags. Either policy block disables website reads. Public ACLs remain unsupported. See [enforcement](OPERATIONS.md#bucket-public-access-block). |
+| PutPublicAccessBlock | Partial | Replaces all four flags. Either policy block disables website reads. Either ACL block disables [public object ACLs](OPERATIONS.md#public-object-reads). |
 | DeletePublicAccessBlock | Core | Idempotent. Leaves the bucket private. |
 | GetBucketEncryption | Core | Reports the bucket rule, inherited AES256 default or `ServerSideEncryptionConfigurationNotFoundError`. |
 | PutBucketEncryption | Partial | One [AES256 rule](OPERATIONS.md#bucket-encryption-defaults) with a configured storage key. Supports blocking SSE-C. No KMS or S3 Bucket Keys. |
@@ -61,8 +61,8 @@ before switching to a newer build.
 | CopyObject | Partial | Local source, version selection, metadata replacement, conditional source and destination. Creates one flat object. Redirects require an explicit destination value even with `COPY`. |
 | DeleteObject | Core | Idempotent missing targets, version removal, delete markers and conditional deletes. |
 | DeleteObjects | Core | Up to 1,000 keys. Conditions apply per entry. Quiet mode retains errors. |
-| GetObjectAcl | Partial | Fixed private ownership. |
-| PutObjectAcl | Partial | Accepts `private` and `bucket-owner-full-control` when enforcement is off. No custom grants. |
+| GetObjectAcl | Partial | Owner full control plus AllUsers READ for an enabled public object ACL. Supports version IDs. |
+| PutObjectAcl | Partial | `private`, `bucket-owner-full-control` and opt-in `public-read`. No XML grants, public writes or group ACLs beyond AllUsers READ. |
 | GetObjectTagging | Core | Current or specified version. |
 | PutObjectTagging | Core | Replaces up to 10 tags. |
 | DeleteObjectTagging | Core | Clears tags on the selected version. |
@@ -144,7 +144,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketNotification | Partial | Legacy queue configuration with a Kooler destination. |
 | PutBucketNotificationConfiguration | Partial | [Local event delivery](https://kool-dev.github.io/kooler/notifications/) for object creation and removal. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |
-| PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website requests. Administrator only. No cross-account billing or `RequestCharged` response. |
+| PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website and object requests. Administrator only. No cross-account billing or `RequestCharged` response. |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
 | PutObjectAnnotation | No | Annotations |
 | RenameObject | No | Directory buckets |

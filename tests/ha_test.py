@@ -32,6 +32,7 @@ import public_access_test as access_block
 import request_payment_test as payment
 import site_test as site
 import transitions_test as tiers
+import visibility_test as assets
 import website_test as website
 from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
@@ -756,6 +757,9 @@ def online_backup():
         classes.configure(s3, "empty-bucket")
         payment.configure(s3, "empty-bucket")
         metrics.put(s3, "empty-bucket")
+        assets.private(s3)
+        s3.put_object_acl(**assets.OBJ, ACL="public-read")
+        assets.visible(s3)
         access_block.configure(s3, "empty-bucket")
         s3.put_bucket_cors(
             Bucket="empty-bucket", CORSConfiguration={"CORSRules": RULES}
@@ -940,6 +944,8 @@ def online_backup():
         classes.check(s3, "empty-bucket")
         payment.check(s3, "empty-bucket")
         metrics.check(s3, "empty-bucket")
+        assets.visible(s3)
+        print("Restored encrypted public asset and ACL passed", flush=True)
         print("Restored bucket metrics configuration passed", flush=True)
         print("Restored request payment configuration passed", flush=True)
         print("Restored bucket default storage class passed", flush=True)
@@ -1171,6 +1177,7 @@ with tempfile.TemporaryDirectory() as tmp:
             classes.check(s3, replicas.SOURCE, classes.STANDARD)
             classes.configure(s3, replicas.SOURCE)
             metrics.put(s3, replicas.SOURCE)
+            assets.start(s3)
             replicas.configure(s3, OUTBOUND)
             remote = stack.enter_context(connect("mirror"))
             versioned_target(remote, SECONDARY)
@@ -1212,6 +1219,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 replicas.check(clients[b], OUTBOUND)
                 classes.check(clients[b], replicas.SOURCE)
                 metrics.check(clients[b], replicas.SOURCE)
+                assets.visible(clients[b])
+                s3.put_object_acl(**assets.OBJ, ACL="private")
+                assets.private(clients[b])
                 s3.put_object(Bucket=replicas.SOURCE, Key="photos/cover", Body=b"cover")
                 assert metrics.counts(s3, replicas.SOURCE, secret) == {"images": 1}
                 classes.verify(s3, replicas.SOURCE, "drafts/local")
@@ -1308,6 +1318,14 @@ with tempfile.TemporaryDirectory() as tmp:
             assert backlog(s3) == 1
             with pause(*(p for p in clients if p != new)):
                 keys.command(clients[new], "user-remove", "viewer", status=503)
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].put_object_acl,
+                    **assets.OBJ,
+                    ACL="public-read",
+                )
+                assets.read(clients[new], 503)
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1495,6 +1513,11 @@ with tempfile.TemporaryDirectory() as tmp:
             classes.check(s3, replicas.SOURCE)
             metrics.check(s3, replicas.SOURCE)
             metrics.remove(s3, replicas.SOURCE)
+            assets.private(s3)
+            print(
+                "HA public assets: leader loss, revocation, minority refusal and restart passed",
+                flush=True,
+            )
             print(
                 "HA bucket metrics: failover, filtered counter, minority refusal, restart and removal passed",
                 flush=True,

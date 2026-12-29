@@ -149,7 +149,7 @@ outside these events.
 
 On `main`, use the administrator key to read or change the payer. New
 buckets use `BucketOwner`. Setting `Requester` makes every anonymous
-website GET and HEAD return 403, including redirects and error pages.
+website and public object GET and HEAD return 403, including redirects and error pages.
 The website configuration and public policy stay in place.
 
 ```sh
@@ -256,7 +256,8 @@ aws --endpoint-url http://localhost:9000 s3api put-bucket-ownership-controls \
 
 Kooler has one local account. Its access keys share a canonical owner, so
 both modes keep the same owner and accept the same private object ACLs.
-Neither enables public grants. The settings replicate through Raft and
+Public reads also require [explicit ACL settings](#public-object-reads).
+The settings replicate through Raft and
 survive backup and restore. Changing modes leaves existing payloads intact.
 
 Reading the rule requires `s3:GetBucketOwnershipControls`. Setting or deleting
@@ -285,7 +286,36 @@ and includes them in backups.
 `BlockPublicPolicy` does the same for wildcard Allow statements. On `main`,
 either `BlockPublicPolicy` or `RestrictPublicBuckets` stops website reads.
 Deleting the block configuration also stops website reads. Keep both ACL
-settings on. Kooler has fixed private ACLs and ignores public ACL grants.
+settings on for private buckets.
+
+### Public object reads
+
+On `main`, use a dedicated bucket for public assets. New buckets stay
+private. To opt in, select `BucketOwnerPreferred` or `ObjectWriter` and
+explicitly disable both `BlockPublicAcls` and `IgnorePublicAcls`. The
+[Laravel example](https://kool-dev.github.io/kooler/clients/#public-files-in-laravel)
+keeps both policy protections enabled.
+
+Apply `public-read` on PUT, COPY, multipart initiation or `PutObjectAcl`.
+Publishing requires `s3:PutObjectAcl` in addition to write access for an
+upload. Kooler checks permission again at multipart completion. A new PUT
+or COPY without a public ACL writes a private object. Signed browser POST
+does not accept `public-read`.
+
+Anyone with the bare object URL can GET or HEAD the current version,
+including byte ranges. Query parameters, listing, older versions and ACL
+operations require authentication. A matching wildcard policy deny or
+Requester Pays blocks anonymous reads. The website hostname has its own
+policy rules. A private ACL cannot override a website policy grant.
+
+To revoke a URL, set the object's ACL to `private`. For an emergency
+bucket-wide stop, enable either ACL block or restore `BucketOwnerEnforced`.
+Those controls suppress stored grants. Reopening access can expose old
+grants again, including after restoring a backup. Deleting the public
+access block or ownership configuration also suppresses public ACLs.
+Responses use `Cache-Control: no-store`; a request already streaming can
+finish. Changing an ACL rewrites the object while preserving its version
+ID and ETag. Budget for a full write and, in HA, replication of those bytes.
 
 ### Bucket policies
 

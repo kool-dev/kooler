@@ -347,7 +347,13 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let target = if website { "/${endpoint.bucket}$path" } else { request_path(req) ?? "" }
     let components = target.split("/")
     let bucket = if components.len() > 1 { components[1].clone() } else { "" }
-    if !website && !preflight && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
+    // Only bare object reads qualify. Failed signatures, presigned URLs,
+    // versions and subresources never fall back to anonymous access.
+    let anonymous=!website && (head.method==.Get || head_only) && valid_bucket(bucket) &&
+        target.len()>bucket.len()+2 && query.is_empty() && !headers.contains("authorization") &&
+        !head.chunked && head.content_length==0
+    for name in headers { if name.starts_with("x-amz-") { anonymous=false } }
+    if !website && !preflight && !anonymous && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
         audit_request(req, bucket, target, "", 403, 0, 0)
         return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
     }
@@ -393,7 +399,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let started = if profile { Native.millis() } else { 0u64 }
     // A presigned URL may specify checksums for the subsequent PUT. They
     // do not describe the empty OPTIONS request.
-    let status = if preflight || website {
+    let status = if preflight || website || anonymous {
         conn.at = end
         200u16
     } else { receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500 }
@@ -448,6 +454,8 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let checked = if profile { Native.millis() } else { 0u64 }
     let reply = if website {
         serve_site(req,bucket,host,mut transfer) ?? http.Response.empty(500)
+    } else if anonymous {
+        public_object(req,bucket,target[bucket.len()+2..target.len()],mut transfer) ?? error_response(403,"AccessDenied")
     } else { handle(req, bucket, headers, params, mut transfer) }
     let handled = if profile { Native.millis() } else { 0u64 }
     if cluster_write {
@@ -458,7 +466,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.remove(journal)?
     }
     audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
-    if object_request && !website && !preflight && !browser_post(req) &&
+    if object_request && !anonymous && !website && !preflight && !browser_post(req) &&
         !(record_metric(bucket,target[bucket.len()+2..target.len()],stage) ?? false) {
         let _=Native.count(4,1)
     }

@@ -3,7 +3,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 use Illuminate\Filesystem\FilesystemManager;
 
-$disk = (new FilesystemManager([]))->createS3Driver([
+$config = [
     'driver' => 's3',
     'bucket' => 'client-test',
     'options' => ['ACL' => 'bucket-owner-full-control'],
@@ -14,7 +14,9 @@ $disk = (new FilesystemManager([]))->createS3Driver([
     'version' => 'latest',
     'use_path_style_endpoint' => true,
     'retries' => 0,
-]);
+];
+$manager = new FilesystemManager([]);
+$disk = $manager->createS3Driver($config);
 $key = 'some/hello + world.txt';
 if (!$disk->put($key, 'test') || $disk->get($key) !== 'test' ||
     !$disk->exists($key) || $disk->size($key) !== 4 || $disk->allFiles('some') !== [$key]) {
@@ -65,3 +67,35 @@ if (!$disk->makeDirectory('some/nested') || !$disk->directoryExists('some/nested
     throw new RuntimeException('Laravel directory operations failed');
 }
 echo "Laravel Flysystem passed: metadata, copy, move, streams, multipart, temporary PUT/GET, directories, delete and public ACL rejection\n";
+
+// A dedicated assets disk lets Flysystem choose private or public-read.
+unset($config['options']);
+$config['bucket'] = 'laravel-assets';
+$assets = $manager->createS3Driver($config);
+$s3 = $assets->getClient();
+$bucket = ['Bucket' => $config['bucket']];
+$s3->createBucket($bucket + ['ObjectOwnership' => 'BucketOwnerPreferred']);
+$s3->putPublicAccessBlock($bucket + ['PublicAccessBlockConfiguration' => [
+    'BlockPublicAcls' => false, 'IgnorePublicAcls' => false,
+    'BlockPublicPolicy' => true, 'RestrictPublicBuckets' => true,
+]]);
+$avatar = 'avatars/profile + photo.txt';
+if (!$assets->put($avatar, 'photo', 'public') || $assets->getVisibility($avatar) !== 'public' ||
+    file_get_contents($assets->url($avatar)) !== 'photo') {
+    throw new RuntimeException('public Laravel URL failed');
+}
+if (!$assets->setVisibility($avatar, 'private') || $assets->getVisibility($avatar) !== 'private' ||
+    $assets->get($avatar) !== 'photo' || !str_contains(get_headers($assets->url($avatar))[0], '403')) {
+    throw new RuntimeException('public Laravel URL still works after revocation');
+}
+if (!$assets->setVisibility($avatar, 'public') || !$assets->copy($avatar, 'copy.txt') ||
+    file_get_contents($assets->url('copy.txt')) !== 'photo' ||
+    !$assets->put('large.bin', $large, 'public') || $assets->getVisibility('large.bin') !== 'public' ||
+    file_get_contents($assets->url('large.bin')) !== $large) {
+    throw new RuntimeException('Laravel public copy or multipart visibility failed');
+}
+if (!$assets->delete([$avatar, 'copy.txt', 'large.bin'])) {
+    throw new RuntimeException('Laravel public cleanup failed');
+}
+$s3->deleteBucket($bucket);
+echo "Laravel public upload, url(), getVisibility(), setVisibility(), revocation, copy and multipart passed\n";

@@ -50,7 +50,7 @@ In `config/filesystems.php`, use these settings for `disks.s3`:
 
 The ACL setting lets Flysystem write to new buckets with
 `BucketOwnerEnforced`. The default `private` ACL can cause uploads to fail.
-Objects stay private. `setVisibility($path, 'public')` fails, and
+With these settings objects stay private. `setVisibility($path, 'public')` fails, and
 `url()` alone grants no access. Use `temporaryUrl()` to share a private
 file. For `temporaryUploadUrl()`, send the returned headers with the PUT.
 The browser must be able to reach the signed hostname.
@@ -59,6 +59,45 @@ The [Laravel 12 test](tests/php/test.php) covers reads, writes, streams,
 metadata, listings, copy, move, directory operations, deletion, temporary
 URLs and a 17 MiB multipart upload. Flysystem's default `checksum()` returns
 the ETag, which differs from a whole-file MD5 for multipart uploads.
+
+### Public files in Laravel
+
+On `main`, create a separate bucket for avatars or product photos. Run
+these commands with administrator credentials on the Kooler endpoint:
+
+```sh
+aws s3api create-bucket --bucket laravel-assets --object-ownership BucketOwnerPreferred
+aws s3api put-public-access-block --bucket laravel-assets \
+  --public-access-block-configuration 'BlockPublicAcls=false,IgnorePublicAcls=false,BlockPublicPolicy=true,RestrictPublicBuckets=true'
+```
+
+Copy the private `s3` disk above to `disks.assets`, set its `bucket` to
+`laravel-assets` and **remove the `options` line**. A fixed ACL overrides
+Flysystem's visibility choice. Use an endpoint that browsers can reach.
+Give your app a write key scoped to this bucket. Add this statement to
+the bucket policy, replacing `app` with that key's access ID:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": {"AWS": "app"},
+  "Action": ["s3:GetObjectAcl", "s3:PutObjectAcl"],
+  "Resource": "arn:aws:s3:::laravel-assets/avatars/*"
+}
+```
+
+```php
+$assets = Storage::disk('assets');
+$path = 'avatars/profile.txt';
+$assets->put($path, 'Hello', 'public');
+$url = $assets->url($path);
+// Anyone can read this URL while the object is public.
+$assets->setVisibility($path, 'private');
+```
+
+Use `getVisibility($path)` to check the ACL. After revocation, a new
+anonymous request returns 403. See [public object reads](OPERATIONS.md#public-object-reads)
+for bucket-wide controls and the cost of changing an existing ACL.
 
 ## Presigned uploads and downloads
 

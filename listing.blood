@@ -8,9 +8,12 @@ fn owner_xml() -> str {
     "<Owner><ID>${canonical_owner()}</ID><DisplayName>kooler</DisplayName></Owner>"
 }
 
-fn private_acl() -> http.Response {
+fn object_acl(public_read: bool = false) -> http.Response {
     let id = canonical_owner()
-    xml("<AccessControlPolicy xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">${owner_xml()}<AccessControlList><Grant><Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"CanonicalUser\"><ID>$id</ID><DisplayName>kooler</DisplayName></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>")
+    let grant=if public_read {
+        "<Grant><Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"Group\"><URI>http://acs.amazonaws.com/groups/global/AllUsers</URI></Grantee><Permission>READ</Permission></Grant>"
+    } else { "" }
+    xml("<AccessControlPolicy xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">${owner_xml()}<AccessControlList><Grant><Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"CanonicalUser\"><ID>$id</ID><DisplayName>kooler</DisplayName></Grantee><Permission>FULL_CONTROL</Permission></Grant>$grant</AccessControlList></AccessControlPolicy>")
 }
 
 fn escape(s: str) -> str {

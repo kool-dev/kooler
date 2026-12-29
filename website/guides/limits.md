@@ -10,7 +10,8 @@ deletes in `0.9.0`.**
 
 - Buckets: create, list, head, location, delete when empty. Recreating an
   existing owned bucket is idempotent. Deleting a bucket discards pending
-  multipart uploads. ACL reads report private ownership; public ACLs are rejected.
+  multipart uploads. [Public object reads](OPERATIONS.md#public-object-reads)
+  require explicit bucket settings and an object `public-read` ACL.
   On `main`, new buckets use [BucketOwnerEnforced](OPERATIONS.md#bucket-ownership)
   and enable all four [Public Access Block settings](OPERATIONS.md#bucket-public-access-block).
   Omit upload ACLs or use `bucket-owner-full-control`.
@@ -72,7 +73,7 @@ deletes in `0.9.0`.**
   can block SSE-C uploads. Deleting a rule keeps the storage key active.
   Bucket policies for authenticated principals support explicit denies, exact or
   trailing-wildcard resources, and secure transport conditions.
-  No KMS, SSE-C, general IAM, anonymous S3 API access or live erasure coding.
+  No KMS, SSE-C, general IAM, anonymous writes or live erasure coding.
   Automatic failover requires HA mode. Offline snapshots support 2+1
   erasure coding. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.

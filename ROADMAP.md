@@ -30,6 +30,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Verify opt-in [Laravel public visibility](tests/php/test.php) with
+  public uploads, `url()`, `getVisibility`, `setVisibility`, copy and a
+  17 MiB multipart round trip. [Standalone tests](tests/visibility_test.py)
+  cover scoped grants, ownership, Public Access Block, policy denies,
+  Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
+  loss, revocation, minority refusal, restart and encrypted restoration at
+  commit 334.
 - [x] Add signed [bucket metrics configuration APIs](tests/bucket_metrics_test.py)
   on `main`. Verified pagination across restart, policy grants, rule
   replacement and filtered Prometheus counts across four workers.
@@ -122,7 +129,7 @@ tag identifies a build; production readiness requires the checks below.
   presigned URLs](tests/cors_test.py) locally. The [HA suite](tests/ha_test.py)
   verified failover, minority refusal, deletion across restart and preflight
   after restoring commit 235 on three fresh volumes. Three additional upstream
-  presigned CORS cases require unsupported public-read ACLs during setup.
+  presigned CORS cases assume public ACLs are enabled during setup.
 - [x] Test bucket defaults, retention bypass permissions, legal holds and
   [standalone lifecycle expiration](tests/lifecycle_test.py).
 - [x] Return full-object and composite checksums on multipart completion, GET

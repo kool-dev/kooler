@@ -68,8 +68,38 @@ fn public_grant(value: str) -> bool {
         value.contains("/groups/global/AllUsers") || value.contains("/groups/global/AuthenticatedUsers")
 }
 
-// Private ownership is unconditional. Clearing BlockPublicAcls does not
-// enable mutable ACLs, and there are no stored public ACLs to honor.
+// Legacy buckets without explicit controls stay private. Both ACL flags
+// act as a kill switch, including for previously published objects.
+fn public_acl_enabled(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.public-access")? { return false }
+    let block=read_block(dir)?
+    let mode=ownership_mode(dir)?
+    !block.block_acls && !block.ignore_acls && (mode=="BucketOwnerPreferred" || mode=="ObjectWriter")
+}
+
+fn public_object(req: http.Request, bucket: str, key: str, mut transfer: Transfer) -> http.Response
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir="${root()}/$bucket"
+    let denied=error_response(403,"AccessDenied")
+    if key.len()>1024 || !std.sys.Fs.exists("$dir/.created")? || !public_acl_enabled(dir)? || requester_pays(dir)? {
+        return denied
+    }
+    if std.sys.Fs.exists("$dir/.policy")? {
+        let raw=std.sys.Fs.read_text("$dir/.policy")?
+        let policy=bucket_rules(policy_text(raw),bucket,"")?
+        if policy.unsafe_grant || (policy.public_allow && read_block(dir)?.restrict) { return denied }
+        let arn="arn:aws:s3:::$bucket/$key"
+        policy.visitors.push(Statement { Effect:"Allow",Action:["s3:GetObject"],Resource:[arn.clone()] })
+        if !permits(policy.visitors,"s3:GetObject",arn) { return denied }
+    }
+    let path=object_path(dir,key)
+    if !std.sys.Fs.exists(path)? { return denied }
+    let meta=metadata(path)?
+    if !meta.public_read || meta.deleted || meta.key!=key { return denied }
+    let reply=site_file(req,dir,key,200,mut transfer,true)?
+    reply.with_header("Content-Security-Policy","sandbox; default-src 'none'").with_header("Cache-Control","no-store")
+}
+
 fn acl_rejection(dir: str, public_grant_requested: bool) -> http.Response
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     if public_grant_requested && read_block(dir)?.block_acls { return error_response(403,"AccessDenied") }

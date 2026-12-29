@@ -266,7 +266,7 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     }
     let etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${numbers.len()}\""
     let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
-        completion: std.enc.hex_32(std.crypto.sha256("${leaf(folder)}:${transfer.sha256}")),
+        public_read:info.public_read, completion: std.enc.hex_32(std.crypto.sha256("${leaf(folder)}:${transfer.sha256}")),
         // Strictly increasing numbers ending at the count are consecutive.
         upload_id:if last==numbers.len() { q.get("uploadId") ?? "" } else { "" },
         index_size:index.len(), index_sha256:std.enc.hex_32(std.crypto.sha256(index)),
@@ -361,6 +361,11 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
     if !std.sys.Fs.exists("$folder/info")? { return error_response(404, "NoSuchUpload") }
     let info = metadata("$folder/info")?
     if info.key != key { return error_response(404, "NoSuchUpload") }
+    if req.method()==.Post && info.public_read {
+        if !public_acl_enabled(dir)? || !permits(effective_rules(transfer.access,bucket)?,"s3:PutObjectAcl","arn:aws:s3:::$bucket/$key") {
+            return error_response(403,"AccessDenied")
+        }
+    }
     if req.method() == .Put {
         let n = std.num.parse_u64(q.get("partNumber") ?? "") ?? 0
         if n == 0 || n > 10000 { return error_response(400, "InvalidArgument") }

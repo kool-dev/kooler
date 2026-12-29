@@ -2,6 +2,7 @@ namespace kooler
 
 @derive(std.Json)
 struct Metadata {
+    public_read: bool = false
     completion: str = ""
     upload_id: str = ""
     encrypted: bool = false
@@ -112,6 +113,8 @@ fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, pa
 
 fn apply_controls(req: http.Request, dir: str, mut meta: Metadata) -> http.Response
     needs { std.sys.Fs, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    // A new write, including COPY, never inherits public access.
+    meta.public_read=req.header("x-amz-acl")==.Some("public-read")
     // CopyObject never inherits the source's website redirect, even with COPY.
     let redirect="x-amz-website-redirect-location"
     let _ = meta.headers.remove(redirect)
