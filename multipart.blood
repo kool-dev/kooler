@@ -68,7 +68,7 @@ fn delete_many(req: http.Request, dir: str, stage: str) -> http.Response needs {
         let fields = "<Key>${escape(key)}</Key>"
         let result = if row.lookup("VersionId") is .Some(id) {
             fields.push("<VersionId>$id</VersionId>")
-            remove_version(dir, key, id)?
+            remove_version(dir, key, id, bypass(req))?
         } else if std.sys.Fs.exists("$dir/.versioning")? {
             delete_marker(dir, key, stage)?
         } else { erase(dir, key)?; http.Response.no_content() }
@@ -238,7 +238,8 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
         completion: std.enc.hex_32(std.crypto.sha256("${leaf(folder)}:${transfer.sha256}")),
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
-        tags: info.tags.clone(), legal: info.legal, until: info.until.clone(), sha256: file_sha256(body, 16384, total)? }
+        tags: info.tags.clone(), legal: info.legal, until: info.until.clone(), retention:info.retention.clone(),
+        sha256: file_sha256(body, 16384, total)? }
     let result = publish(transfer.stage, object_path(dir, info.key), meta)?
     if result.status != 200 { return result }
     std.sys.Fs.remove_tree(folder)?

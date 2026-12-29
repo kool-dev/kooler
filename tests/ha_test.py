@@ -391,6 +391,27 @@ def online_backup():
     with connect(follower) as s3:
         ready(s3)
         s3.create_bucket(Bucket="empty-bucket")
+        locked = {"Bucket": "locked-bucket", "Key": "archive"}
+        s3.create_bucket(Bucket=locked["Bucket"], ObjectLockEnabledForBucket=True)
+        lock_config = {
+            "ObjectLockEnabled": "Enabled",
+            "Rule": {"DefaultRetention": {"Mode": "COMPLIANCE", "Days": 3}},
+        }
+        s3.put_object_lock_configuration(
+            Bucket=locked["Bucket"], ObjectLockConfiguration=lock_config
+        )
+        lifecycle = [
+            {
+                "ID": "history",
+                "Filter": {"Prefix": "old/"},
+                "Status": "Enabled",
+                "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
+            }
+        ]
+        s3.put_bucket_lifecycle_configuration(
+            Bucket=locked["Bucket"], LifecycleConfiguration={"Rules": lifecycle}
+        )
+        protected = s3.put_object(**locked, Body=b"retained")["VersionId"]
         before = s3.put_object(**live, Body=b"before")["VersionId"]
         payload = os.urandom(8 * 1024 * 1024)
         for i in range(4):
@@ -479,6 +500,31 @@ def online_backup():
     with connect("recovery-0") as s3:
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
+        assert (
+            s3.get_object_lock_configuration(Bucket=locked["Bucket"])[
+                "ObjectLockConfiguration"
+            ]
+            == lock_config
+        )
+        assert (
+            s3.get_bucket_lifecycle_configuration(Bucket=locked["Bucket"])["Rules"]
+            == lifecycle
+        )
+        assert (
+            s3.head_object(**locked, VersionId=protected)["ObjectLockMode"]
+            == "COMPLIANCE"
+        )
+        try:
+            s3.delete_object(
+                **locked, VersionId=protected, BypassGovernanceRetention=True
+            )
+            raise AssertionError("deleted restored COMPLIANCE version")
+        except ClientError as error:
+            assert error.response["Error"]["Code"] == "AccessDenied"
+        print(
+            "Restored lifecycle configuration and enforced default COMPLIANCE retention",
+            flush=True,
+        )
         restored = s3.get_object(**live)
         assert restored["VersionId"] == before and restored["Body"].read() == b"before"
         assert restored["ServerSideEncryption"] == "AES256"

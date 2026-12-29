@@ -1,0 +1,88 @@
+namespace kooler
+
+fn lock_mode(mode: str) -> bool {
+    mode == "GOVERNANCE" || mode == "COMPLIANCE"
+}
+
+fn bypass(req: http.Request) -> bool {
+    req.header("x-amz-bypass-governance-retention") == .Some("true")
+}
+
+struct DefaultLock {
+    mode: str = ""
+    days: u64 = 0
+    years: u64 = 0
+}
+
+fn lock_rule(body: [u8]) -> DefaultLock fails { std.Malformed } {
+    let fields = elements(body,"ObjectLockConfiguration")?
+    if value_of(fields,"ObjectLockConfiguration/ObjectLockEnabled")!="Enabled" {
+        fail std.Malformed { at:0 }
+    }
+    if fields.len()==2 { return DefaultLock {} }
+    let base = "ObjectLockConfiguration/Rule/DefaultRetention"
+    let mode = value_of(fields,"$base/Mode")
+    let days = value_of(fields,"$base/Days")
+    let years = value_of(fields,"$base/Years")
+    if fields.len()!=6 || !lock_mode(mode) || days.is_empty()==years.is_empty() {
+        fail std.Malformed { at:0 }
+    }
+    DefaultLock { mode, days:std.num.parse_u64(days) ?? 0, years:std.num.parse_u64(years) ?? 0 }
+}
+
+fn bucket_lock_config(req: http.Request, dir: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path = "$dir/.object-lock"
+    if req.method()==.Get {
+        if !std.sys.Fs.exists(path)? { return error_response(404,"ObjectLockConfigurationNotFoundError") }
+        let saved = std.sys.Fs.read_text(path)?
+        if saved=="enabled" {
+            return xml("<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>")
+        }
+        return xml(saved)
+    }
+    if req.method()!=.Put { return error_response(405,"MethodNotAllowed") }
+    if !std.sys.Fs.exists("$dir/.versioning")? || std.sys.Fs.read_text("$dir/.versioning")? != "Enabled" {
+        return error_response(409,"InvalidBucketState")
+    }
+    let .Some(rule) = (try lock_rule(req.body_bytes())).ok() else { return error_response(400,"MalformedXML") }
+    if !rule.mode.is_empty() && ((rule.days==0 && rule.years==0) || rule.days>36500 || rule.years>100) {
+        return error_response(400,"InvalidRetentionPeriod")
+    }
+    raft_write(dir,".object-lock",std.text.from_utf8_slice(req.body_bytes())?)?
+    changed(path)?
+    http.Response.empty(200)
+}
+
+fn retention_end(start: str, rule: DefaultLock) -> str fails { std.Malformed } {
+    if rule.days>0 && rule.days<=36500 {
+        let ns = std.time.parse_rfc3339(start)?.ns
+        let duration = rule.days.to_i64()*86400000000000
+        if ns > std.i64.MAX-duration { fail std.Malformed { at:0 } }
+        return std.time.format_rfc3339(std.time.Timestamp { ns:ns+duration })
+    }
+    if rule.years==0 || rule.years>100 || start.len()<20 { fail std.Malformed { at:0 } }
+    let .Some(current) = (try std.num.parse_u64(start[0..4])).ok() else { fail std.Malformed { at:0 } }
+    let year = current + rule.years
+    let suffix = start[4..start.len()].clone()
+    if suffix.starts_with("-02-29") && (year%4!=0 || (year%100==0 && year%400!=0)) {
+        suffix = "-03-01${start[10..start.len()]}"
+    }
+    std.time.format_rfc3339(std.time.parse_rfc3339("$year$suffix")?)
+}
+
+// Apply defaults at publication, including multipart completion, POST and copy.
+fn inherit_lock(folder: str, mut meta: Metadata) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if meta.deleted || !meta.until.is_empty() || !std.sys.Fs.exists("$folder/.object-lock")? { return }
+    let saved = std.sys.Fs.read_text("$folder/.object-lock")?
+    if saved=="enabled" { return }
+    let rule = lock_rule(saved)?
+    if rule.mode.is_empty() { return }
+    meta.until = retention_end(meta.modified,rule)?
+    meta.retention = rule.mode.clone()
+}
+
+test "calendar retention crosses leap years without shortening the period" {
+    assert retention_end("2028-02-29T11:12:13Z",DefaultLock { years:1 })? == "2029-03-01T11:12:13Z"
+}

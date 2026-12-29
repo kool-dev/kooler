@@ -119,6 +119,7 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
     let meta = input.clone()
     meta.version = "null"
     if versioned && std.sys.Fs.read_text("$folder/.versioning")? == "Enabled" {
+        inherit_lock(folder,mut meta)?
         let id: [u8; 16] = [0; 16]
         if Native.version(mut id) != 1 { fail std.sys.io(.Invalid, "version ID") }
         meta.version = std.enc.hex_str(id)

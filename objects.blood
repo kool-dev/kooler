@@ -16,6 +16,7 @@ struct Metadata {
     tags: Map<str, str> = Map.new<str, str>()
     legal: bool = false
     until: str = ""
+    retention: str = "COMPLIANCE"
 }
 
 fn stored_headers(req: http.Request) -> Map<str, str> {
@@ -95,7 +96,8 @@ fn apply_controls(req: http.Request, dir: str, mut meta: Metadata) -> http.Respo
         if hold != "ON" && hold != "OFF" { return error_response(400, "InvalidArgument") }
         meta.legal = hold == "ON"
         if req.header("x-amz-object-lock-mode").is_some() || req.header("x-amz-object-lock-retain-until-date").is_some() {
-            if req.header("x-amz-object-lock-mode") != .Some("COMPLIANCE") { return error_response(501, "NotImplemented") }
+            meta.retention = req.header("x-amz-object-lock-mode") ?? ""
+            if !lock_mode(meta.retention) { return error_response(400, "InvalidArgument") }
             let until = std.time.parse_rfc3339(req.header("x-amz-object-lock-retain-until-date") ?? "")?
             if until.ns <= std.sys.Clock.wall().ns { return error_response(400, "InvalidArgument") }
             meta.until = std.time.format_rfc3339(until)
@@ -161,6 +163,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     if meta.deleted { return error_response(404, "NoSuchKey") }
     meta.legal = false
     meta.until = ""
+    meta.retention = "COMPLIANCE"
     let length = std.sys.Fs.stat(src)?.len - overhead(meta)
     if length < meta.size { return error_response(500, "InternalError") }
     if req.header("x-amz-copy-source-if-match") is .Some(expected) {
@@ -229,7 +232,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     let control = params.contains("tagging") || params.contains("retention") || params.contains("legal-hold")
     if params.lookup("versionId") is .Some(id) {
         if !valid_version(id) { return error_response(400, "InvalidArgument") }
-        if !control && method == .Delete { return remove_version(dir, key, id)? }
+        if !control && method == .Delete { return remove_version(dir, key, id, bypass(req))? }
         if !control && method != .Get && method != .Head { return error_response(400, "InvalidRequest") }
         if !std.sys.Fs.exists(path)? || metadata(path)?.version != id {
             path = "${history(dir, key)}/$id.ver"
@@ -291,7 +294,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     if meta.tags.len() > 0 { response = response.with_header("x-amz-tagging-count", "${meta.tags.len()}") }
     if meta.legal { response = response.with_header("x-amz-object-lock-legal-hold", "ON") }
     if !meta.until.is_empty() {
-        response = response.with_header("x-amz-object-lock-mode", "COMPLIANCE")
+        response = response.with_header("x-amz-object-lock-mode", meta.retention)
             .with_header("x-amz-object-lock-retain-until-date", meta.until)
     }
     if !meta.sha256.is_empty() { response = response.with_header("x-kooler-sha256", meta.sha256) }

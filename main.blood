@@ -110,11 +110,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         if has_key || params.len() != 0 { return error_response(400, "InvalidRequest") }
         return post_upload(req, dir, bucket, transfer.stage)?
     }
-    if !has_key && params.contains("object-lock") {
-        if method != .Get { return error_response(501, "NotImplemented") }
-        if !std.sys.Fs.exists("$dir/.object-lock")? { return error_response(404, "ObjectLockConfigurationNotFoundError") }
-        return xml("<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled></ObjectLockConfiguration>")
-    }
+    if !has_key && params.contains("object-lock") { return bucket_lock_config(req,dir)? }
     if !has_key && params.contains("tagging") {
         if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
         let path = "$dir/.tags"
@@ -310,7 +306,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), .Rebuild)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.8.0\nUsage: kooler [serve | cluster | cluster-status | health | stats | verify | repair | reindex | encrypt | fence | unfence]\n  cluster-backup NAME | cluster-verify NAME SHA256\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
+            std.sys.Stdio.write_out("kooler 0.9.0\nUsage: kooler [serve | cluster | cluster-status | health | stats | verify | repair | reindex | encrypt | fence | unfence]\n  cluster-backup NAME | cluster-verify NAME SHA256\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
             if args[0] != "--help" && args[0] != "--version" { fail std.Malformed { at: 0 } }
             return
         }

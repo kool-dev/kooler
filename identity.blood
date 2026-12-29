@@ -68,10 +68,12 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
         let .Some((rows, _)) = (try records(req.body_bytes(), "Delete", "Object")).ok() else { return access == access_key() }
         for row in rows {
             let action = if row.contains("VersionId") { "s3:DeleteObjectVersion" } else { "s3:DeleteObject" }
+            if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention","$arn/${row.get("Key") ?? ""}") { return false }
             if !permits(rules, action, "$arn/${row.get("Key") ?? ""}") { return false }
         }
         return true
     }
+    if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
     if q.contains("acl") {
         let action = if !has_key { "s3:GetBucketAcl" } else if q.contains("versionId") { "s3:GetObjectVersionAcl" } else { "s3:GetObjectAcl" }
@@ -81,7 +83,7 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     if q.contains("encryption") { return permits(rules, "s3:GetEncryptionConfiguration", arn) }
     if q.contains("versioning") { return permits(rules, if get { "s3:GetBucketVersioning" } else { "s3:PutBucketVersioning" }, arn) }
     if q.contains("versions") { return permits(rules, "s3:ListBucketVersions", arn) }
-    if q.contains("object-lock") { return permits(rules, "s3:GetBucketObjectLockConfiguration", arn) }
+    if q.contains("object-lock") { return permits(rules, if get { "s3:GetBucketObjectLockConfiguration" } else { "s3:PutBucketObjectLockConfiguration" }, arn) }
     if q.contains("legal-hold") { return permits(rules, if get { "s3:GetObjectLegalHold" } else { "s3:PutObjectLegalHold" }, arn) }
     if q.contains("retention") { return permits(rules, if get { "s3:GetObjectRetention" } else { "s3:PutObjectRetention" }, arn) }
     if q.contains("tagging") {

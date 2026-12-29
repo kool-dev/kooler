@@ -97,8 +97,9 @@ fn tags_xml(tags: Map<str, str>) -> http.Response {
     xml(out)
 }
 
-fn protected(meta: Metadata) -> bool needs { std.sys.Clock } {
+fn protected(meta: Metadata, override_governance: bool = false) -> bool needs { std.sys.Clock } {
     if meta.legal { return true }
+    if override_governance && meta.retention=="GOVERNANCE" { return false }
     if meta.until.is_empty() { return false }
     let .Some(date) = (try std.time.parse_rfc3339(meta.until)).ok() else { return true }
     std.sys.Clock.wall().ns < date.ns
@@ -122,17 +123,27 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
         if params.contains("retention") {
             if method == .Get {
                 if meta.until.is_empty() { return error_response(404, "NoSuchObjectLockConfiguration") }
-                return xml("<Retention><Mode>COMPLIANCE</Mode><RetainUntilDate>${meta.until}</RetainUntilDate></Retention>")
+                return xml("<Retention><Mode>${meta.retention}</Mode><RetainUntilDate>${meta.until}</RetainUntilDate></Retention>")
             }
             if method != .Put { return error_response(405, "MethodNotAllowed") }
             let fields = elements(req.body_bytes(), "Retention")?
-            if value_of(fields, "Retention/Mode") != "COMPLIANCE" { return error_response(501, "NotImplemented") }
+            let mode = value_of(fields,"Retention/Mode")
             let date = value_of(fields, "Retention/RetainUntilDate")
-            let until = std.time.parse_rfc3339(date)?
-            if until.ns <= std.sys.Clock.wall().ns || (!meta.until.is_empty() && until.ns < std.time.parse_rfc3339(meta.until)?.ns) {
-                return error_response(403, "AccessDenied")
+            let now = std.sys.Clock.wall().ns
+            let prior = if meta.until.is_empty() { 0i64 } else { std.time.parse_rfc3339(meta.until)?.ns }
+            let fixed = prior>now && !(meta.retention=="GOVERNANCE" && bypass(req))
+            if fields.len()==1 && fields[0].value.trim().is_empty() {
+                if fixed { return error_response(403,"AccessDenied") }
+                meta.until = ""
+                meta.retention = "COMPLIANCE"
+            } else {
+                if fields.len()!=3 || !lock_mode(mode) || date.is_empty() { return error_response(400,"MalformedXML") }
+                let until = std.time.parse_rfc3339(date)?
+                if until.ns<=now { return error_response(400,"InvalidArgument") }
+                if fixed && (mode!=meta.retention || until.ns<prior) { return error_response(403,"AccessDenied") }
+                meta.retention = mode.clone()
+                meta.until = std.time.format_rfc3339(until)
             }
-            meta.until = std.time.format_rfc3339(until)
         } else {
             if method == .Get {
                 let status = if meta.legal { "ON" } else { "OFF" }
@@ -140,7 +151,7 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
             }
             if method != .Put { return error_response(405, "MethodNotAllowed") }
             let status = value_of(elements(req.body_bytes(), "LegalHold")?, "LegalHold/Status")
-            if status != "ON" && status != "OFF" { return error_response(400, "InvalidArgument") }
+            if status != "ON" && status != "OFF" { return error_response(400, "MalformedXML") }
             meta.legal = status == "ON"
         }
     }

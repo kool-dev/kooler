@@ -4,12 +4,19 @@ struct Expiry {
     prefix: str = ""
     days: u64 = 0
     abort_days: u64 = 0
+    date: Option<i64> = .None
+    marker: bool = false
+    noncurrent: u64 = 0
+    keep: u64 = 0
+    tag: str = ""
+    value: str = ""
+    above: Option<u64> = .None
+    below: Option<u64> = .None
     enabled: bool = false
 }
 
 // Reject unknown predicates: dropping one could expire more data than intended.
-fn expiry_rules(body: [u8]) -> Vec<Expiry> fails { std.Malformed } {
-    let fields = elements(body, "LifecycleConfiguration")?
+fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
     let rules = Vec.new<Expiry>()
     let rule = Expiry {}
     let seen = Set.new<str>()
@@ -17,8 +24,23 @@ fn expiry_rules(body: [u8]) -> Vec<Expiry> fails { std.Malformed } {
     for field in fields {
         if field.name == "LifecycleConfiguration" { continue }
         if field.name == "LifecycleConfiguration/Rule" {
-            if !seen.contains("Status") || (rule.days == 0 && rule.abort_days == 0) ||
-                (seen.contains("Filter") && seen.contains("Prefix")) { fail std.Malformed { at: 0 } }
+            let expiration = seen.contains("Expiration/Days") || rule.date.is_some() || seen.contains("Expiration/ExpiredObjectDeleteMarker")
+            let tag = seen.contains("Filter/Tag")
+            let size = rule.above.is_some() || rule.below.is_some()
+            if !seen.contains("Status") || (!expiration && rule.abort_days==0 && rule.noncurrent==0) ||
+                (seen.contains("Filter") && seen.contains("Prefix")) ||
+                (seen.contains("Filter/Prefix") && (tag || size)) ||
+                (tag && (size || rule.tag.is_empty() || !seen.contains("Filter/Tag/Value") ||
+                    rule.abort_days>0 || seen.contains("Expiration/ExpiredObjectDeleteMarker"))) ||
+                (rule.above.is_some() && rule.below.is_some()) ||
+                (seen.contains("Expiration") != expiration) ||
+                (seen.contains("AbortIncompleteMultipartUpload") != (rule.abort_days>0)) ||
+                (seen.contains("NoncurrentVersionExpiration") != (rule.noncurrent>0)) ||
+                (rule.keep>0 && !seen.contains("Filter")) ||
+                (rule.date.is_some() && rule.days>0) ||
+                (seen.contains("Expiration/ExpiredObjectDeleteMarker") && (rule.days>0 || rule.date.is_some())) {
+                fail std.Malformed { at: 0 }
+            }
             rules.push(move rule)
             rule = Expiry {}
             seen = Set.new<str>()
@@ -35,11 +57,30 @@ fn expiry_rules(body: [u8]) -> Vec<Expiry> fails { std.Malformed } {
             if field.value.len() > 255 || !ids.insert(field.value.clone()) { fail std.Malformed { at: 0 } }
         } else if name == "Filter/Prefix" || name == "Prefix" {
             rule.prefix = field.value.clone()
-        } else if name == "Expiration/Days" || name == "AbortIncompleteMultipartUpload/DaysAfterInitiation" {
+        } else if name == "Filter/Tag/Key" { rule.tag = field.value.clone() }
+        else if name == "Filter/Tag/Value" { rule.value = field.value.clone() }
+        else if name == "Filter/ObjectSizeGreaterThan" || name == "Filter/ObjectSizeLessThan" {
+            let .Some(size) = (try std.num.parse_u64(field.value)).ok() else { fail std.Malformed { at:0 } }
+            if name.ends_with("GreaterThan") { rule.above = .Some(size) } else { rule.below = .Some(size) }
+        } else if name == "Expiration/Date" {
+            let date = std.time.parse_rfc3339(field.value)?
+            if !field.value.ends_with("Z") || date.ns%86400000000000!=0 { fail std.Malformed { at:0 } }
+            rule.date = .Some(date.ns/86400000000000)
+        } else if name == "Expiration/ExpiredObjectDeleteMarker" {
+            if field.value!="true" && field.value!="false" { fail std.Malformed { at:0 } }
+            rule.marker = field.value=="true"
+        } else if name == "NoncurrentVersionExpiration/NewerNoncurrentVersions" {
+            rule.keep = std.num.parse_u64(field.value) ?? 0
+            if rule.keep==0 || rule.keep>100 { fail std.Malformed { at:0 } }
+        } else if name == "Expiration/Days" || name == "AbortIncompleteMultipartUpload/DaysAfterInitiation" ||
+            name == "NoncurrentVersionExpiration/NoncurrentDays" {
             let days = std.num.parse_u64(field.value) ?? 0
             if days == 0 || days > 365000 { fail std.Malformed { at: 0 } }
-            if name == "Expiration/Days" { rule.days = days } else { rule.abort_days = days }
-        } else if (name != "Filter" && name != "Expiration" && name != "AbortIncompleteMultipartUpload") ||
+            if name == "Expiration/Days" { rule.days = days }
+            else if name=="NoncurrentVersionExpiration/NoncurrentDays" { rule.noncurrent = days }
+            else { rule.abort_days = days }
+        } else if (name != "Filter" && name != "Filter/Tag" && name!="NoncurrentVersionExpiration" &&
+            name != "Expiration" && name != "AbortIncompleteMultipartUpload") ||
             !field.value.trim().is_empty() { fail std.Malformed { at: 0 } }
     }
     if rules.is_empty() || rules.len() > 1000 { fail std.Malformed { at: 0 } }
@@ -55,14 +96,84 @@ fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, s
         return xml(std.sys.Fs.read_text(path)?)
     }
     if req.method() == .Put {
-        if (try expiry_rules(req.body_bytes())).is_err() { return error_response(400, "InvalidRequest") }
-        std.sys.write_text(path, std.text.from_utf8_slice(req.body_bytes())?)?
+        let .Some(fields) = (try elements(req.body_bytes(),"LifecycleConfiguration")).ok()
+            else { return error_response(400,"MalformedXML") }
+        let ids = Set.new<str>()
+        for field in fields {
+            if field.name=="LifecycleConfiguration/Rule/Status" && field.value!="Enabled" && field.value!="Disabled" {
+                return error_response(400,"MalformedXML")
+            }
+            if field.name=="LifecycleConfiguration/Rule/ID" && (field.value.len()>255 || !ids.insert(field.value.clone())) {
+                return error_response(400,"InvalidArgument")
+            }
+            if field.name=="LifecycleConfiguration/Rule/Expiration/Days" && (std.num.parse_u64(field.value) ?? 0)==0 {
+                return error_response(400,"InvalidArgument")
+            }
+        }
+        if (try expiry_rules(fields)).is_err() { return error_response(400, "InvalidRequest") }
+        raft_write(dir,".lifecycle",std.text.from_utf8_slice(req.body_bytes())?)?
+        changed(path)?
+        return http.Response.empty(200)
     } else if req.method() == .Delete {
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     } else { return error_response(405, "MethodNotAllowed") }
     changed(path)?
     sync_dir(dir)?
     http.Response.no_content()
+}
+
+fn expiry_matches(rule: Expiry, meta: Metadata) -> bool {
+    if !rule.enabled || !meta.key.starts_with(rule.prefix) { return false }
+    if !rule.tag.is_empty() {
+        let .Some(value) = meta.tags.lookup(rule.tag) else { return false }
+        if value!=rule.value { return false }
+    }
+    if rule.above is .Some(size) { if meta.size<=size { return false } }
+    if rule.below is .Some(size) { if meta.size>=size { return false } }
+    true
+}
+
+// The immediately newer generation establishes when an archived version
+// became noncurrent. Missing intermediate versions delay expiration.
+fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64) -> u64
+    needs { Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError,std.Malformed,std.json.Bad } {
+    let archive = history(dir,current.key)
+    if !std.sys.Fs.exists(archive)? { return 0 }
+    let versions = Vec.new<Metadata>()
+    for file in std.sys.Fs.list(archive)? {
+        let meta = metadata("$archive/${file.name}")?
+        if meta.key!=current.key || !valid_version(meta.version) || file.name!="${meta.version}.ver" ||
+            meta.version==current.version { fail std.sys.io(.Invalid,archive) }
+        let _ = std.time.parse_rfc3339(meta.modified)?
+        versions.push(move meta)
+    }
+    versions.sort_by(|a: Metadata,b: Metadata| -> std.Ordering {
+        let x = (std.time.parse_rfc3339(a.modified) ?? std.time.Timestamp { ns:0 }).ns
+        let y = (std.time.parse_rfc3339(b.modified) ?? std.time.Timestamp { ns:0 }).ns
+        if x>y { .Less } else if x<y { .Greater } else { .Equal }
+    })
+    let newer = std.time.parse_rfc3339(current.modified)?.ns
+    let count = 0u64
+    for i in 0..versions.len() {
+        let meta = versions[i]
+        let since = newer/86400000000000
+        let created = std.time.parse_rfc3339(meta.modified)?.ns
+        if created>=newer { break }
+        newer = created
+        if protected(meta) { continue }
+        for rule in rules {
+            if rule.noncurrent==0 || i<rule.keep || today<=since+rule.noncurrent.to_i64() || !expiry_matches(rule,meta) { continue }
+            std.sys.Fs.remove("$archive/${meta.version}.ver")?
+            count+=1
+            break
+        }
+    }
+    if count>0 { sync_dir(archive)? }
+    if versions.len()==count {
+        std.sys.Fs.remove(archive)?
+        sync_dir(dir)?
+    }
+    count
 }
 
 fn run_expiry() needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
@@ -78,23 +189,34 @@ fn run_expiry() needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, N
         if !valid_bucket(bucket.name) || bucket.kind != .Dir { continue }
         let dir = "$base/${bucket.name}"
         if !std.sys.Fs.exists("$dir/.lifecycle")? { continue }
-        let rules = expiry_rules(std.sys.Fs.read_text("$dir/.lifecycle")?)?
+        let rules = expiry_rules(elements(std.sys.Fs.read_text("$dir/.lifecycle")?,"LifecycleConfiguration")?)?
+        let prune = false
+        for rule in rules { if rule.enabled && rule.noncurrent>0 { prune=true } }
         let versioned = std.sys.Fs.exists("$dir/.versioning")?
         for item in std.sys.Fs.list(dir)? {
             let upload = item.kind == .Dir && item.name.starts_with("upload-")
             if !upload && !item.name.ends_with(".obj") { continue }
             let path = "$dir/${item.name}"
             let meta = metadata(if upload { "$path/info" } else { path.clone() })?
-            if meta.deleted || protected(meta) { continue }
+            if !upload && object_path(dir,meta.key)!=path { fail std.sys.io(.Invalid,path) }
+            if prune && versioned && !upload { count+=expire_history(dir,meta,rules,today)? }
+            if protected(meta) { continue }
             let created = std.time.parse_rfc3339(meta.modified)?.ns / 86400000000000
             for rule in rules {
-                let age = if upload { rule.abort_days } else { rule.days }
-                if !rule.enabled || age == 0 || !meta.key.starts_with(rule.prefix) || today <= created + age.to_i64() { continue }
+                if !expiry_matches(rule,meta) { continue }
                 if upload {
+                    if rule.abort_days==0 || today<=created+rule.abort_days.to_i64() { continue }
                     std.sys.Fs.remove_tree(path)?
                     sync_dir(dir)?
                 } else {
-                    if versioned {
+                    let due = (rule.days>0 && today>created+rule.days.to_i64()) || today>=(rule.date ?? std.i64.MAX)
+                    if meta.deleted {
+                        if !versioned || (!rule.marker && !due) { continue }
+                        let archive = history(dir,meta.key)
+                        if std.sys.Fs.exists(archive)? && !std.sys.Fs.list(archive)?.is_empty() { continue }
+                        erase(dir,meta.key)?
+                    } else if !due { continue }
+                    else if versioned {
                         let reply = delete_marker(dir, meta.key, "$base/.staging/expiry.partial")?
                         if reply.status != 204 { fail std.sys.io(.Invalid, path) }
                     } else { erase(dir, meta.key)? }

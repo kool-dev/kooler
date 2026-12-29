@@ -56,3 +56,84 @@ with tempfile.TemporaryDirectory() as data:
         assert not s3.list_multipart_uploads(Bucket=bucket).get("Uploads")
         s3.delete_bucket_lifecycle(Bucket=bucket)
 print("Lifecycle passed")
+
+with tempfile.TemporaryDirectory() as data:
+    folder = Path(data, bucket)
+    with server(data) as (s3, _):
+        s3.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
+        rules = [
+            {
+                "ID": "history",
+                "Status": "Enabled",
+                "Filter": {"Prefix": "history/"},
+                "NoncurrentVersionExpiration": {
+                    "NoncurrentDays": 3,
+                    "NewerNoncurrentVersions": 1,
+                },
+            },
+            {
+                "ID": "markers",
+                "Status": "Enabled",
+                "Filter": {},
+                "Expiration": {"ExpiredObjectDeleteMarker": True},
+            },
+            {
+                "ID": "tag",
+                "Status": "Enabled",
+                "Filter": {"Tag": {"Key": "expire", "Value": "yes"}},
+                "Expiration": {"Date": "2020-01-01"},
+            },
+            {
+                "ID": "size",
+                "Status": "Enabled",
+                "Filter": {"ObjectSizeGreaterThan": 10},
+                "Expiration": {"Date": "2020-01-01"},
+            },
+        ]
+        s3.put_bucket_lifecycle_configuration(
+            Bucket=bucket, LifecycleConfiguration={"Rules": rules}
+        )
+        versions = []
+        for i in range(5):
+            versions.append(
+                s3.put_object(
+                    Bucket=bucket,
+                    Key="history/key",
+                    Body=bytes([i]),
+                    ObjectLockLegalHoldStatus="ON" if i == 0 else "OFF",
+                )["VersionId"]
+            )
+        s3.delete_object(Bucket=bucket, Key="orphan")
+        s3.put_object(Bucket=bucket, Key="hidden", Body=b"old")
+        s3.delete_object(Bucket=bucket, Key="hidden")
+        s3.put_object(Bucket=bucket, Key="tagged", Tagging="expire=yes", Body=b"tiny")
+        s3.put_object(Bucket=bucket, Key="kept", Tagging="expire=no", Body=b"0" * 10)
+        s3.put_object(Bucket=bucket, Key="large", Body=b"0" * 11)
+    # Make three archived versions old. Version 2 was superseded just now,
+    # so it must survive even though its own LastModified predates the rule.
+    for path in folder.glob("history-*/*.ver"):
+        with path.open("r+b") as f:
+            meta = json.loads(f.readline())
+            if meta["version"] not in versions[:3]:
+                continue
+            meta["modified"] = f"200{versions.index(meta['version'])}-01-01T00:00:00Z"
+            f.seek(0)
+            f.write(json.dumps(meta).encode() + b"\n")
+    for _ in range(2):
+        subprocess.run(
+            ["./kooler", "maintain", "--once"],
+            env=dict(os.environ, KOOLER_DATA=data),
+            check=True,
+        )
+    with server(data) as (s3, _):
+        history = s3.list_object_versions(Bucket=bucket)
+        assert {m["Key"] for m in history["DeleteMarkers"]} == {
+            "hidden",
+            "tagged",
+            "large",
+        }
+        assert [
+            v["VersionId"] for v in history["Versions"] if v["Key"] == "history/key"
+        ] == [versions[4], versions[3], versions[2], versions[0]]
+        assert s3.get_object(Bucket=bucket, Key="kept")["Body"].read() == b"0" * 10
+print("Date, size, tag, orphan marker and noncurrent lifecycle safeguards passed")

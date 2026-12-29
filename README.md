@@ -53,7 +53,7 @@ in the `objects` volume. `docker compose down` keeps the volume; `down -v` erase
 To use the Linux amd64 image from GitHub Container Registry, set `KOOLER_IMAGE`:
 
 ```sh
-export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.8.0
+export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.9.0
 docker compose pull
 docker compose up -d --wait
 curl -fsS http://127.0.0.1:9000/.kooler/ready
@@ -64,7 +64,7 @@ For an existing Compose project, add the service and named volume from
 `http://kooler:9000` with path-style S3 requests. Use `http://127.0.0.1:9000`
 from the host. Generate presigned URLs with the hostname clients will use.
 
-The `v0.8.0` Git tag builds and smoke-tests `ghcr.io/kool-dev/kooler:0.8.0`
+The `v0.9.0` Git tag builds and smoke-tests `ghcr.io/kool-dev/kooler:0.9.0`
 in GitHub Actions. Pin the digest reported by the workflow for deployments.
 
 ## Configuration
@@ -154,8 +154,11 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   markers and continuation tokens. SQLite indexes current keys. Version and
   multipart upload listings scan the filesystem and support prefix, delimiter,
   URL encoding and paired pagination markers.
-- Bucket and object tags, versioning, delete markers, prefix lifecycle rules,
-  legal holds and per-version COMPLIANCE retention on lock-enabled buckets.
+- Bucket and object tags, versioning, delete markers, bucket default retention,
+  legal holds and per-version GOVERNANCE and COMPLIANCE retention. Standalone
+  lifecycle maintenance supports prefix, tag and size filters, date and age
+  expiration, noncurrent versions, orphan markers and incomplete uploads.
+  HA stores lifecycle rules but does not execute them.
   These features have partial S3 coverage and no compliance certification.
 - SigV4 browser POST using primary or scoped credentials, exact and prefix conditions
   and content length ranges. The file must come last. The whole form must fit
@@ -197,7 +200,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 154 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 207 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

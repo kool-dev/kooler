@@ -116,15 +116,33 @@ requests, including presigned requests. Local administrative commands and
 scheduled lifecycle operations run with filesystem privileges. Policy
 documents are limited to 20 KiB and must be configured independently on peers.
 
+Enable Object Lock at bucket creation or on a bucket with versioning enabled.
+Enabling it prevents suspension of versioning. A bucket default covers new
+object versions, including copies and completed uploads, unless the request
+specifies its own retention. Configure 1–36500 days or 1–100 calendar years.
+Changing or removing the default leaves existing versions unchanged.
+Active GOVERNANCE retention requires both a signed bypass header and
+`s3:BypassGovernanceRetention` permission to shorten, remove or change its
+mode, or to permanently delete the version. The caller still needs permission
+for the operation. Bypass never overrides legal holds or active COMPLIANCE
+retention. These protections apply through the S3 API; restrict host, PVC,
+backup and clock administration separately.
+
 Run `kooler maintain` separately with the same data and replication settings
 as the server. It runs immediately and every `KOOLER_SCRUB_SECONDS` (86400).
 It removes incomplete uploads idle for `KOOLER_UPLOAD_TTL_SECONDS` (604800;
 zero disables this default), runs lifecycle expiration and verifies payloads
-including version history. Use `--once` for cron. Lifecycle rules support
-prefix filters, Expiration Days and AbortIncompleteMultipartUpload
-DaysAfterInitiation, evaluated at UTC day boundaries. Versioned expiry adds
-a delete marker. Protected objects are skipped. There are no storage-class
-transitions or automatic noncurrent-version deletions. Maintenance exits
+including version history. Use `--once` for cron on standalone stores.
+Lifecycle rules support a single prefix, tag, strict lower size bound or
+strict upper size bound. Expiration supports days, a UTC midnight date,
+or removal of a delete marker with no older versions. Versioned expiry adds
+a delete marker. Noncurrent expiration counts days from the immediately newer
+version and can preserve the newest 1–100 noncurrent versions. Removing an
+intermediate version can delay expiration. Incomplete uploads support
+DaysAfterInitiation. Tag filters cannot abort uploads or target orphan markers.
+Scheduled expiration skips protected versions. Combined filters and storage
+class transitions are unsupported. HA persists the rules without running
+maintenance. Maintenance exits
 on error; monitor its exit status and schedule scans outside peak traffic.
 
 `kooler backup PATH` copies bucket files and history into a new directory

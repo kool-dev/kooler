@@ -1,3 +1,4 @@
+import json
 import tempfile
 from datetime import UTC, datetime, timedelta
 
@@ -105,6 +106,95 @@ with tempfile.TemporaryDirectory() as data:
         except ClientError as error:
             assert error.response["Error"]["Code"] == "AccessDenied"
 print("Version history passed")
+
+
+def forbidden(operation, **params):
+    try:
+        operation(**params)
+    except ClientError as error:
+        assert error.response["Error"]["Code"] == "AccessDenied", error
+    else:
+        raise AssertionError("mutation of protected version succeeded")
+
+
+with tempfile.TemporaryDirectory() as data:
+    with server(data) as (s3, _):
+        s3.create_bucket(Bucket=bucket)
+        s3.put_bucket_versioning(
+            Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+        )
+        config = {
+            "ObjectLockEnabled": "Enabled",
+            "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": 2}},
+        }
+        s3.put_object_lock_configuration(Bucket=bucket, ObjectLockConfiguration=config)
+        saved = s3.put_object(**obj, Body=b"protected")
+        version = dict(**obj, VersionId=saved["VersionId"])
+        head = s3.head_object(**version)
+        assert head["ObjectLockMode"] == "GOVERNANCE"
+        assert head["ObjectLockRetainUntilDate"] - head["LastModified"] >= timedelta(
+            days=2
+        )
+        copied = s3.copy_object(Bucket=bucket, Key="copy", CopySource=version)
+        assert (
+            s3.head_object(Bucket=bucket, Key="copy", VersionId=copied["VersionId"])[
+                "ObjectLockMode"
+            ]
+            == "GOVERNANCE"
+        )
+        s3.put_bucket_policy(
+            Bucket=bucket,
+            Policy=json.dumps(
+                {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Effect": "Deny",
+                            "Principal": "*",
+                            "Action": "s3:BypassGovernanceRetention",
+                            "Resource": f"arn:aws:s3:::{bucket}/*",
+                        }
+                    ]
+                }
+            ),
+        )
+        forbidden(s3.delete_object, **version, BypassGovernanceRetention=True)
+        forbidden(
+            s3.delete_objects,
+            Bucket=bucket,
+            Delete={"Objects": [{"Key": obj["Key"], "VersionId": saved["VersionId"]}]},
+            BypassGovernanceRetention=True,
+        )
+        forbidden(
+            s3.put_object_retention,
+            **version,
+            Retention={},
+            BypassGovernanceRetention=True,
+        )
+        s3.delete_bucket_policy(Bucket=bucket)
+        s3.put_object_legal_hold(**version, LegalHold={"Status": "ON"})
+        forbidden(s3.delete_object, **version, BypassGovernanceRetention=True)
+        s3.put_object_legal_hold(**version, LegalHold={"Status": "OFF"})
+        s3.put_object_retention(**version, Retention={}, BypassGovernanceRetention=True)
+        s3.delete_object(**version)
+        config["Rule"]["DefaultRetention"] = {"Mode": "COMPLIANCE", "Years": 1}
+        s3.put_object_lock_configuration(Bucket=bucket, ObjectLockConfiguration=config)
+    with server(data) as (s3, _):
+        assert (
+            s3.get_object_lock_configuration(Bucket=bucket)["ObjectLockConfiguration"]
+            == config
+        )
+        result = s3.put_object(**obj, Body=b"cannot shorten")
+        version = dict(**obj, VersionId=result["VersionId"])
+        assert s3.head_object(**version)["ObjectLockMode"] == "COMPLIANCE"
+        forbidden(
+            s3.put_object_retention,
+            **version,
+            Retention={},
+            BypassGovernanceRetention=True,
+        )
+        forbidden(s3.delete_object, **version, BypassGovernanceRetention=True)
+print("Default retention, bypass policy, compliance and legal holds passed")
 
 with tempfile.TemporaryDirectory() as data, server(data) as (s3, _):
     s3.create_bucket(Bucket=bucket)

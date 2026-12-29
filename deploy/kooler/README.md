@@ -29,7 +29,7 @@ image reference. Create the namespace and provision a Secret named
 your secret manager. Keep credentials out of Helm values. For a private
 registry, supply `imagePullSecrets` as a list of `{name: ...}` entries.
 
-For example, after publishing to GHCR, set `IMAGE=ghcr.io/kool-dev/kooler:0.8.0`
+For example, set `IMAGE=ghcr.io/kool-dev/kooler:0.9.0`
 or pin the digest returned by the registry. For private images, create a
 `ghcr` image pull Secret in `storage` with a read-only package token and add
 `--set-string 'imagePullSecrets[0].name=ghcr'` to the installation command.
