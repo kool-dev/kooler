@@ -39,7 +39,7 @@ an application that requires AWS KMS will need changes.
 | --- | --- |
 | One machine | [Docker or Compose](/kooler/docker/) with a persistent volume |
 | Kubernetes | [Helm repository](/kooler/helm/) with one storage claim |
-| Automatic failover | [Experimental HA](/kooler/cluster/#three-voter-ha-experimental) with three voters |
+| Automatic failover | [Three-voter HA](/kooler/cluster/#three-voter-ha) |
 
 Start with one server if you can tolerate downtime while a host restarts.
 If clients need to keep writing after a node fails, read [how the cluster

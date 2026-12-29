@@ -104,17 +104,19 @@ distinct photos.
 | The connection drops during PUT | Check the current object and checksum before retrying. The write may have committed before the response was lost. |
 | A user deletes the wrong file | Check version history or restore a backup. The cluster replicates deletes too. |
 
-HA is experimental. Start with [fresh volumes and peer certificates](deploy/kooler/README.md#three-voter-ha-experimental).
+Start with [fresh volumes and peer certificates](deploy/kooler/README.md#three-voter-ha).
 For an existing standalone store, copy data through S3 into a new cluster.
 A [standalone mirror](OPERATIONS.md#standalone-s3-mirrors) copies current
 objects and has no leader election.
 
 On `main`, [bucket replication rules](/kooler/replication/) use this
-sender's existing SQLite queue. Each filtered peer has its own receipt
-per key, scoped to the endpoint, source, destination and role. The sender
-checks the saved rules before each attempt. HA commits the rules through
-Raft and includes them in backups. External peer credentials stay in the
-standalone environment.
+sender's SQLite queue in standalone mode. In HA, the leader commits a
+pending record with each matching object change. It lists destination
+fingerprints and a token for that change. Credentials stay in the environment.
+The sender opens the committed object, checks quorum and releases the storage
+lock before streaming. After delivery it checks quorum again and commits
+the receipt only if the token still matches. A new leader resumes pending
+copies from Raft. Each destination has its own receipt.
 
 ## Where to read the code
 

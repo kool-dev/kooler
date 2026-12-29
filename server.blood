@@ -21,6 +21,10 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     if grace < 1 || grace > 86400 { fail std.Malformed { at: 0 } }
     let quorum = std.num.parse_u64(std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1")?
     let peers = destinations()?
+    let external = destinations(true)?
+    if !external.is_empty() && (Native.member()==0 || workers>=128) {
+        fail std.sys.io(.Invalid,"HA replication requires a voter and at most 127 HTTP workers")
+    }
     if quorum == 0 || quorum > peers.len()+1 { fail std.Malformed { at: 0 } }
     if workers < 1 || workers > 128 || quota > 9223372036854775807 { fail std.Malformed { at: 0 } }
     prepare_catalog(base, if peers.is_empty() { CatalogMode.Open } else { CatalogMode.Track })?
@@ -41,8 +45,12 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     Native.signals()
     let scheme = if Native.member()!=0 || std.sys.Env.var("KOOLER_TLS_CERT").is_some() { "https" } else { "http" }
     std.sys.Stdio.eprintln("Kooler: $scheme://$bind:$port (SigV4), data: $base")
-    let id = Native.workers(workers.to_i32(), listener.borrow().raw_fd(), grace.to_i32())
+    // The sender shares the term supervisor and dies with the serving workers
+    // on demotion. It never accepts HTTP connections or opens the local queue.
+    let total=if external.is_empty() { workers } else { workers+1 }
+    let id = Native.workers(total.to_i32(), listener.borrow().raw_fd(), grace.to_i32())
     if id < 0 { fail std.sys.io(.Invalid, "worker failed") }
+    if id==workers.to_i32() && !external.is_empty() { return ha_sender(external) }
     if id < workers.to_i32() {
         if Native.catalog("$base/.catalog.sqlite", quota, 0) < 0 { fail std.sys.io(.Invalid, "open catalog") }
         defer Native.catalog_close()
@@ -442,7 +450,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     } else { handle(req, bucket, headers, params, mut transfer) }
     let handled = if profile { Native.millis() } else { 0u64 }
     if cluster_write {
-        if reply.status>=500 || !barrier("publish") {
+        if reply.status>=500 || !publish_changes() {
             let _ = barrier("abort")
             return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
         }

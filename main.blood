@@ -327,7 +327,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     }
     if method == .Delete {
         let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",
-            ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication"]
+            ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
             if !settings.contains(entry.name) {
@@ -408,7 +408,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
             std.sys.Stdio.write_out("kooler 0.9.0\n")?
             if args[0]=="--version" { return }
-            std.sys.Stdio.write_out("Usage: kooler [command]\n\nServer modes:\n  serve    Standalone server (default)\n  cluster  Three-node Raft cluster with automatic failover (experimental)\n\nCluster tools:\n  cluster-status | cluster-backup NAME | cluster-verify NAME SHA256\n\nStandalone tools:\n  health | stats | verify | repair | reindex | encrypt | fence | unfence\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once] (outbound S3 mirror)\n  user-list | user-remove ACCESS\n  user-add ACCESS BUCKETS read|write [TTL_SECONDS]\n  user-set ACCESS BUCKETS read|write\n  BUCKETS: comma-separated names or quoted \'*\' for all buckets\n")?
+            std.sys.Stdio.write_out("Usage: kooler [command]\n\nServer modes:\n  serve    Standalone server (default)\n  cluster  Three-node Raft cluster with automatic failover\n\nCluster tools:\n  cluster-status | cluster-backup NAME | cluster-verify NAME SHA256\n\nStandalone tools:\n  health | stats | verify | repair | reindex | encrypt | fence | unfence\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once] (outbound S3 mirror)\n  user-list | user-remove ACCESS\n  user-add ACCESS BUCKETS read|write [TTL_SECONDS]\n  user-set ACCESS BUCKETS read|write\n  BUCKETS: comma-separated names or quoted \'*\' for all buckets\n")?
             if args[0] != "--help" { fail std.Malformed { at: 0 } }
             return
         }

@@ -7,7 +7,6 @@ of cluster services. Protect acknowledged writes in both modes.
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
 requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
 **Next:** test sustained HA failures and malformed dates and digests.
-HA remains experimental.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -35,7 +34,11 @@ tag identifies a build; production readiness requires the checks below.
   Verified standalone prefix matching, destination restrictions, priority,
   delete markers, retries and revocation. [HA tests](tests/ha_test.py)
   verified configuration failover, minority refusal, restart, removal and
-  restoration at commit 305. External transfers remain standalone only.
+  restoration at commit 305.
+- [x] Add leader-only external replication on `main`. [HA tests](tests/ha_test.py)
+  verified encrypted delivery after failover, per-destination receipts,
+  minority refusal, overwrite coalescing, delete markers and revocation.
+  The same run restored bucket rules at commit 320 on three fresh volumes.
 - [x] Support [per-object website redirects](tests/site_test.py) on `main`.
   Verified signed PUT, COPY, browser POST, multipart replay and version reads.
   [HA tests](tests/ha_test.py) completed a multipart redirect on the next

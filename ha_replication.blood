@@ -1,0 +1,135 @@
+namespace kooler
+
+// One record per current key. A replacement, including a metadata-only
+// change, gets a fresh token. Only destination fingerprints enter Raft.
+@derive(std.Json)
+struct PendingCopy {
+    token: str
+    targets: Vec<str> = []
+}
+
+fn ha_backlog() -> i64 needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let sources=Set.new<str>()
+    let count=0u64
+    for peer in destinations(true)? {
+        if !sources.insert(peer.source.clone()) { continue }
+        let dir="${root()}/${peer.source}/.outbox"
+        if std.sys.Fs.exists(dir)? { count+=std.sys.Fs.list(dir)?.len() }
+    }
+    count.to_i64()
+}
+
+fn ha_matches(peer: Peer, meta: Metadata) -> bool
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let change=Change { bucket:peer.source.clone(), key:meta.key.clone(), seq:0 }
+    let .Some(rule)=selected_rule(peer,change)? else { return false }
+    !meta.deleted || (rule.markers && peer.delete_markers)
+}
+
+// Called under the publication lock before sealing the source entry.
+// A failed staging attempt must abort the term just like a failed publish.
+fn stage_copies() -> bool needs { std.sys.Fs, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base=root()
+    let peers=destinations(true)?
+    let seen=Set.new<str>()
+    for name in std.sys.Fs.read_text("$base/.changes")?.lines() {
+        if !name.ends_with(".obj") || !seen.insert(name.clone()) { continue }
+        let parts=name.split("/")
+        if parts.len()!=2 || !valid_bucket(parts[0]) || parts[1].len()!=68 { fail std.Malformed { at:0 } }
+        let dir="$base/${parts[0]}/.outbox"
+        let path="$dir/${parts[1][0..64]}"
+        let targets=Vec.new<str>()
+        if !peers.is_empty() && std.sys.Fs.exists("$base/$name")? {
+            for peer in peers {
+                if peer.source!=parts[0] { continue }
+                let meta=metadata("$base/$name")?
+                if object_path("$base/${parts[0]}",meta.key)!="$base/$name" { fail std.Malformed { at:0 } }
+                if ha_matches(peer,meta)? { targets.push(peer_id(peer)) }
+            }
+        }
+        if targets.is_empty() {
+            if !std.sys.Fs.exists(path)? { continue }
+            std.sys.Fs.remove(path)?
+        } else {
+            let token: [u8;16]=[0;16]
+            if Native.version(mut token)!=1 { fail std.sys.io(.Invalid,"delivery token") }
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text(path,std.json.encode(PendingCopy { token:std.enc.hex_str(token),targets }))?
+        }
+        changed(path)?
+    }
+    true
+}
+
+fn publish_changes() -> bool needs { std.sys.Fs, std.sys.Env, Native } {
+    if !(stage_copies() ?? false) { return false }
+    barrier("publish")
+}
+
+// Pin the committed generation under the same lock as GET, then release it
+// before network I/O. A stale completion cannot clear a newer generation.
+fn send_pending(peer: Peer, hash: str) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base=root()
+    let dir="$base/${peer.source}"
+    let path="$dir/.outbox/$hash"
+    let journal="$base/.changes"
+    let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.Shared)?
+    if std.sys.Fs.exists(journal)? { return false }
+    if !std.sys.Fs.exists(path)? { return true }
+    let job=std.json.decode<PendingCopy>(std.sys.Fs.read_text(path)?)?
+    let id=peer_id(peer)
+    if !job.targets.contains(id) { return true }
+    let object="$dir/$hash.obj"
+    let file=std.sys.Fs.open(object,.ReadNonBlockNoFollow)?
+    defer close_file(move file)
+    let meta=metadata_fd(file,object)?
+    if object_path(dir,meta.key)!=object { return false }
+    let active=ha_matches(peer,meta)?
+    let remote="/${peer.destination}/${encode(meta.key).replace(".", "%2E")}"
+    if Native.stopping()!=0 || !barrier("check") { return false }
+    std.sys.Fs.lock(lock,.Unlock)?
+    if active {
+        if meta.deleted {
+            if empty_call(peer,"DELETE",remote)!=204 { return false }
+        } else if !send_payload(peer,file,meta,remote,peer.destination,true)? { return false }
+    }
+    std.sys.Fs.lock(lock,.Exclusive)?
+    if std.sys.Fs.exists(journal)? || !barrier("check") { return false }
+    if !std.sys.Fs.exists(path)? { return true }
+    let current=std.json.decode<PendingCopy>(std.sys.Fs.read_text(path)?)?
+    if current.token!=job.token { return true }
+    let next=PendingCopy { token:current.token.clone() }
+    for target in current.targets { if target!=id { next.targets.push(target.clone()) } }
+    errdefer { let _=barrier("abort") }
+    std.sys.write_text(journal,"")?
+    if next.targets.is_empty() { std.sys.Fs.remove(path)? }
+    else { std.sys.write_text(path,std.json.encode(next))? }
+    changed(path)?
+    if !barrier("publish") { fail std.sys.io(.Invalid,"delivery receipt") }
+    std.sys.Fs.remove(journal)?
+    true
+}
+
+fn ha_sender(peers: Vec<Peer>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native } {
+    std.sys.Stdio.eprintln("Kooler: HA external sender started term=${epoch()}")
+    while Native.stopping()==0 {
+        let failures=0u64
+        for peer in peers {
+            let dir="${root()}/${peer.source}/.outbox"
+            if !(std.sys.Fs.exists(dir) ?? true) { continue }
+            let .Some(entries)=(try std.sys.Fs.list(dir)).ok() else { failures+=1; continue }
+            for item in entries {
+                if Native.stopping()!=0 { return }
+                if item.kind!=.File || item.name.len()!=64 || !(send_pending(peer,item.name) ?? false) {
+                    failures+=1
+                }
+            }
+        }
+        if failures>0 { std.sys.Stdio.eprintln("Kooler: HA external replication failures=$failures term=${epoch()}; retrying") }
+        std.sys.Clock.sleep(std.time.seconds(if failures>0 { 5 } else { 1 }))
+    }
+}

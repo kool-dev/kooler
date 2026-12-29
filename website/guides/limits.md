@@ -68,7 +68,7 @@ deletes in `0.9.0`.**
   Bucket policies for authenticated principals support explicit denies, exact or
   trailing-wildcard resources, and secure transport conditions.
   No KMS, SSE-C, general IAM, anonymous S3 API access or live erasure coding.
-  Automatic failover is limited to the experimental HA chart. Offline snapshots support 2+1
+  Automatic failover requires HA mode. Offline snapshots support 2+1
   erasure coding. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.
 

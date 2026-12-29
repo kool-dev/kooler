@@ -127,6 +127,10 @@ fn bucket_replication(req: http.Request, dir: str) -> http.Response
         return http.Response.empty(200)
     }
     if req.method()!=.Delete { return error_response(405,"MethodNotAllowed") }
+    if Native.member()!=0 && std.sys.Fs.exists("$dir/.outbox")? {
+        std.sys.Fs.remove_tree("$dir/.outbox")?
+        changed("$dir/.outbox")?
+    }
     if std.sys.Fs.exists(path)? {
         std.sys.Fs.remove(path)?
         changed(path)?

@@ -5,7 +5,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 **Partial** means the operation has a specific restriction listed below.
 **No** means the API is unavailable. A successful request does not establish
 support for every optional header. The same S3 handler serves standalone and
-experimental HA deployments.
+HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
 bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
@@ -143,7 +143,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketMetricsConfiguration | No | Prometheus endpoint available separately |
 | PutBucketNotification | Partial | Legacy queue configuration with a Kooler destination. |
 | PutBucketNotificationConfiguration | Partial | [Local event delivery](https://kool-dev.github.io/kooler/notifications/) for object creation and removal. No AWS SQS, SNS, Lambda or EventBridge. |
-| PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone delivery copies current keys to configured peers. HA stores the configuration only. No IAM role assumption, tag filters, version history or replication time control. |
+| PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |
 | PutBucketRequestPayment | No | Requester pays |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
 | PutObjectAnnotation | No | Annotations |

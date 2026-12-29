@@ -188,6 +188,10 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let group = std.sys.Env.var("KOOLER_GROUP") ?? ""
     let _ = site_endpoint()?
+    let external=destinations(true)?
+    if !external.is_empty() && (std.num.parse_u64(std.sys.Env.var("KOOLER_WORKERS") ?? "8") ?? 128)>=128 {
+        fail std.sys.io(.Invalid,"HA replication requires at most 127 HTTP workers")
+    }
     let member = std.sys.Env.var("HOSTNAME") ?? ""
     let hosts = Vec.new<str>()
     let id = 3u64

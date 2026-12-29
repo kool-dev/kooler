@@ -385,7 +385,7 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
     let stats=LifecycleStats {}
     let count = expire_batch(scan.dir,mut scan.names,16,mut stats)?
     let modified=count>0 || stats.transitioned>0
-    if modified && !barrier("publish") { fail std.sys.io(.Invalid,"expiry commit") }
+    if modified && !publish_changes() { fail std.sys.io(.Invalid,"expiry commit") }
     std.sys.Fs.remove(journal)?
     finished = true
     if modified { std.sys.Stdio.eprintln("Kooler: lifecycle_expired=$count lifecycle_transitioned=${stats.transitioned} term=${epoch()}") }

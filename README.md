@@ -13,7 +13,7 @@ the same image runs a [three-node cluster](https://kool-dev.github.io/kooler/arc
 
 [Documentation](https://kool-dev.github.io/kooler/) · [Docker Compose](https://kool-dev.github.io/kooler/docker/#docker-compose) · [Kubernetes & Helm](https://kool-dev.github.io/kooler/helm/) · [S3 compatibility](https://kool-dev.github.io/kooler/compatibility/)
 
-**Pre-production:** keep independent backups. Three-node HA is experimental.
+**Pre-production:** keep independent backups in both modes.
 
 ## Run locally
 

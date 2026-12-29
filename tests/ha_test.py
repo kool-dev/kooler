@@ -67,7 +67,9 @@ def connect(pod):
                     region_name="us-east-1",
                     config=Config(
                         signature_version="s3v4",
-                        retries={"max_attempts": 0},
+                        # The standalone mirror closes idle keep-alive sockets.
+                        # Never retry a voter request across an election.
+                        retries={"max_attempts": 3 if pod == "mirror" else 0},
                         read_timeout=15,
                     ),
                 )
@@ -91,6 +93,122 @@ def ready(client, exclude=None):
             pass
         time.sleep(0.25)
     raise AssertionError(f"no quorum-ready leader via {client.meta.endpoint_url}")
+
+
+SECONDARY = "copy-secondary"
+OUTBOUND = {
+    **replicas.CONFIG,
+    "Rules": [
+        *replicas.CONFIG["Rules"],
+        {
+            **replicas.RULE,
+            "ID": "second",
+            "Priority": 3,
+            "Filter": {"Prefix": "docs/both"},
+            "Destination": {"Bucket": "arn:aws:s3:::" + SECONDARY},
+        },
+    ],
+}
+
+
+def external_server():
+    # Keep the external S3 destination reachable while any two voters pause.
+    spec = {
+        "spec": {
+            "nodeName": cluster + "-control-plane",
+            "securityContext": {"fsGroup": 65532},
+            "volumes": [{"name": "data", "emptyDir": {}}],
+            "containers": [
+                {
+                    "name": "mirror",
+                    "image": "kooler:local",
+                    "imagePullPolicy": "Never",
+                    "env": [
+                        {"name": "KOOLER_ACCESS_KEY", "value": "test"},
+                        {"name": "KOOLER_SECRET_KEY", "value": secret},
+                    ],
+                    "volumeMounts": [{"name": "data", "mountPath": "/data"}],
+                }
+            ],
+        }
+    }
+    kube(
+        "run",
+        "mirror",
+        "--image=kooler:local",
+        "--restart=Never",
+        "--overrides",
+        json.dumps(spec),
+    )
+    kube("wait", "--for=condition=Ready", "pod/mirror", "--timeout=90s")
+    ip = kube("get", "pod/mirror", "-o", "jsonpath={.status.podIP}")
+    return json.dumps(
+        [
+            {
+                "url": f"http://{ip}:9000",
+                "access": "test",
+                "secret": secret,
+                "role": replicas.ROLE,
+                "source": replicas.SOURCE,
+                "destination": dest,
+                "delete_markers": True,
+            }
+            for dest in [replicas.TARGET, SECONDARY]
+        ]
+    )
+
+
+def backlog(client):
+    req = urllib.request.Request(
+        client.meta.endpoint_url + "/.kooler/metrics",
+        headers={"Authorization": "Bearer " + secret},
+    )
+    with urllib.request.urlopen(req, timeout=10) as response:
+        return int(
+            re.search(rb"kooler_ha_replication_pending (-?\d+)", response.read())[1]
+        )
+
+
+def wait_for_copy(check, description):
+    end = time.monotonic() + 40
+    while time.monotonic() < end:
+        if check():
+            return
+        time.sleep(0.25)
+    raise AssertionError(description)
+
+
+def versioned_target(remote, bucket):
+    remote.create_bucket(Bucket=bucket)
+    remote.put_bucket_versioning(
+        Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+    )
+
+
+def block_delivery(remote, blocked):
+    if blocked:
+        remote.put_bucket_policy(
+            Bucket=replicas.TARGET,
+            Policy=json.dumps(
+                {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Effect": "Deny",
+                            "Principal": "*",
+                            "Action": "s3:PutObject",
+                            "Resource": f"arn:aws:s3:::{replicas.TARGET}/*",
+                        }
+                    ],
+                }
+            ),
+        )
+    else:
+        remote.delete_bucket_policy(Bucket=replicas.TARGET)
+
+
+def remote_versions(remote, bucket):
+    return remote.list_object_versions(Bucket=bucket).get("Versions", [])
 
 
 @contextmanager
@@ -929,6 +1047,7 @@ with tempfile.TemporaryDirectory() as tmp:
         encryption = Path(tmp, "key")
         encryption.write_bytes(os.urandom(32))
         kube("create", "secret", "generic", "test-sse", f"--from-file=key={encryption}")
+        external = external_server()
         kube(
             "create",
             "secret",
@@ -936,6 +1055,8 @@ with tempfile.TemporaryDirectory() as tmp:
             "kooler-credentials",
             "--from-literal=KOOLER_ACCESS_KEY=test",
             f"--from-literal=KOOLER_WEBSITE={site.ENDPOINT}",
+            f"--from-literal=KOOLER_HA_PEERS={external}",
+            f"--from-literal=KOOLER_METRICS_TOKEN={secret}",
             f"--from-literal=KOOLER_SECRET_KEY={secret}",
         )
         run(
@@ -954,6 +1075,7 @@ with tempfile.TemporaryDirectory() as tmp:
         workers = {
             p["metadata"]["name"]: p["spec"]["nodeName"]
             for p in json.loads(kube("get", "pods", "-o", "json"))["items"]
+            if p["metadata"]["name"].startswith("storage-")
         }
         assert len(set(workers.values())) == 3
         assert len(json.loads(kube("get", "pvc", "-o", "json"))["items"]) == 4
@@ -1017,6 +1139,32 @@ with tempfile.TemporaryDirectory() as tmp:
             first_event = events.start(s3)
             website.start(s3)
             replicas.start(s3)
+            replicas.configure(s3, OUTBOUND)
+            remote = stack.enter_context(connect("mirror"))
+            versioned_target(remote, SECONDARY)
+            mirror_key = "docs/both + ü.txt"
+            mirrored = {"Bucket": replicas.SOURCE, "Key": mirror_key}
+            destination = {"Bucket": replicas.TARGET, "Key": mirror_key}
+            s3.put_object(Bucket=replicas.SOURCE, Key="drafts/local", Body=b"private")
+            payload = os.urandom(200000)
+            s3.put_object(
+                **mirrored,
+                Body=payload,
+                Metadata={"test": "mirror"},
+                Tagging="color=green",
+            )
+            wait_for_copy(
+                lambda: len(remote_versions(remote, SECONDARY)) == 1,
+                "healthy peer stalled",
+            )
+            wait_for_copy(
+                lambda: "HA external replication failures=" in kube("logs", leader),
+                "missing peer was not retried",
+            )
+            assert backlog(s3) == 1
+            assert all(
+                "HA external sender started" not in kube("logs", pod) for pod in [a, b]
+            )
             site.publish(s3)
             redirect_upload = site.begin_redirects(s3)
             viewer = keys.command(s3, "user-add", "viewer", logs.SOURCE, "read")
@@ -1026,8 +1174,24 @@ with tempfile.TemporaryDirectory() as tmp:
                 print("New leader", new, flush=True)
                 events.check(s3)
                 website.check(clients[b])
-                replicas.check(clients[b])
-                replicas.configure(s3, replicas.OFF)
+                replicas.check(clients[b], OUTBOUND)
+                versioned_target(remote, replicas.TARGET)
+                wait_for_copy(
+                    lambda: backlog(s3) == 0, "successor did not drain delivery"
+                )
+                delivered = remote.get_object(**destination)
+                assert delivered["Body"].read() == payload and delivered[
+                    "Metadata"
+                ] == {"test": "mirror"}
+                assert remote.get_object_tagging(**destination)["TagSet"] == [
+                    {"Key": "color", "Value": "green"}
+                ]
+                assert len(remote_versions(remote, SECONDARY)) == 1
+                assert len(remote_versions(remote, replicas.TARGET)) == 1
+                print(
+                    "HA sender recovered encrypted pending data after failover without replaying the healthy destination",
+                    flush=True,
+                )
                 site.verify(clients[b])
                 site.check_redirects(clients[b], complete=False)
                 s3.complete_multipart_upload(**redirect_upload)
@@ -1088,8 +1252,26 @@ with tempfile.TemporaryDirectory() as tmp:
                 clients[leader].get_object(**obj, VersionId=version)["Body"].read()
                 == body
             )
+            block_delivery(remote, True)
+            pending = {"Bucket": replicas.SOURCE, "Key": "docs/minority"}
+            s3.put_object(**pending, Body=b"earlier")
+            s3.put_object(**pending, Body=b"latest")
+            assert backlog(s3) == 1
             with pause(*(p for p in clients if p != new)):
                 keys.command(clients[new], "user-remove", "viewer", status=503)
+                block_delivery(remote, False)
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].put_object,
+                    **pending,
+                    Body=b"rejected",
+                )
+                # Keep the destination writable for longer than a full retry interval.
+                end = time.monotonic() + 6
+                while time.monotonic() < end:
+                    assert len(remote_versions(remote, replicas.TARGET)) == 1
+                    time.sleep(0.5)
                 site.request(clients[new], status=503)
                 access_block.expect(
                     503,
@@ -1153,6 +1335,36 @@ with tempfile.TemporaryDirectory() as tmp:
                 except ClientError as exc:
                     assert exc.response["ResponseMetadata"]["HTTPStatusCode"] == 503
             ready(s3)
+            wait_for_copy(
+                lambda: backlog(s3) == 0,
+                "pending work did not resume after quorum returned",
+            )
+            assert (
+                remote.get_object(Bucket=replicas.TARGET, Key=pending["Key"])[
+                    "Body"
+                ].read()
+                == b"latest"
+            )
+            assert len(remote_versions(remote, replicas.TARGET)) == 2
+            s3.delete_object(**mirrored)
+            wait_for_copy(lambda: backlog(s3) == 0, "marker still pending")
+            assert (
+                remote.list_object_versions(Bucket=replicas.TARGET)["DeleteMarkers"][0][
+                    "Key"
+                ]
+                == mirror_key
+            )
+            block_delivery(remote, True)
+            s3.put_object(Bucket=replicas.SOURCE, Key="docs/revoke", Body=b"blocked")
+            assert backlog(s3) == 1
+            replicas.configure(s3, replicas.OFF)
+            wait_for_copy(lambda: backlog(s3) == 0, "disabled rule retained work")
+            block_delivery(remote, False)
+            assert len(remote_versions(remote, replicas.TARGET)) == 2
+            print(
+                "HA external replication: minority refusal, overwrite coalescing, delete marker and revocation passed",
+                flush=True,
+            )
             assert s3.get_object(**obj)["Body"].read() == b"after"
             s3.delete_object(**obj)
             assert len(s3.list_object_versions(Bucket=bucket)["DeleteMarkers"]) == 1
@@ -1196,6 +1408,10 @@ with tempfile.TemporaryDirectory() as tmp:
             site.check_redirects(s3, website=False)
             website.remove(s3)
             replicas.check(s3, replicas.OFF)
+            with connect("mirror") as remote:
+                assert backlog(s3) == 0
+                assert len(remote_versions(remote, SECONDARY)) == 1
+                assert len(remote_versions(remote, replicas.TARGET)) == 2
             replicas.remove(s3)
             print(
                 "HA bucket replication configuration: leader loss, minority refusal, restart and deletion passed",

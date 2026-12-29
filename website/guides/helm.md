@@ -38,7 +38,7 @@ kubectl -n storage port-forward svc/storage 9000:9000
 Pods can reach `http://storage.storage.svc:9000`. While port forwarding
 runs, you can use the [AWS CLI examples](/kooler/clients/).
 
-For [three-voter HA](deploy/kooler/README.md#three-voter-ha-experimental),
+For [three-voter HA](deploy/kooler/README.md#three-voter-ha),
 start with fresh volumes and a dedicated peer TLS Secret. Follow the two-step
 bootstrap procedure before sending traffic. Never switch an existing release
 between single and HA mode. See [online backups](deploy/kooler/README.md#online-ha-backups)

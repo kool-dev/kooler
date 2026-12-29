@@ -411,8 +411,8 @@ storage engine continues to store full copies on each replica.
 Build and push the image to your private registry. Provide an existing Secret
 containing `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` and any optional settings.
 Follow the [chart installation and recovery guide](deploy/kooler/README.md).
-The experimental `mode: ha` runs three Blood Raft voters with separate claims.
-Chart 0.6.0 changes the experimental HA storage format. Use fresh claims and
+`mode: ha` runs three Blood Raft voters with separate claims.
+Chart 0.6.0 changes the HA storage format. Use fresh claims and
 the chart migration procedure for a 0.5.0 HA installation.
 For permanent loss of a single claim, use the [voter replacement procedure](deploy/kooler/README.md#replace-one-lost-ha-volume).
 It requires both surviving claims, fresh peer credentials and downtime.
@@ -455,11 +455,32 @@ and connection resets are counted in `kooler_client_disconnects_total`.
 `kooler_received_bytes_total` includes
 control request bodies. `kooler_sent_object_bytes_total` counts file downloads.
 
+## External copies from HA
+
+On `main`, set `KOOLER_HA_PEERS` on all three voters using the
+[filtered peer format](https://kool-dev.github.io/kooler/replication/).
+Only the leader sends copies. Leave the variable unset to disable delivery.
+Keep peer settings identical across elections. Stop writes and let
+`kooler_ha_replication_pending` reach zero before changing routes.
+The gauge counts pending keys for configured sources. A value of `-1`
+means the scan failed. Removing a route can leave work pending until you
+restore the same URL, source, destination and role.
+
+If the count grows, check the leader logs for `HA external replication failures`,
+then check destination availability, versioning and credentials. The sender
+retries failed passes after five seconds. A slow peer can delay other copies.
+Allow disk space for one pending record per key and Raft entries for receipts.
+Deleting the bucket replication configuration discards its pending work.
+
+Backups include pending copies. Restore with `KOOLER_HA_PEERS` unset until
+you review the destinations: replaying an older backup can overwrite newer
+objects or send old delete markers. Never run `kooler replicate` on HA volumes.
+
 ## Standalone S3 mirrors
 
 `kooler replicate` copies current objects to other S3 endpoints. The sender
 cannot elect a leader or promote a mirror. For automatic failover, use
-[cluster mode](deploy/kooler/README.md#three-voter-ha-experimental). Raft
+[cluster mode](deploy/kooler/README.md#three-voter-ha). Raft
 manages the replicas and requires two of three voters.
 
 On `main`, [bucket replication rules](https://kool-dev.github.io/kooler/replication/)
@@ -467,7 +488,7 @@ let the standalone sender filter by prefix and write to another bucket
 name. Set `source`, `destination` and `role` on every peer for this mode.
 Pre-create the destination and verify its versioning. The role must match
 exactly. Filtered peers cannot participate in synchronous write quorum
-or `kooler repair`. HA persists the settings but sends no external copies.
+or `kooler repair`.
 
 If a filtered copy is missing, check the role, bucket names, enabled
 prefixes and sender logs. A missing destination leaves matching writes

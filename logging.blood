@@ -198,7 +198,7 @@ fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, 
     errdefer { if cluster { let _ = barrier("abort") } }
     let result = publish(stage,path,meta)?
     if cluster {
-        if result.status>=500 || !barrier("publish") { fail std.sys.io(.Invalid,journal) }
+        if result.status>=500 || !publish_changes() { fail std.sys.io(.Invalid,journal) }
         std.sys.Fs.remove(journal)?
     }
     result.status==200

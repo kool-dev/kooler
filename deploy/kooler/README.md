@@ -10,7 +10,7 @@ claim. Use a fresh release and migrate through the S3 API.
 | Standalone | `values-small.yaml` | 2 | 10 GiB, ReadWriteOnce |
 | Standalone | defaults | 4 | 100 GiB, ReadWriteOnce |
 | Standalone | `values-replicated.yaml` | 8 | 100 GiB, ReadWriteOncePod |
-| Cluster (experimental) | `values-ha.yaml` | 4 on leader | 3 × 100 GiB, ReadWriteOnce |
+| Cluster | `values-ha.yaml` | 4 on leader | 3 × 100 GiB, ReadWriteOnce |
 
 Choose `values-ha.yaml` for automatic failover. The chart sets the voter
 count to three. Raft handles replication
@@ -95,10 +95,9 @@ containers with the same resource requests and Secret. `replication` is the
 optional S3 mirror sender and requires `KOOLER_PEERS`. Leave it disabled for
 CSI replication. Restart the StatefulSet after changing Secret values.
 On `main`, use [filtered peer settings](https://kool-dev.github.io/kooler/replication/)
-in that Secret for prefix-based delivery. The three-voter profile stores
-bucket rules in Raft but does not run the mirror sidecar.
+in that Secret for prefix-based delivery.
 
-## Three-voter HA (experimental)
+## Three-voter HA
 
 Use Kubernetes 1.32+ with three schedulable Linux nodes and a StorageClass
 providing durable independent filesystems, preferably with `WaitForFirstConsumer`.
@@ -186,7 +185,7 @@ for staged transfers, overwritten generations retained until compaction and
 incoming checkpoints. Election recovery rebuilds the working tree and SQLite
 index. Checkpoint and recovery memory depend on the number of stored paths.
 Slow peers, serial catch-up and compaction can delay heartbeats, block requests
-and cause elections under heavy load. This implementation is experimental.
+and cause elections under heavy load.
 
 HA requires the same
 credentials and optional encryption key on every voter. It does not support
@@ -195,6 +194,14 @@ sidecars or direct server TLS. Omit `KOOLER_PEERS`,
 `KOOLER_WRITE_QUORUM`, `KOOLER_TLS_CERT` and `KOOLER_TLS_KEY`. Keep independent
 backups. Do not run standalone storage commands against `/data`, `/data/.work`
 or `/data/.raft`.
+
+### External S3 copies
+
+On `main`, put `KOOLER_HA_PEERS` in `existingSecret` for all voters.
+Use [filtered peers](https://kool-dev.github.io/kooler/replication/) and
+leave `replication: false`. The leader starts one extra process, so set
+`workers` to 127 or fewer. Before changing routes or restoring a backup,
+review [pending deliveries](https://kool-dev.github.io/kooler/operations/#external-copies-from-ha).
 
 ### HA lifecycle cleanup
 
@@ -281,7 +288,7 @@ command uses a different snapshot format.
 
 ## Replace one lost HA volume
 
-This experimental procedure replaces one ordinal in a fixed three-voter
+This procedure replaces one ordinal in a fixed three-voter
 group. It requires **both current surviving claims** and a maintenance window.
 For two lost claims, a suspected rollback of either survivor, or missing
 encryption keys, stop. This procedure cannot reconstruct a lost majority.

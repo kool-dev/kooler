@@ -26,6 +26,7 @@ and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 | `KOOLER_MIN_FREE_BYTES` | Stop streamed uploads below this free-space threshold; zero disables |
 | `KOOLER_AUDIT` | Set to `1` for JSON events on stderr for S3 dispatch, authentication denials and rejected bodies |
 | `KOOLER_PEERS`, `KOOLER_WRITE_QUORUM` | Optional [standalone S3 mirrors](OPERATIONS.md#standalone-s3-mirrors). On `main`, [filtered peers](/kooler/replication/) require quorum 1. Leave both unset in cluster mode. |
+| `KOOLER_HA_PEERS` | On `main`, optional [filtered peers](/kooler/replication/) for HA. Set the same JSON on every voter. Only the leader sends copies. |
 
 ## Bucket CORS
 

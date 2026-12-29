@@ -179,7 +179,7 @@ fn committed_paths(state: HardState) -> Map<str,str> needs { std.sys.Fs }
             if !safe_file(file.name) { fail std.sys.io(.Invalid,file.name) }
             if file.removed {
                 let _ = paths.remove(file.name)
-                if !file.name.contains("/") || leaf(file.name).starts_with("upload-") || leaf(file.name).starts_with("history-") {
+                if !file.name.contains("/") || leaf(file.name)==".outbox" || leaf(file.name).starts_with("upload-") || leaf(file.name).starts_with("history-") {
                     let removed = Vec.new<str>()
                     for name in paths.keys_view() {
                         if name.starts_with("${file.name}/") { removed.push(name.clone()) }
