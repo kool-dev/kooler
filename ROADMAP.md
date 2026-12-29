@@ -30,6 +30,15 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Implement [GetPart](tests/get_part_test.py) on `main`. Verified signed
+  and presigned reads, part-relative ranges, SHA-256, aborted uploads,
+  sparse numbering and archived versions after restart. [Policy tests](tests/policy_test.py)
+  require separate permission to read unfinished uploads. [HA tests](tests/ha_test.py)
+  verified leader loss, minority refusal and encrypted reads by upload ID
+  after restoring commit 320 on three fresh volumes.
+- [x] Exercise [Laravel 12's S3 disk](tests/php/test.php) with Flysystem
+  3.35.3. Verified streams, metadata, copies, moves, temporary uploads and
+  downloads, directories, a 17 MiB multipart round trip and public ACL rejection.
 - [x] Add [signed bucket replication rules](tests/bucket_replication_test.py).
   Verified standalone prefix matching, destination restrictions, priority,
   delete markers, retries and revocation. [HA tests](tests/ha_test.py)

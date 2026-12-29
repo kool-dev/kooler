@@ -25,8 +25,8 @@ a trusted copy to populate SHA-256.
 
 ### Multipart storage upgrade
 
-On `main` after 0.9.0, multipart completion appends the ordered part sizes
-and available checksums to the object file. The index shares the object's
+On `main` after 0.9.0, multipart completion appends the ordered part sizes,
+ETags and available checksums to the object file. The index shares the object's
 encryption settings. The header stores its byte length and SHA-256 digest.
 `verify` checks the index separately. Object sizes and downloads exclude it.
 
@@ -37,7 +37,14 @@ Older multipart objects still support full and range reads. `ObjectParts`
 is absent and `partNumber` returns `NotImplemented` for those objects;
 re-upload them as multipart to record boundaries.
 
-HA replication and native backups preserve the index. Standalone S3 mirrors
+`GetPart` takes the upload ID and part number. The new header retains the
+ID for uploads completed with consecutive part numbers starting at 1.
+Earlier indexes without ETags still support `GetObject` by part number.
+`GetPart` returns `NoSuchUpload` for those completions and for sparse
+completions. A new multipart upload records the missing information.
+Only full-part reads return a stored checksum with `ChecksumMode=ENABLED`.
+
+Raft and native backups preserve the index. External S3 mirrors
 send a single PUT and flatten multipart objects. Repair from such a mirror
 requires the original index to be intact locally. Restore from a native
 backup if the index or the whole multipart file was lost.
@@ -215,7 +222,8 @@ On `main`, new buckets default to `BucketOwnerEnforced`. Omit the ACL on
 uploads, copies and multipart initiation, or send `bucket-owner-full-control`.
 An explicit `private` object ACL returns `400 AccessControlListNotSupported`.
 For Laravel Flysystem, set `'options' => ['ACL' => 'bucket-owner-full-control']`
-on the S3 disk. See the [tested adapter configuration](tests/php/test.php).
+on the S3 disk. See the [Laravel setup](https://kool-dev.github.io/kooler/clients/#laravel)
+and [adapter test](tests/php/test.php).
 
 For clients that always send `private`, select `BucketOwnerPreferred` or
 `ObjectWriter` at creation or update an existing bucket:

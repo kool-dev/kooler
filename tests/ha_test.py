@@ -21,6 +21,7 @@ from pathlib import Path
 import boto3
 import bucket_encryption_test as defaults
 import bucket_replication_test as replicas
+import get_part_test as parts
 import keys_test as keys
 import logging_test as logs
 import notifications_test as events
@@ -995,6 +996,21 @@ def online_backup():
             )
             assert restored_part["ChecksumSHA256"] == row["ChecksumSHA256"]
             assert restored_part["Body"].read() == chunk
+            by_id = parts.check(
+                s3,
+                {
+                    "Bucket": bucket,
+                    "Key": indexed["Key"],
+                    "UploadId": upload["UploadId"],
+                },
+                n,
+                manifest[n - 1]["ETag"],
+                chunk,
+                "COMPLETED",
+            )
+            assert by_id["ChecksumSHA256"] == row["ChecksumSHA256"]
+            assert by_id["ServerSideEncryption"] == "AES256"
+        print("Restored encrypted GetPart by upload ID passed", flush=True)
         print(
             "Restored archived part boundaries, bytes and SHA256 checksums passed",
             flush=True,
@@ -1133,6 +1149,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 **obj, UploadId=clients[b].create_multipart_upload(**obj)["UploadId"]
             )
             etag = s3.upload_part(**upload, PartNumber=1, Body=b"after")["ETag"]
+            parts.check(s3, upload, 1, etag, b"after", "IN_PROGRESS")
             bucket_token = first_page(s3)
             access_block.install_private_policy(s3, bucket)
             first_log = logs.start(s3)
@@ -1231,11 +1248,17 @@ with tempfile.TemporaryDirectory() as tmp:
                     s3.get_object(Bucket=bucket, Key="checkpoint")["Body"].read()
                     == b"128"
                 )
+                parts.check(clients[b], upload, 1, etag, b"after", "IN_PROGRESS")
                 clients[b].complete_multipart_upload(
                     **upload,
                     MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": etag}]},
                 )
                 assert s3.get_object(**obj)["Body"].read() == b"after"
+                parts.check(s3, upload, 1, etag, b"after", "COMPLETED")
+                print(
+                    "HA GetPart: pending and completed reads across leader loss passed",
+                    flush=True,
+                )
             # A TCP reset during demotion terminates kubectl port-forward.
             # Wait for the old backend to be fenced before opening a new
             # tunnel; still require the resumed voter to forward a real GET.
@@ -1259,6 +1282,13 @@ with tempfile.TemporaryDirectory() as tmp:
             assert backlog(s3) == 1
             with pause(*(p for p in clients if p != new)):
                 keys.command(clients[new], "user-remove", "viewer", status=503)
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].get_part,
+                    **upload,
+                    PartNumber=1,
+                )
                 block_delivery(remote, False)
                 access_block.expect(
                     503,

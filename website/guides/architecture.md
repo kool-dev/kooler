@@ -33,6 +33,13 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
+On `main`, `GetPart` reads an unfinished upload directly from its part
+file. After completion, Kooler looks for the upload ID in the current
+object header and, for callers with version access, in that key's history.
+Lookup time can grow with the number of versions. The multipart index
+stores each part's size, ETag and available checksum. Kooler streams the
+requested bytes from the object file without keeping separate part files.
+
 On `main`, [website settings](OPERATIONS.md#bucket-website-configuration)
 live alongside the bucket's other configuration files. HA replicates updates
 and deletions through Raft. A backup includes the settings as they stood

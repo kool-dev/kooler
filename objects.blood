@@ -3,6 +3,7 @@ namespace kooler
 @derive(std.Json)
 struct Metadata {
     completion: str = ""
+    upload_id: str = ""
     encrypted: bool = false
     key: str
     size: u64
@@ -60,7 +61,7 @@ fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Fs, Native 
     let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf.view_range(if encrypted { 1 } else { 0 }, i))?)?
     let length = std.sys.Fs.size(fd)?
     if meta.encrypted != encrypted || meta.size > 5497558138880 { fail std.sys.io(.Invalid, path) }
-    if meta.index_size>700000 || (meta.index_size==0)!=meta.index_sha256.is_empty() ||
+    if meta.index_size>1100000 || (meta.index_size==0)!=meta.index_sha256.is_empty() ||
         (meta.index_size>0 && (meta.index_sha256.len()!=64 || length!=16384+meta.size+overhead(meta))) {
         fail std.sys.io(.Invalid,path)
     }
@@ -190,6 +191,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
     }
     let meta = metadata(src)?
     meta.completion = ""
+    meta.upload_id = ""
     if meta.deleted { return error_response(404, "NoSuchKey") }
     meta.legal = false
     meta.until = ""

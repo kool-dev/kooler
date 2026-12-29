@@ -135,6 +135,25 @@ with tempfile.TemporaryDirectory() as data:
             "Condition": {"Bool": {"aws:SecureTransport": "false"}},
         }
         policy = {"Version": "2012-10-17", "Statement": [allow, deny, secure]}
+        upload = dict(
+            **open_obj, UploadId=admin.create_multipart_upload(**open_obj)["UploadId"]
+        )
+        admin.upload_part(**upload, PartNumber=1, Body=b"pending")
+        for actions in [
+            ["s3:GetObject"],
+            ["s3:GetIncompleteUpload"],
+            ["s3:ListMultipartUploadParts"],
+            ["s3:GetObject", "s3:GetIncompleteUpload"],
+        ]:
+            grant = {**allow, "Action": actions}
+            admin.put_bucket_policy(
+                Bucket=bucket, Policy=json.dumps({**policy, "Statement": [grant]})
+            )
+            if len(actions) == 1:
+                denied(lambda: app.get_part(**upload, PartNumber=1))
+            else:
+                assert app.get_part(**upload, PartNumber=1)["Body"].read() == b"pending"
+        admin.abort_multipart_upload(**upload)
         for action in ("Get", "Put"):
             grant = {
                 **allow,

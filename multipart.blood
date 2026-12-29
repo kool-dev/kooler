@@ -252,7 +252,7 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
         if length < part.size { return error_response(500, "InternalError") }
         append_hashed(path, body, length-part.size, part.size, part.sha256,mut whole)?
         if !index.is_empty() { index.push("\n") }
-        index.push("${part.size}:${part.sum_algorithm}:${part.sum_value}")
+        index.push("${part.size}:${part.sum_algorithm}:${part.sum_value}:${part.etag.replace("\"","")}")
     }
     write_payload(body,index)?
     finish_payload(body)?
@@ -267,6 +267,8 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     let etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${numbers.len()}\""
     let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
         completion: std.enc.hex_32(std.crypto.sha256("${leaf(folder)}:${transfer.sha256}")),
+        // Strictly increasing numbers ending at the count are consecutive.
+        upload_id:if last==numbers.len() { q.get("uploadId") ?? "" } else { "" },
         index_size:index.len(), index_sha256:std.enc.hex_32(std.crypto.sha256(index)),
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
         tags: info.tags.clone(), legal: info.legal, until: info.until.clone(), retention:info.retention.clone(),
@@ -283,7 +285,7 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
 }
 
 fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str>, mut transfer: Transfer) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if q.contains("uploadId") && req.header("x-amz-website-redirect-location").is_some() {
         return error_response(400,"InvalidRequest")
     }
@@ -322,6 +324,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
     let id = q.get("uploadId") ?? ""
     if id.len() != 48 || (try std.enc.hex_decode_vec(id)).is_err() { return error_response(404, "NoSuchUpload") }
     let folder = "$dir/upload-$id"
+    if q.contains("part") { return get_part(req,dir,bucket,key,q,mut transfer)? }
     if req.method() == .Post {
         let current = object_path(dir, key)
         let live = false

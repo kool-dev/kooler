@@ -3,6 +3,7 @@ namespace kooler
 // The part index follows the logical bytes in the same encrypted stream.
 // Its hash is in the header. Ordinary reads never need to parse the index.
 struct ObjectPart {
+    etag: str = ""
     start: u64
     size: u64
     algorithm: str
@@ -11,7 +12,7 @@ struct ObjectPart {
 
 fn index_bytes(fd: std.os.Fd, meta: Metadata) -> std.bytes.Bytes
     needs { std.sys.Fs, Native } fails { std.sys.IoError } {
-    if meta.index_size>700000 { fail std.sys.io(.Invalid,"multipart index too large") }
+    if meta.index_size>1100000 { fail std.sys.io(.Invalid,"multipart index too large") }
     let buf = std.bytes.Bytes.with_capacity(meta.index_size)
     while buf.len()<meta.index_size {
         let n = read_payload(fd,16384+meta.size+buf.len(),meta.index_size-buf.len(),mut buf)?
@@ -42,14 +43,19 @@ fn object_parts(path: str, meta: Metadata) -> Vec<ObjectPart>
     let offset = 0u64
     for line in text.split("\n") {
         let row = line.split(":")
-        if row.len()!=3 || parts.len()>=10000 { fail std.sys.io(.Invalid,path) }
+        if (row.len()!=3 && row.len()!=4) || parts.len()>=10000 { fail std.sys.io(.Invalid,path) }
+        let tag=""
+        if row.len()==4 {
+            if row[3].len()!=32 || (try std.enc.hex_decode_vec(row[3])).is_err() { fail std.sys.io(.Invalid,path) }
+            tag="\"${row[3]}\""
+        }
         let size = std.num.parse_u64(row[0]) ?? std.u64.MAX
         if size>meta.size-offset || row[1].is_empty()!=row[2].is_empty() ||
             (!row[1].is_empty() && (!checksum_algorithms().contains(row[1]) ||
                 (try std.enc.base64_decode_vec(row[2],.Standard)).is_err())) {
             fail std.sys.io(.Invalid,path)
         }
-        parts.push(ObjectPart { start:offset, size, algorithm:row[1].clone(), checksum:row[2].clone() })
+        parts.push(ObjectPart { start:offset, size, algorithm:row[1].clone(), checksum:row[2].clone(), etag:tag })
         offset+=size
     }
     if offset!=meta.size || !meta.etag.ends_with("-${parts.len()}\"") { fail std.sys.io(.Invalid,path) }

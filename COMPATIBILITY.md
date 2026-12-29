@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -73,7 +73,7 @@ before switching to a newer build.
 | ListMultipartUploads | Partial | Prefix, delimiter and paired markers. Deleting an older random upload ID can invalidate its marker. |
 | CompleteMultipartUpload | Partial | Ordered parts, conditional writes and checksums. Identical retries work while the completed version remains current. |
 | AbortMultipartUpload | Core | Removes pending parts. |
-| GetPart | No | The separate `?part` operation differs from `GetObject?partNumber=N`. |
+| GetPart | Partial | Signed `?part` reads by upload ID and part number, including ranges and retained versions. Completed uploads require consecutive numbering from 1 and the [new index](OPERATIONS.md#multipart-storage-upgrade). |
 
 Browser POST uses SigV4 policies and a 4 MiB form limit. This HTML form
 operation is outside the SDK list. See [POST tests](tests/post_test.py).

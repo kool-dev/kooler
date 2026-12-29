@@ -75,6 +75,10 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("part") {
+        // The upload ID determines the exact version and pending-read grants.
+        return has_key && get && (permits(rules,"s3:GetObject",arn) || permits(rules,"s3:GetObjectVersion",arn))
+    }
     if q.contains("replication") {
         return !has_key && permits(rules,if get { "s3:GetReplicationConfiguration" } else { "s3:PutReplicationConfiguration" },arn)
     }

@@ -25,6 +25,40 @@ Generate presigned URLs with the hostname the recipient will use. For
 example, a browser on your laptop usually can't resolve `kooler:9000`.
 See [presigned uploads and downloads](#presigned-uploads-and-downloads).
 
+## Laravel
+
+On `main`, use Laravel's S3 disk with `league/flysystem-aws-s3-v3` v3.
+Create the bucket first. Set `AWS_ENDPOINT` to the Kooler URL reachable
+from your app, `AWS_DEFAULT_REGION` to `us-east-1`, and `AWS_BUCKET` to
+the bucket name. Supply `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
+through your secret manager.
+
+In `config/filesystems.php`, use these settings for `disks.s3`:
+
+```php
+'s3' => [
+    'driver' => 's3',
+    'key' => env('AWS_ACCESS_KEY_ID'),
+    'secret' => env('AWS_SECRET_ACCESS_KEY'),
+    'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
+    'bucket' => env('AWS_BUCKET'),
+    'endpoint' => env('AWS_ENDPOINT'),
+    'use_path_style_endpoint' => true,
+    'options' => ['ACL' => 'bucket-owner-full-control'],
+],
+```
+
+The ACL setting lets Flysystem write to new buckets with
+`BucketOwnerEnforced`. The default `private` ACL can cause uploads to fail.
+Objects stay private. `setVisibility($path, 'public')` fails, and
+`url()` alone grants no access. Use `temporaryUrl()` to share a private
+file. For `temporaryUploadUrl()`, send the returned headers with the PUT.
+The browser must be able to reach the signed hostname.
+
+The [Laravel 12 test](tests/php/test.php) covers reads, writes, streams,
+metadata, listings, copy, move, directory operations, deletion, temporary
+URLs and a 17 MiB multipart upload. Flysystem's default `checksum()` returns
+the ETag, which differs from a whole-file MD5 for multipart uploads.
 
 ## Presigned uploads and downloads
 

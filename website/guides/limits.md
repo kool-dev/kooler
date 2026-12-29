@@ -46,6 +46,11 @@ deletes in `0.9.0`.**
   Retrying completion with the same
   upload ID and body returns the original result while that generation is current.
   On `main`, new multipart objects support GET and HEAD by `partNumber`.
+  `GetPart` reads a part by upload ID before or after completion. Number
+  parts consecutively from 1 to keep that ID usable after completion.
+  Byte ranges are relative to the part. Grant `s3:GetObject` for unversioned
+  reads or `s3:GetObjectVersion` for versioned reads. Unfinished uploads
+  also require `s3:GetIncompleteUpload`.
   `GetObjectAttributes` returns selected ETag, size, storage class, checksum
   and paginated part details, including on retained versions. Review the
   [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade) before deployment.

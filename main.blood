@@ -88,6 +88,9 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
+    if params.contains("part") && (method!=.Get || path=="/" || !params.contains("uploadId") ||
+        !params.contains("partNumber") || params.contains("max-parts") || params.contains("part-number-marker") ||
+        req.header("x-amz-server-side-encryption").is_some()) { return error_response(400,"InvalidRequest") }
     if controls > 1 || (params.contains("versionId") && controls > 0 && !params.contains("tagging") &&
         !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl") && !params.contains("attributes")) ||
         (params.contains("partNumber") && !params.contains("uploadId") &&
@@ -232,7 +235,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             name == "x-amz-checksum-crc32c" || name == "x-amz-checksum-sha256" || name == "x-amz-checksum-sha1") { continue }
         if has_key && method == .Get && name.starts_with("response-") { continue }
         if name == "uploads" || name == "uploadId" || name == "partNumber" || name == "delete" { continue }
-        if has_key && (name == "versionId" || name=="attributes") { continue }
+        if has_key && (name == "versionId" || name=="attributes" || name=="part") { continue }
         if has_key && (name == "tagging" || name == "retention" || name == "legal-hold") { continue }
         if !has_key && (name == "versioning" || name == "versions" || name == "version-id-marker") { continue }
         if method == .Get && params.contains("uploadId") && (name == "max-parts" || name == "part-number-marker") { continue }

@@ -1,0 +1,82 @@
+namespace kooler
+
+// Resolve the ID against this key only. A later PUT or delete marker can
+// move the completed upload into history without changing its upload ID.
+fn completed_part_path(dir: str, key: str, id: str, versions: bool) -> str
+    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let current=object_path(dir,key)
+    if std.sys.Fs.exists(current)? && metadata(current)?.upload_id==id { return current }
+    let archive=history(dir,key)
+    if versions && std.sys.Fs.exists(archive)? {
+        for entry in std.sys.Fs.list(archive)? {
+            if entry.kind!=.File || !entry.name.ends_with(".ver") { continue }
+            let path="$archive/${entry.name}"
+            if metadata(path)?.upload_id==id { return path }
+        }
+    }
+    ""
+}
+
+fn get_part(req: http.Request, dir: str, bucket: str, key: str, q: Map<str,str>, mut transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let id=q.get("uploadId") ?? ""
+    let number=std.num.parse_u64(q.get("partNumber") ?? "") ?? 0
+    if number==0 || number>10000 { return error_response(400,"InvalidArgument") }
+    let mode=req.header("x-amz-checksum-mode") ?? (q.get("x-amz-checksum-mode") ?? "")
+    if !mode.is_empty() && mode!="ENABLED" { return error_response(400,"InvalidArgument") }
+    let rules=effective_rules(transfer.access,bucket)?
+    let arn="arn:aws:s3:::$bucket/$key"
+    let versions=permits(rules,"s3:GetObjectVersion",arn)
+    let ordinary=permits(rules,"s3:GetObject",arn)
+    let folder="$dir/upload-$id"
+    let pending=std.sys.Fs.exists("$folder/info")?
+    let path=""
+    if pending {
+        let versioned=std.sys.Fs.exists("$dir/.versioning")? && std.sys.Fs.read_text("$dir/.versioning")?=="Enabled"
+        if !permits(rules,"s3:GetIncompleteUpload",arn) || (versioned && !versions) || (!versioned && !ordinary) {
+            return error_response(403,"AccessDenied")
+        }
+        if metadata("$folder/info")?.key!=key { return error_response(404,"NoSuchUpload") }
+        path="$folder/$number"
+        if !std.sys.Fs.exists(path)? { return error_response(404,"InvalidPart") }
+    } else {
+        path=completed_part_path(dir,key,id,versions)?
+        if path.is_empty() { return error_response(404,"NoSuchUpload") }
+    }
+    let meta=metadata(path)?
+    if meta.key!=key || meta.deleted { return error_response(404,"NoSuchUpload") }
+    let part=ObjectPart { start:0,size:meta.size,etag:meta.etag.clone(),algorithm:meta.sum_algorithm.clone(),checksum:meta.sum_value.clone() }
+    if !pending {
+        let versioned=meta.version!="null" || path.ends_with(".ver")
+        if (versioned && !versions) || (!versioned && !ordinary) { return error_response(403,"AccessDenied") }
+        let parts=object_parts(path,meta)?
+        if number>parts.len() { return error_response(404,"InvalidPart") }
+        part=parts[number-1].clone()
+        if part.etag.is_empty() { return error_response(500,"InternalError") }
+    }
+    let range=req.header("range")
+    let (a,b)=if range is .Some(spec) {
+        let .Some(bounds)=byte_range(spec,part.size) else {
+            return error_response(416,"InvalidRange").with_header("Content-Range","bytes */${part.size}")
+        }
+        bounds
+    } else { (0u64,part.size) }
+    transfer.download=path.clone()
+    transfer.encrypted=meta.encrypted
+    transfer.offset=std.sys.Fs.stat(path)?.len-overhead(meta)-meta.size+part.start+a
+    transfer.length=b-a
+    let status=if range.is_some() { 206u16 } else { 200u16 }
+    let reply=http.Response { status,content_type:"application/octet-stream",headers:"",body:.SizedEmpty(b-a) }
+    reply=reply.with_header("ETag",part.etag).with_header("Accept-Ranges","bytes")
+        .with_header("x-amz-multipart-upload-status",if pending { "IN_PROGRESS" } else { "COMPLETED" })
+        .with_header("X-Content-Type-Options","nosniff")
+    if range.is_some() { reply=reply.with_header("Content-Range","bytes $a-${b-1}/${part.size}") }
+    else if mode=="ENABLED" && !part.checksum.is_empty() {
+        reply=reply.with_header(checksum_name(part.algorithm),part.checksum)
+    }
+    if meta.encrypted { reply=reply.with_header("x-amz-server-side-encryption","AES256") }
+    if meta.version!="null" { reply=reply.with_header("x-amz-version-id",meta.version) }
+    if !pending && storage_class(meta)!="STANDARD" { reply=reply.with_header("x-amz-storage-class",storage_class(meta)) }
+    reply
+}
