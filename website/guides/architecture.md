@@ -138,10 +138,16 @@ the SQLite database stays local. A write can succeed before the followers
 finish indexing it. A new leader waits for its index to catch up before
 serving requests.
 
-A restarted voter rebuilds from the committed checkpoint and log. The same
-rule applies after a failed update, a gap in the log, or a leader stepping
-down with potentially uncommitted files. A cold start can take minutes
-even when a failover between running voters takes seconds.
+On restart, each voter checks its saved position against its identity,
+cluster generation and the term at that log entry. If the working files
+and catalog are clean, it replays only the missing commits. Before changing
+the files, a follower clears its saved position and a leader records a
+pending write. This lets Kooler detect a crash between installing a file
+and updating its SQLite row.
+
+An interrupted update, missing catalog, invalid position or gap in the log
+forces a rebuild from the committed checkpoint and log. Allow minutes for
+a full rebuild on a large store, even if a routine restart takes seconds.
 
 Every voter stores a full copy. For 100 GiB of live objects, plan for at
 least 100 GiB **on each voter**, plus space for history, staged uploads,

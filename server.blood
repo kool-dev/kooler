@@ -448,7 +448,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
         }
         if cluster_write {
-            std.sys.write_text(journal,"")?
+            begin_publication(journal)?
         }
     }
     let checked = if profile { Native.millis() } else { 0u64 }

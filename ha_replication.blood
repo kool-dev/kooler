@@ -105,7 +105,7 @@ fn send_pending(peer: Peer, hash: str) -> bool
     let next=PendingCopy { token:current.token.clone() }
     for target in current.targets { if target!=id { next.targets.push(target.clone()) } }
     errdefer { let _=barrier("abort") }
-    std.sys.write_text(journal,"")?
+    begin_publication(journal)?
     if next.targets.is_empty() { std.sys.Fs.remove(path)? }
     else { std.sys.write_text(path,std.json.encode(next))? }
     changed(path)?

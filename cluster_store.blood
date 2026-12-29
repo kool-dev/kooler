@@ -122,6 +122,7 @@ priv fn add_local(mut state: HardState, noop: bool, profile: bool = false) needs
         let changes = std.sys.Fs.read_text("/data/.work/.changes")?
         if std.sys.Fs.exists("/data/.work/.sse-key-id")? { changes.push(".sse-key-id\n") }
         let seen = Set.new<str>()
+        let dirs=Map.new<str,bool>()
         for name in changes.lines() {
             if name.is_empty() || !seen.insert(name.clone()) { continue }
             if !safe_file(name) { fail std.sys.io(.Invalid, name) }
@@ -139,8 +140,10 @@ priv fn add_local(mut state: HardState, noop: bool, profile: bool = false) needs
                 file.size = std.sys.Fs.size(fd)?
                 std.sys.Fs.sync(fd,.Stable)?
             }
+            track_work(name,file.removed,mut dirs)?
             entry.files.push(move file)
         }
+        flush_work(dirs)?
     }
     let previous = if state.last>0 && log_term(state,state.last)?==entry.epoch {
         log_dir(state,state.last)

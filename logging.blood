@@ -193,7 +193,7 @@ fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, 
     let cluster = Native.member()!=0
     if cluster {
         if std.sys.Fs.exists(journal)? { return false }
-        std.sys.write_text(journal,"")?
+        begin_publication(journal)?
     }
     errdefer { if cluster { let _ = barrier("abort") } }
     let result = publish(stage,path,meta)?

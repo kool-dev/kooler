@@ -30,6 +30,7 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
         if req.op == "publish" { follow(mut voter,voter.disk.term,3)? }
         return no
     }
+    if req.op=="publish" { save_prefix(voter.disk)? }
     if voter.profile && req.op=="publish" {
         std.sys.Stdio.eprintln("ha_ms leader local=${added-start} replicate_commit=${Native.millis()-added}")
     }
@@ -60,8 +61,7 @@ fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.T
     }
     if voter.backend == 0 {
         if !catch_up(mut voter)? { return }
-        // The writer can stage uncommitted mutations. Never reuse its tree
-        // after stepping down, even when the commit index hasn't changed.
+        // A former writer must validate the on-disk prefix under the owner lock.
         voter.applied = 0
         voter.backend = Native.child("member","/data/.work",voter.disk.term)
         if voter.backend<=0 { fail std.sys.io(.Invalid,"storage process") }

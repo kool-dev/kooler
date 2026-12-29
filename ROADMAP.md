@@ -193,6 +193,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 4. HA and recovery
 
+- [x] Persist each voter's applied position on `main`. In a second
+  [million-key run](benchmarks/README.md#ha-recovery-with-one-million-keys),
+  initial reconstruction took 322.54 seconds. After SIGKILL, three voters
+  reused their catalogs and reached readiness in 3.30 seconds. The stale
+  follower caught up from commit 6 to 8. A separate 1,000-key test
+  interrupted both follower replay and leader publication. KinD verified
+  recovery after a 30-second partition and restored commit 359.
 - [x] Apply committed files to each follower's local SQLite catalog on
   `main`. The [million-key recovery benchmark](benchmarks/README.md#ha-recovery-with-one-million-keys)
   timed out during startup at 420 seconds on the old build. One-pass

@@ -43,6 +43,7 @@ jobs:
       - run: uv run --with boto3 --with playwright python tests/console_test.py
       - run: make image
       - run: python3 tests/docker_test.py
+      - run: uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
       - name: Validate chart and test Kubernetes pod replacement
         run: |
           go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0

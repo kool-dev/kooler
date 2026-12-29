@@ -41,22 +41,35 @@ Each had its own Raft state, working tree and SQLite database.
 
 | Phase | Time to readiness | Peak anonymous memory | Peak total memory |
 | --- | ---: | ---: | ---: |
-| Cold recovery, three voters | 314.01 s | 461.6 MiB | 5081.1 MiB |
-| Leader paused, two surviving voters | 10.10 s | 5.7 MiB | 1518.8 MiB |
+| Cold recovery, three voters | 322.54 s | 455.2 MiB | 3272.7 MiB |
+| Leader paused, two surviving voters | 3.15 s | 7.0 MiB | 467.1 MiB |
+| Restart after SIGKILL, three voters | 3.30 s | 14.2 MiB | 20.7 MiB |
 
 The cold timer starts after container setup, so it excludes some startup
-work. Each voter spent 313.1–313.5 seconds installing checkpoint files,
-including approximately 228 seconds reading headers, validating keys
+work. Each voter spent 322.2–322.4 seconds installing checkpoint files,
+including approximately 241–242 seconds reading headers, validating keys
 and building SQLite rows. The driver sampled aggregate cgroup memory
 roughly every 100 ms. Total memory includes kernel charges and file cache.
 
 Before pausing the leader, the driver created, overwrote and deleted keys,
 then checked both followers for exactly one million rows and six bytes of
-usage. The new leader committed its election entry at 9.77 seconds and
-served the updated data without a full rebuild. The driver checked signed
-HEAD, LIST and GET requests. This single run measures warm promotion
-after both followers caught up. It doesn't measure a million uploads,
-full listing throughput, checkpoint creation or independent disk latency.
+usage. The new leader committed its election entry at 2.82 seconds and
+served the updated data without a full rebuild.
+
+Next the driver killed one follower, overwrote a key and killed the
+remaining pair. The restart timer started before `docker start`. All
+three reused their catalogs, starting at commits 6, 7 and 7. After the
+election, each catalog held one million rows totaling 17 bytes at commit
+8. The driver checked signed HEAD, LIST and GET requests, including the
+last acknowledged overwrite. This single run doesn't measure a million
+uploads, full listing throughput, power loss or independent disk latency.
+
+For a smaller test that also kills a follower between file installation
+and SQLite update and interrupts a leader with a pending write, run:
+
+```sh
+uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
+```
 
 ## First baseline
 

@@ -109,7 +109,7 @@ def deployment(image, ha, workers, profile, volumes=None):
             peer.chmod(0o755)
             for file in peer.iterdir():
                 file.chmod(0o644)
-        nodes, groups, urls = [], [], []
+        nodes = []
         for i in range(3 if ha else 1):
             name = f"{group}-{i}"
             options = []
@@ -158,42 +158,53 @@ def deployment(image, ha, workers, profile, volumes=None):
             )
             stack.callback(docker, "rm", "-fv", node)
             nodes.append(node)
-            urls.append("http://" + docker("port", node, "9000/tcp"))
-            pid = docker("inspect", "-f", "{{.State.Pid}}", node)
-            path = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::/")
-            cg = Path("/sys/fs/cgroup") / path
-            if not path or node not in path or not (cg / "memory.stat").exists():
-                raise RuntimeError(
-                    "Requires local Linux Docker with readable per-container cgroup v2"
+
+        def connect():
+            groups, clients = [], []
+            for node in nodes:
+                url = "http://" + docker("port", node, "9000/tcp")
+                pid = docker("inspect", "-f", "{{.State.Pid}}", node)
+                path = (
+                    Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::/")
                 )
-            groups.append(cg)
-        if not volumes:
-            leaders = {ready(url) for url in urls}
-            if ha and (None in leaders or len(leaders) != 1):
-                raise RuntimeError(f"Unstable election: {leaders}")
-        clients = [
-            stack.enter_context(
-                closing(
-                    boto3.client(
-                        "s3",
-                        endpoint_url=url,
-                        region_name="us-east-1",
-                        aws_access_key_id="bench",
-                        aws_secret_access_key=secret,
-                        config=Config(
-                            signature_version="s3v4",
-                            s3={"addressing_style": "path"},
-                            retries={"max_attempts": 0},
-                            max_pool_connections=workers,
-                            proxies={},
-                        ),
+                cg = Path("/sys/fs/cgroup") / path
+                if not path or node not in path or not (cg / "memory.stat").exists():
+                    raise RuntimeError(
+                        "Requires local Linux Docker with readable per-container cgroup v2"
+                    )
+                groups.append(cg)
+                clients.append(
+                    stack.enter_context(
+                        closing(
+                            boto3.client(
+                                "s3",
+                                endpoint_url=url,
+                                region_name="us-east-1",
+                                aws_access_key_id="bench",
+                                aws_secret_access_key=secret,
+                                config=Config(
+                                    signature_version="s3v4",
+                                    s3={"addressing_style": "path"},
+                                    retries={"max_attempts": 0},
+                                    max_pool_connections=workers,
+                                    proxies={},
+                                ),
+                            )
+                        )
                     )
                 )
-            )
-            for url in urls
-        ]
+            return clients, groups
+
+        if volumes:
+            yield connect, nodes
+            return
+        clients, groups = connect()
+        urls = [client.meta.endpoint_url for client in clients]
+        leaders = {ready(url) for url in urls}
+        if ha and (None in leaders or len(leaders) != 1):
+            raise RuntimeError(f"Unstable election: {leaders}")
         yield clients, groups, nodes
-        if ha and not volumes:
+        if ha:
             for _ in range(30):
                 states = [
                     json.loads(docker("exec", n, "/kooler", "cluster-status"))

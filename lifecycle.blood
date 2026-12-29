@@ -384,7 +384,7 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
     // fencing requests and force a fresh materialization before serving.
     let finished = false
     defer { if !finished { let _ = barrier("abort") } }
-    std.sys.write_text(journal,"")?
+    begin_publication(journal)?
     let stats=LifecycleStats {}
     let count = expire_batch(scan.dir,mut scan.names,16,mut stats)?
     let modified=count>0 || stats.transitioned>0

@@ -745,9 +745,15 @@ objects without SHA-256 or cases where every peer has different bytes.
 On `main`, allow space on each HA volume for a local SQLite catalog and
 working directory. Immutable object files share storage with the local
 Raft log through hard links. A follower normally checkpoints after 128
-entries, but can retain up to 256 while its index catches up. A full
-restart forces every voter to rebuild. Keep a quorum running during
-maintenance and check readiness before proceeding to the next voter.
+entries, but can retain up to 256 while its index catches up. Keep a
+quorum running during maintenance and check readiness before proceeding
+to the next voter.
+
+After a restart, `resuming local catalog at N through M` means the voter
+found a saved position and will try to apply commits after N through M.
+The first start after upgrading from a build without saved positions
+requires a rebuild. An interrupted write or replay can also force a
+rebuild. Allow for that delay in startup timeouts.
 
 If the logs repeatedly report `failed to apply committed files`, check
 free space, filesystem errors and the storage key on that voter. Kooler
