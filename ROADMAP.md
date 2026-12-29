@@ -35,7 +35,11 @@ tag identifies a build; production readiness requires the checks below.
   Signed tests covered 50 ordered rules, rejected replacements, separate
   policy grants and bucket recreation. [HA tests](tests/ha_test.py) verified
   failover, minority refusal, restart, deletion and recovery of the rules
-  from commit 287 on three fresh volumes. Website hosting remains unsupported.
+  from commit 287 on three fresh volumes.
+- [x] Serve [static websites](tests/site_test.py) on an opt-in hostname.
+  Verified index and error documents, redirects, ranges, explicit denies
+  and revocation. [HA tests](tests/ha_test.py) served encrypted pages after
+  leader loss and restore of commit 294, and refused minority reads.
 - [x] Apply [local storage class transitions](tests/transitions_test.py) to
   current and noncurrent versions. Verified the 128 KiB threshold, encrypted
   multipart reads and legal holds. [HA tests](tests/ha_test.py) checked the

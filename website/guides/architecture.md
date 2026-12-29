@@ -38,6 +38,13 @@ live alongside the bucket's other configuration files. HA replicates updates
 and deletions through Raft. A backup includes the settings as they stood
 at the backup point.
 
+The optional [website hostname](/kooler/hosting/) shares the same listener.
+Kooler selects the host before console or S3 dispatch. Each website request
+checks quorum in HA, then reads the policy and resolves the object under
+the bucket lock. The worker opens the file before releasing the lock and
+streams it through the same download path as S3. The hostname mapping comes
+from the environment and stays outside backups.
+
 On `main`, a [storage class transition](OPERATIONS.md#storage-class-transitions)
 rewrites the file under the write lock to update its header. Kooler stages
 the complete object and preserves its version ID. In HA, the leader also

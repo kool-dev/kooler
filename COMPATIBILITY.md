@@ -41,10 +41,10 @@ before switching to a newer build.
 | PutBucketAcl | Partial | Accepts only the existing `private` canned ACL when enforcement is off. |
 | GetBucketPolicy | Partial | Primary credentials only. |
 | GetBucketPolicyStatus | Core | Reports `IsPublic` for the [supported policy grammar](OPERATIONS.md#bucket-policies). Missing policy returns `404 NoSuchBucketPolicy`. |
-| PutBucketPolicy | Partial | Authenticated principals, explicit denies, trailing wildcards and secure transport. See [policy tests](tests/policy_test.py). |
+| PutBucketPolicy | Partial | Local principals, explicit denies, trailing wildcards and secure transport. Public `s3:GetObject` grants apply only to the [website host](https://kool-dev.github.io/kooler/hosting/). |
 | DeleteBucketPolicy | Partial | Primary credentials only. |
 | GetPublicAccessBlock | Core | Returns all four bucket settings or `NoSuchPublicAccessBlockConfiguration`. |
-| PutPublicAccessBlock | Partial | Replaces all four flags. Public ACLs and wildcard grants remain unavailable even if blocking is disabled. See [enforcement](OPERATIONS.md#bucket-public-access-block). |
+| PutPublicAccessBlock | Partial | Replaces all four flags. Either policy block disables website reads. Public ACLs remain unsupported. See [enforcement](OPERATIONS.md#bucket-public-access-block). |
 | DeletePublicAccessBlock | Core | Idempotent. Leaves the bucket private. |
 | GetBucketEncryption | Core | Reports the bucket rule, inherited AES256 default or `ServerSideEncryptionConfigurationNotFoundError`. |
 | PutBucketEncryption | Partial | One [AES256 rule](OPERATIONS.md#bucket-encryption-defaults) with a configured storage key. Supports blocking SSE-C. No KMS or S3 Bucket Keys. |
@@ -145,7 +145,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketNotificationConfiguration | Partial | [Local event delivery](https://kool-dev.github.io/kooler/notifications/) for object creation and removal. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | No | Standalone mirrors and HA use separate configuration |
 | PutBucketRequestPayment | No | Requester pays |
-| PutBucketWebsite | Partial | Stores [website settings](OPERATIONS.md#bucket-website-configuration) with up to 50 routing rules. No website endpoint or redirect execution. |
+| PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all and up to 50 ordered rules. No per-object redirect metadata. |
 | PutObjectAnnotation | No | Annotations |
 | RenameObject | No | Directory buckets |
 | RestoreObject | No | Archive retrieval |

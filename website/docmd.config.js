@@ -11,6 +11,7 @@ module.exports = {
     { title: 'Docker & Compose', path: '/docker', icon: 'container' },
     { title: 'S3 clients', path: '/clients', icon: 'terminal' },
     { title: 'Bucket notifications', path: '/notifications', icon: 'bell' },
+    { title: 'Static websites', path: '/hosting', icon: 'globe' },
     { title: 'Helm repository', path: '/helm', icon: 'ship' },
     { title: 'Administration', children: [
       { title: 'Access keys', path: '/keys', icon: 'key' },

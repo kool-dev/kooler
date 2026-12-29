@@ -73,6 +73,12 @@ helm upgrade --install storage deploy/kooler -n storage \
 ```
 
 The endpoint is `http://storage.storage.svc:9000` within the cluster.
+On `main`, to [serve a static website](https://kool-dev.github.io/kooler/hosting/),
+set `KOOLER_WEBSITE=pages.example.test/site-example` in the existing
+credentials Secret. Restart the pods one at a time so all voters load the
+same mapping. Expose only the exact website hostname through a TLS proxy.
+Keep the Service private and block `/.kooler/` on the public route.
+
 Use a private network with a trusted TLS proxy, preserving the original host,
 path and query for SigV4. To reach the local console temporarily:
 

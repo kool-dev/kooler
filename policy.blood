@@ -32,7 +32,9 @@ fn policy_strings(value: std.json.Value) -> Vec<str> fails { std.Malformed } {
 
 struct BucketPolicy {
     rules: Vec<Statement> = []
+    visitors: Vec<Statement> = []
     public_allow: bool = false
+    unsafe_grant: bool = false
 }
 
 fn bucket_rules(data: str, bucket: str, access: str) -> BucketPolicy needs { Native }
@@ -74,7 +76,15 @@ fn bucket_rules(data: str, bucket: str, access: str) -> BucketPolicy needs { Nat
         // Classify the whole document even when this connection does not
         // match the statement's transport condition.
         let wildcard_allow = effect=="Allow" && users.contains("*")
-        if wildcard_allow { result.public_allow=true }
+        if wildcard_allow {
+            result.public_allow=true
+            if users.len()!=1 || actions.len()!=1 || std.text.ascii_lower_str(actions[0])!="s3:getobject" {
+                result.unsafe_grant=true
+            }
+            for resource in resources {
+                if !resource.starts_with("$arn/") { result.unsafe_grant=true }
+            }
+        }
         if (try row.get("Condition")).ok() is .Some(condition) {
             policy_fields(condition, ["Bool"])?
             let boolean = condition.get("Bool") ?? .Null
@@ -87,6 +97,9 @@ fn bucket_rules(data: str, bucket: str, access: str) -> BucketPolicy needs { Nat
                 } else { fail std.Malformed { at: 0 } }
             if secure != (Native.tls_active() == 1 && Native.member() == 0) { continue }
         }
+        if access.is_empty() && users.contains("*") {
+            result.visitors.push(Statement { Effect:effect.clone(), Resource:resources.clone(), Action:actions.clone() })
+        }
         if !wildcard_allow && (users.contains(access) || users.contains("*")) {
             result.rules.push(Statement { Effect: effect.clone(), Resource: resources, Action: actions })
         }
@@ -94,13 +107,21 @@ fn bucket_rules(data: str, bucket: str, access: str) -> BucketPolicy needs { Nat
     result
 }
 
+// Mark policies explicitly accepted for hosting in the same atomic write.
+// An unmarked wildcard grant from an older volume must stay inert.
+fn policy_text(data: str) -> str {
+    let prefix="website-v1\n"
+    if data.starts_with(prefix) { return data[prefix.len()..data.len()].clone() }
+    data.clone()
+}
+
 fn policy_api(req: http.Request, dir: str, bucket: str) -> http.Response
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
     let path = "$dir/.policy"
     if req.method() == .Get {
         if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchBucketPolicy") }
-        return http.Response.ok(std.sys.Fs.read_text(path)?).with_content_type("application/json")
+        return http.Response.ok(policy_text(std.sys.Fs.read_text(path)?)).with_content_type("application/json")
     }
     if req.method() == .Put {
         if req.body_bytes().len() > 20480 { return error_response(400, "MalformedPolicy") }
@@ -108,9 +129,12 @@ fn policy_api(req: http.Request, dir: str, bucket: str) -> http.Response
         let .Some(validated) = (try bucket_rules(data,bucket,"")).ok() else { return error_response(400,"MalformedPolicy") }
         if validated.public_allow {
             if read_block(dir)?.block_policy { return error_response(403,"AccessDenied") }
-            return error_response(400,"MalformedPolicy")
+            if validated.unsafe_grant || site_endpoint()?.bucket!=bucket || !std.sys.Fs.exists("$dir/.website")? {
+                return error_response(400,"MalformedPolicy")
+            }
+            data="website-v1\n$data"
         }
-        std.sys.write_text(path, data)?
+        raft_write(dir,".policy",data)?
     } else if req.method() == .Delete {
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     } else { return error_response(405, "MethodNotAllowed") }
@@ -135,6 +159,7 @@ fn policy_status(dir: str, bucket: str, access: str) -> http.Response
 struct EffectivePolicy {
     rules: Vec<Statement> = []
     status: Option<bool> = .None
+    blocked: bool = false
 }
 
 fn effective_policy(access: str, bucket: str) -> EffectivePolicy
@@ -155,9 +180,11 @@ fn effective_policy(access: str, bucket: str) -> EffectivePolicy
     if valid_bucket(bucket) {
         let path = "${root()}/$bucket/.policy"
         if std.sys.Fs.exists(path)? {
-            let document = bucket_rules(std.sys.Fs.read_text(path)?,bucket,access)?
+            let raw=std.sys.Fs.read_text(path)?
+            let document = bucket_rules(policy_text(raw),bucket,access)?
+            let blocked=document.public_allow && (!raw.starts_with("website-v1\n") || document.unsafe_grant)
             for rule in document.rules { rules.push(rule.clone()) }
-            return EffectivePolicy { rules, status:.Some(document.public_allow) }
+            return EffectivePolicy { rules, status:.Some(document.public_allow), blocked }
         }
     }
     EffectivePolicy { rules }
@@ -166,7 +193,7 @@ fn effective_policy(access: str, bucket: str) -> EffectivePolicy
 fn effective_rules(access: str, bucket: str) -> Vec<Statement>
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let policy = effective_policy(access,bucket)?
-    // A restored public policy can be inspected but cannot grant data access.
-    if policy.status==.Some(true) { return [] }
+    // Unmarked public policies remain available for diagnosis only.
+    if policy.blocked { return [] }
     policy.rules
 }

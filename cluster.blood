@@ -187,6 +187,7 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
 fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let group = std.sys.Env.var("KOOLER_GROUP") ?? ""
+    let _ = site_endpoint()?
     let member = std.sys.Env.var("HOSTNAME") ?? ""
     let hosts = Vec.new<str>()
     let id = 3u64

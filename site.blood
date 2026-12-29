@@ -1,0 +1,177 @@
+namespace kooler
+
+struct SiteEndpoint {
+    host: str = ""
+    bucket: str = ""
+}
+
+// Never put an unchecked Host or redirect destination into Location.
+fn site_host(value: str) -> bool {
+    if value.is_empty() || value.len()>255 { return false }
+    let parts=value.split(":")
+    if parts.len()>2 || parts[0].is_empty() { return false }
+    if parts.len()==2 {
+        let port=std.num.parse_u64(parts[1]) ?? 0
+        if port==0 || port>65535 || "$port"!=parts[1] { return false }
+    }
+    for label in std.text.ascii_lower_str(parts[0]).split(".") {
+        if label.is_empty() || label.len()>63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for i in 0..label.len() {
+            let c=label.byte(i)
+            if (c<97 || c>122) && (c<48 || c>57) && c!=45 { return false }
+        }
+    }
+    true
+}
+
+fn site_endpoint() -> SiteEndpoint needs { std.sys.Env } fails { std.Malformed } {
+    let setting=std.sys.Env.var("KOOLER_WEBSITE") ?? ""
+    if setting.is_empty() { return SiteEndpoint {} }
+    let pair=setting.split("/")
+    if pair.len()!=2 || !valid_bucket(pair[1]) || !site_host(pair[0]) || pair[0].contains(":") ||
+        !pair[0].contains(".") || pair[0]!=std.text.ascii_lower_str(pair[0]) { fail std.Malformed { at:0 } }
+    let domain=std.sys.Env.var("KOOLER_DOMAIN") ?? ""
+    if !domain.is_empty() && (pair[0]==domain || pair[0].ends_with(".$domain")) { fail std.Malformed { at:0 } }
+    SiteEndpoint { host:pair[0].clone(),bucket:pair[1].clone() }
+}
+
+struct Site {
+    index: str = ""
+    error_key: str = ""
+    routes: Vec<Map<str,str>> = []
+}
+
+// Stored website XML has already passed the configuration validator.
+fn site_config(data: str) -> Site fails { std.Malformed } {
+    let site=Site {}
+    let route=Map.new<str,str>()
+    for field in elements(data,"WebsiteConfiguration")? {
+        let name=leaf(field.name)
+        if name=="Suffix" { site.index=field.value.clone() }
+        else if name=="Key" { site.error_key=field.value.clone() }
+        else if name=="RoutingRule" || name=="RedirectAllRequestsTo" {
+            site.routes.push(move route)
+            route=Map.new<str,str>()
+        } else if field.name.contains("/Condition/") || field.name.contains("/Redirect/") ||
+            field.name.contains("/RedirectAllRequestsTo/") {
+            route.insert(name.clone(),field.value.clone())
+        }
+    }
+    site
+}
+
+fn site_redirect(site: Site, host: str, key: str, status: u16) -> Option<http.Response> {
+    for route in site.routes {
+        let prefix=route.get("KeyPrefixEquals") ?? ""
+        if !key.starts_with(prefix) { continue }
+        if route.lookup("HttpErrorCodeReturnedEquals") is .Some(code) {
+            if code!="$status" { continue }
+        } else if status!=0 { continue }
+        let dest=route.get("HostName") ?? host.clone()
+        // The backend may see peer TLS or a terminating proxy. Leave the
+        // scheme to the user agent unless the rule explicitly selects one.
+        let scheme=route.get("Protocol") ?? ""
+        let code=std.num.parse_u64(route.get("HttpRedirectCode") ?? "301") ?? 0
+        if !site_host(dest) || (!scheme.is_empty() && scheme!="https" && scheme!="http") ||
+            (code!=301 && code!=302 && code!=303 && code!=307 && code!=308) { return .Some(http.Response.empty(500)) }
+        let target=route.get("ReplaceKeyWith") ?? key.clone()
+        if route.lookup("ReplaceKeyPrefixWith") is .Some(replacement) {
+            target="$replacement${key[prefix.len()..key.len()]}"
+        }
+        let protocol=if scheme.is_empty() { "" } else { "$scheme:" }
+        let location="$protocol//$dest/${display_key(target,true)}"
+        return .Some(http.Response.empty(code.to_u16()).with_header("Location",location))
+    }
+    .None
+}
+
+// The caller holds the bucket lock until the download descriptor is open.
+// Only public response headers cross from object storage to the web origin.
+fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path=object_path(dir,key)
+    if !std.sys.Fs.exists(path)? { return http.Response.empty(404) }
+    let meta=metadata(path)?
+    if meta.deleted { return http.Response.empty(404) }
+    let physical=std.sys.Fs.stat(path)?.len
+    if meta.key!=key || physical<overhead(meta)+meta.size { return http.Response.empty(500) }
+    let start=0u64
+    let end=meta.size
+    let result=status
+    if status==200 {
+        let condition=read_condition(req,meta,"")?
+        if condition!=200 { return http.Response.empty(condition).with_header("ETag",meta.etag) }
+        if req.header("range") is .Some(spec) {
+            let .Some((a,b))=byte_range(spec,meta.size) else {
+                return http.Response.empty(416).with_header("Content-Range","bytes */${meta.size}")
+            }
+            start=a
+            end=b
+            result=206
+        }
+    }
+    let date=std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
+    let reply=http.Response { status:result,content_type:meta.media.clone(),headers:"",body:.SizedEmpty(end-start) }
+    if result==206 { reply=reply.with_header("Content-Range","bytes $start-${end-1}/${meta.size}") }
+    for name in ["cache-control","content-encoding","content-language","expires"] {
+        if meta.headers.lookup(name) is .Some(value) { reply=reply.with_header(name,value) }
+    }
+    if req.method()==.Get {
+        transfer.download=path.clone()
+        transfer.offset=physical-overhead(meta)-meta.size+start
+        transfer.length=end-start
+        transfer.encrypted=meta.encrypted
+    }
+    reply.with_header("ETag",meta.etag).with_header("Last-Modified",date[6..35].clone())
+        .with_header("Accept-Ranges","bytes").with_header("X-Content-Type-Options","nosniff")
+}
+
+fn serve_site(req: http.Request, bucket: str, host: str, mut transfer: Transfer) -> http.Response
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir="${root()}/$bucket"
+    if !std.sys.Fs.exists("$dir/.created")? || !std.sys.Fs.exists("$dir/.website")? ||
+        !std.sys.Fs.exists("$dir/.policy")? || !std.sys.Fs.exists("$dir/.public-access")? {
+        return http.Response.empty(403)
+    }
+    let block=read_block(dir)?
+    if block.restrict || block.block_policy { return http.Response.empty(403) }
+    let raw=std.sys.Fs.read_text("$dir/.policy")?
+    if !raw.starts_with("website-v1\n") { return http.Response.empty(403) }
+    let policy=bucket_rules(policy_text(raw),bucket,"")?
+    if policy.unsafe_grant || !policy.public_allow { return http.Response.empty(403) }
+    let site=site_config(std.sys.Fs.read_text("$dir/.website")?)?
+    let .Some(bytes)=(try std.enc.percent_decode_bytes(req.path())).ok() else { return http.Response.empty(400) }
+    let .Some(path)=(try std.text.from_utf8(bytes)).ok() else { return http.Response.empty(400) }
+    let key=path[1..path.len()].clone()
+    let resolved=if path.ends_with("/") { "$key${site.index}" } else { key.clone() }
+    let arn="arn:aws:s3:::$bucket/"
+    let allowed=permits(policy.visitors,"s3:GetObject","$arn$resolved")
+    let reply=if allowed {
+        if site_redirect(site,host,key,0) is .Some(route) { return route }
+        site_file(req,dir,resolved,200,mut transfer)?
+    } else { http.Response.empty(403) }
+    if reply.status!=404 && reply.status!=403 { return reply }
+    if reply.status==404 && !path.ends_with("/") && !site.index.is_empty() {
+        let index="$key/${site.index}"
+        if permits(policy.visitors,"s3:GetObject","$arn$index") {
+            let file=object_path(dir,index)
+            if std.sys.Fs.exists(file)? && !metadata(file)?.deleted {
+                return http.Response.empty(302).with_header("Location","//$host/${display_key(key,true)}/")
+            }
+        }
+    }
+    if site_redirect(site,host,key,reply.status) is .Some(redirect) { return redirect }
+    if !site.error_key.is_empty() && permits(policy.visitors,"s3:GetObject","$arn${site.error_key}") {
+        let error_doc=site_file(req,dir,site.error_key,reply.status,mut transfer)?
+        if error_doc.status==reply.status { return error_doc }
+    }
+    reply
+}
+
+test "website redirects only use DNS names and numeric ports" {
+    assert site_host("example.org:8443")
+    assert !site_host("attacker.test@site.example")
+    assert !site_host("https://example.org")
+    assert !site_host("example.org:65536")
+    assert !site_host("example.org\r\nBad: 1")
+}

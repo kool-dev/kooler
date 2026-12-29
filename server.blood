@@ -3,6 +3,7 @@ namespace kooler
 fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let base = root()
+    let endpoint = site_endpoint()?
     if Native.member()!=0 && (port!=9002 || base!="/data/.work" || epoch()==0) {
         fail std.sys.io(.Invalid, "reserved cluster environment")
     }
@@ -46,11 +47,11 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
         if Native.catalog("$base/.catalog.sqlite", quota, 0) < 0 { fail std.sys.io(.Invalid, "open catalog") }
         defer Native.catalog_close()
         if Native.tls_init() < 0 { fail std.sys.io(.Invalid, "TLS configuration") }
-        worker(listener, id.to_u64(), reserve)
+        worker(listener, id.to_u64(), reserve, endpoint)
     }
 }
 
-fn worker(listener: std.os.Fd, id: u64, reserve: u64)
+fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native } {
     let stage = "${root()}/.staging/$id.partial"
     let interval = if id==0 && Native.member()!=0 {
@@ -77,7 +78,7 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64)
         let pending = std.bytes.Bytes.new()
         for i in 0..100 {
             let keep = false
-            let result = try exchange(peer, stage, mut pending, mut keep, i == 99, reserve)
+            let result = try exchange(peer, stage, mut pending, mut keep, i == 99, reserve, endpoint)
             if std.sys.Fs.exists(stage) ?? true { discard(stage) }
             if result is .Err { error } {
                 let std.sys.IoError { kind, .. } = error
@@ -280,7 +281,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
     if verified(req, params, transfer) { 200 } else { 400 }
 }
 
-priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut keep: bool, last: bool, reserve: u64)
+priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut keep: bool, last: bool, reserve: u64, endpoint: SiteEndpoint)
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
     fails { std.sys.IoError } {
     let conn = http.Conn.open(http.Config {}, 0)
@@ -300,13 +301,31 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let req = http.Request { head, rx, body_span: std.bytes.Span { off: end.to_u32(), len: 0 } }
     let head_only = head.method == .Head
     let path = std.text.from_utf8_slice(req.path()) ?? ""
-    if head.method == .Get && path.starts_with("/.kooler/") && path!="/.kooler/keys" {
+    let host = if endpoint.host.is_empty() { "" } else { std.text.ascii_lower_str(req.header("host") ?? "") }
+    let website = !endpoint.host.is_empty() && !host.is_empty() && host.split(":")[0]==endpoint.host
+    let headers = header_names(req)
+    if !endpoint.host.is_empty() {
+        let hosts=0u64
+        for name in headers { if name=="host" { hosts+=1 } }
+        if hosts!=1 || host.is_empty() || host.split(":")[0]=="${endpoint.host}." {
+            return send_reply(peer,http.Response.empty(400),head_only)?
+        }
+    }
+    if website {
+        if !site_host(host) || head.chunked || head.content_length!=0 || !path.starts_with("/") {
+            return send_reply(peer,http.Response.empty(400),head_only)?
+        }
+        if head.method!=.Get && !head_only {
+            return send_reply(peer,http.Response.empty(405).with_header("Allow","GET, HEAD"),false)?
+        }
+    }
+    if !website && head.method == .Get && path.starts_with("/.kooler/") && path!="/.kooler/keys" {
         return send_reply(peer, admin(req, path, stage), false)?
     }
     let .Some(query) = (try std.text.from_utf8_slice(req.query())).ok() else {
         return send_reply(peer, error_response(400, "InvalidArgument"), head_only)?
     }
-    let .Some(params) = (try parse_query(query)).ok() else {
+    let .Some(params) = (try parse_query(if website { "" } else { query.clone() })).ok() else {
         return send_reply(peer, error_response(400, "InvalidArgument"), head_only)?
     }
     // OPTIONS never enters S3 dispatch. It reads the same locked, quorum-
@@ -316,16 +335,16 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         return send_reply(peer,error_response(400,"InvalidRequest"),false)?
     }
     let ctx = StreamAuth {}
-    let target = request_path(req) ?? ""
+    let target = if website { "/${endpoint.bucket}$path" } else { request_path(req) ?? "" }
     let components = target.split("/")
     let bucket = if components.len() > 1 { components[1].clone() } else { "" }
-    if !preflight && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
+    if !website && !preflight && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
         audit_request(req, bucket, target, "", 403, 0, 0)
         return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
     }
     // All buckets belong to one installation, including both ends of a
     // local copy. Check before staging a body or acknowledging Expect.
-    if !preflight && !expected_owner(req,params) {
+    if !website && !preflight && !expected_owner(req,params) {
         audit_request(req,bucket,target,ctx.access,403,0,0)
         return send_reply(peer,error_response(403,"AccessDenied"),head_only)?
     }
@@ -339,7 +358,6 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         audit_request(req, bucket, target, ctx.access, 403, 0, 0)
         return send_reply(peer, error_response(403, "AccessDenied"), head_only)?
     }
-    let headers = header_names(req)
     // Never stage plaintext for a request that explicitly requires SSE.
     if stream && Native.encrypted()!=1 {
         for name in headers {
@@ -366,7 +384,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let started = if profile { Native.millis() } else { 0u64 }
     // A presigned URL may specify checksums for the subsequent PUT. They
     // do not describe the empty OPTIONS request.
-    let status = if preflight {
+    let status = if preflight || website {
         conn.at = end
         200u16
     } else { receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500 }
@@ -404,7 +422,8 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let key_hash = std.enc.hex_32(std.crypto.sha256(target))
     let bucket_lock = std.sys.Fs.open("${root()}/.locks/b${bucket_hash[0..3]}", .ReadWriteCreateNoFollow)?
     defer close_file(move bucket_lock)
-    std.sys.Fs.lock(bucket_lock, if !object_request && !head_only { .Exclusive } else { .Shared })?
+    // Index and error documents can resolve to a different key from the URL.
+    std.sys.Fs.lock(bucket_lock, if website || (!object_request && !head_only) { .Exclusive } else { .Shared })?
     let key_lock = std.sys.Fs.open("${root()}/.locks/k${key_hash[0..4]}", .ReadWriteCreateNoFollow)?
     defer close_file(move key_lock)
     std.sys.Fs.lock(key_lock, if head.method == .Get || head_only { .Shared } else { .Exclusive })?
@@ -418,7 +437,9 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         }
     }
     let checked = if profile { Native.millis() } else { 0u64 }
-    let reply = handle(req, bucket, headers, params, mut transfer)
+    let reply = if website {
+        serve_site(req,bucket,host,mut transfer) ?? http.Response.empty(500)
+    } else { handle(req, bucket, headers, params, mut transfer) }
     let handled = if profile { Native.millis() } else { 0u64 }
     if cluster_write {
         if reply.status>=500 || !barrier("publish") {

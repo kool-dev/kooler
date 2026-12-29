@@ -10,13 +10,13 @@ deletes in `0.9.0`.**
 
 - Buckets: create, list, head, location, delete when empty. Recreating an
   existing owned bucket is idempotent. Deleting a bucket discards pending
-  multipart uploads. ACL reads report private ownership; public grants are rejected.
+  multipart uploads. ACL reads report private ownership; public ACLs are rejected.
   On `main`, new buckets use [BucketOwnerEnforced](OPERATIONS.md#bucket-ownership)
   and enable all four [Public Access Block settings](OPERATIONS.md#bucket-public-access-block).
   Omit upload ACLs or use `bucket-owner-full-control`.
 - On `main`, [website configuration](OPERATIONS.md#bucket-website-configuration)
-  stores index and error document names and redirect rules. Kooler has no
-  static website endpoint. Saving the settings grants no public access.
+  stores index and error document names and redirect rules. [Serving the
+  site](/kooler/hosting/) requires a separate hostname and public read grant.
 - Objects: put, get, head, copy, delete, bulk delete, single byte ranges,
   ETags, conditional reads by date, `If-Match` and `If-None-Match` on ordinary object requests, user
   metadata, common content headers and signed download response overrides.
@@ -67,7 +67,7 @@ deletes in `0.9.0`.**
   can block SSE-C uploads. Deleting a rule keeps the storage key active.
   Bucket policies for authenticated principals support explicit denies, exact or
   trailing-wildcard resources, and secure transport conditions.
-  No KMS, SSE-C, general IAM, anonymous access or live erasure coding.
+  No KMS, SSE-C, general IAM, anonymous S3 API access or live erasure coding.
   Automatic failover is limited to the experimental HA chart. Offline snapshots support 2+1
   erasure coding. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.

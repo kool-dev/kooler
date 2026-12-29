@@ -17,6 +17,7 @@ and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 | `KOOLER_UI` | Trusted console asset directory, default `./console`. Keep it separate from object storage. |
 | `KOOLER_METRICS_TOKEN` | Optional bearer token for Prometheus; SigV4 authentication also works. |
 | `KOOLER_DOMAIN` | Lowercase hostname without a port, e.g. `storage.test`, to accept `bucket.storage.test` in addition to path-style requests. Configure DNS separately. |
+| `KOOLER_WEBSITE` | On `main`, one [static website](/kooler/hosting/) as `hostname/bucket`. Disabled by default. Requires an explicit public read policy. |
 | `KOOLER_CORS_ORIGIN` | Optional default browser origin, e.g. `http://localhost:5173`. On `main`, [bucket rules](#bucket-cors) take precedence. |
 | `KOOLER_WORKERS` | Prefork processes, 1–128, default 8 |
 | `KOOLER_TLS_CERT`, `KOOLER_TLS_KEY` | PEM chain and private key; set both to enable HTTPS |

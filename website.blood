@@ -30,8 +30,7 @@ fn website_xml(body: [u8]) -> str fails { std.Malformed } {
             if value.is_empty() || value.len()>1024 { fail std.Malformed { at:0 } }
             out.push("<ErrorDocument><Key>${escape(value)}</Key></ErrorDocument>")
         } else if path=="$all/HostName" || path=="$redirect/HostName" {
-            if value.is_empty() || value.len()>255 || value.contains("/") || value.contains(" ") ||
-                value.contains("\n") || value.contains("\r") || value.contains("\t") { fail std.Malformed { at:0 } }
+            if !site_host(value) { fail std.Malformed { at:0 } }
             let tag="<HostName>${escape(value)}</HostName>"
             if path=="$all/HostName" { host.push(tag) } else { then.push(tag) }
         } else if path=="$all/Protocol" || path=="$redirect/Protocol" {
@@ -47,7 +46,7 @@ fn website_xml(body: [u8]) -> str fails { std.Malformed } {
             when.push("<KeyPrefixEquals>${escape(value)}</KeyPrefixEquals>")
         } else if path=="$redirect/HttpRedirectCode" {
             let code=std.num.parse_u64(value) ?? 0
-            if value.len()!=3 || code<300 || code>399 { fail std.Malformed { at:0 } }
+            if value.len()!=3 || (code!=301 && code!=302 && code!=303 && code!=307 && code!=308) { fail std.Malformed { at:0 } }
             then.push("<HttpRedirectCode>$value</HttpRedirectCode>")
         } else if path=="$redirect/ReplaceKeyPrefixWith" || path=="$redirect/ReplaceKeyWith" {
             if value.len()>1024 || (local.contains("$redirect/ReplaceKeyPrefixWith") &&
@@ -85,6 +84,7 @@ fn website_xml(body: [u8]) -> str fails { std.Malformed } {
         }
     } else if !seen.contains("$base/IndexDocument") { fail std.Malformed { at:0 } }
     out.push("</WebsiteConfiguration>")
+    if out.len()>65536 { fail std.Malformed { at:0 } }
     out
 }
 

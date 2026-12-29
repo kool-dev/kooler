@@ -141,10 +141,9 @@ outside these events.
 ### Bucket website configuration
 
 On `main`, you can keep a site's index, error document and redirect rules
-with its bucket. Kooler stores these settings for S3 clients to read back.
-Your web server still needs to serve the site and handle redirects. The S3
-endpoint continues to return objects by exact key, and the bucket's access
-policy and Public Access Block settings stay in effect.
+with its bucket. To [serve the site](https://kool-dev.github.io/kooler/hosting/),
+set `KOOLER_WEBSITE=hostname/bucket` and explicitly grant public reads.
+The signed S3 endpoint continues to return objects by exact key.
 
 With the [AWS CLI settings](https://kool-dev.github.io/kooler/clients/),
 try this on a test bucket. Each PUT replaces the whole configuration.
@@ -248,11 +247,10 @@ the configuration; omitted flags become false. HA replicates these settings
 and includes them in backups.
 
 `BlockPublicAcls` rejects public ACL requests with `403 AccessDenied`.
-`BlockPublicPolicy` does the same for wildcard Allow statements. Wildcard
-denials remain valid. Kooler has fixed private ACLs and accepts only local
-identities. Consequently `IgnorePublicAcls` and `RestrictPublicBuckets`
-are stored but have no additional effect. Disabling or deleting the
-configuration leaves public grants unsupported (`400`).
+`BlockPublicPolicy` does the same for wildcard Allow statements. On `main`,
+either `BlockPublicPolicy` or `RestrictPublicBuckets` stops website reads.
+Deleting the block configuration also stops website reads. Keep both ACL
+settings on. Kooler has fixed private ACLs and ignores public ACL grants.
 
 ### Bucket policies
 
@@ -271,8 +269,9 @@ access while blocking insecure transport for everyone:
 }
 ```
 
-Principals are local access IDs. Wildcard principals are accepted only for
-denies. A matching deny overrides identity and bucket grants, including for
+Principals are local access IDs. Wildcard principals can deny access or
+grant `s3:GetObject` on the configured website bucket's objects. A matching
+deny overrides identity and bucket grants, including for
 the primary credential. Actions and resources accept a single final `*`.
 `Bool` on `aws:SecureTransport` tests Kooler's own TLS connection, ignoring
 proxy headers. No other conditions are supported. Policies apply to S3
@@ -286,10 +285,11 @@ permission without granting access to the policy document. Named grants
 and wildcard denials return `IsPublic: false`. A missing policy returns
 `404 NoSuchBucketPolicy`. Ceph returns `false` for that case.
 
-Kooler rejects wildcard grants on policy writes. If a restored volume
-contains one, the status reports `IsPublic: true` even when the statement's
-TLS condition does not match the current connection. Data access stays
-blocked until the primary credential replaces or deletes that policy.
+`IsPublic: true` reports a wildcard grant even when the current connection
+fails its TLS condition or the website is disabled. Kooler marks approved
+website policies when it stores them. A restored public policy without
+that marker blocks data access until the primary credential replaces or
+deletes it. Review restored grants before enabling a website hostname.
 
 Enable Object Lock at bucket creation or on a bucket with versioning enabled.
 Enabling it prevents suspension of versioning. A bucket default covers new

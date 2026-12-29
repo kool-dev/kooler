@@ -25,6 +25,7 @@ import logging_test as logs
 import notifications_test as events
 import ownership_test as ownership
 import public_access_test as access_block
+import site_test as site
 import transitions_test as tiers
 import website_test as website
 from botocore.config import Config
@@ -783,6 +784,7 @@ def online_backup():
         assert keys.command(s3) == []
         tiers.verify(s3, s3.head_object(**tiers.OBJ, ChecksumMode="ENABLED"))
         website.check(s3)
+        site.verify(s3)
         print("Restored website documents and routing rules passed", flush=True)
         events.check(s3)
         events.receive(s3, archived_event, encrypted=True)
@@ -923,6 +925,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "generic",
             "kooler-credentials",
             "--from-literal=KOOLER_ACCESS_KEY=test",
+            f"--from-literal=KOOLER_WEBSITE={site.ENDPOINT}",
             f"--from-literal=KOOLER_SECRET_KEY={secret}",
         )
         run(
@@ -1003,6 +1006,7 @@ with tempfile.TemporaryDirectory() as tmp:
             first_log = logs.start(s3)
             first_event = events.start(s3)
             website.start(s3)
+            site.publish(s3)
             viewer = keys.command(s3, "user-add", "viewer", logs.SOURCE, "read")
             print("Pausing leader", leader, flush=True)
             with pause(leader):
@@ -1010,7 +1014,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 print("New leader", new, flush=True)
                 events.check(s3)
                 website.check(clients[b])
+                site.verify(clients[b])
                 website.configure(s3, website.REDIRECT)
+                site.redirect(s3)
                 events.receive(clients[b], first_event, encrypted=True)
                 next_event = events.put(s3)
                 events.receive(clients[b], next_event, encrypted=True)
@@ -1063,6 +1069,7 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             with pause(*(p for p in clients if p != new)):
                 keys.command(clients[new], "user-remove", "viewer", status=503)
+                site.request(clients[new], status=503)
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1158,7 +1165,13 @@ with tempfile.TemporaryDirectory() as tmp:
             logs.record(s3, second_log, "GET.OBJECT", 200, encrypted=True)
             logs.disable(s3)
             website.check(s3, website.REDIRECT)
+            site.redirect(s3)
             website.remove(s3)
+            site.request(s3, status=403)
+            print(
+                "Encrypted website serving, leader loss, minority refusal, restart and revocation passed",
+                flush=True,
+            )
             print(
                 "HA website configuration: failover, minority refusal, restart and deletion passed",
                 flush=True,
