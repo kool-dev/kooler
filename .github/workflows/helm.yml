@@ -1,0 +1,99 @@
+name: Publish Helm repository
+on:
+  workflow_call:
+    inputs:
+      tags:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tags:
+        description: Existing image release tags, separated by spaces, oldest first
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: kooler-helm-pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.17.3
+      - uses: astral-sh/setup-uv@v6
+      - name: Validate chart profiles
+        run: |
+          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          make chart-test
+      - name: Attach verified charts to their image releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ inputs.tags }}
+        run: |
+          read -ra tags <<< "$TAGS"
+          (( ${#tags[@]} > 0 ))
+          for tag in "${tags[@]}"; do
+            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ $(git cat-file -t "refs/tags/$tag") == tag ]]
+            if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+              [[ $tag == "$GITHUB_REF_NAME" && $(git rev-parse "$tag^{commit}") == "$GITHUB_SHA" ]]
+            fi
+            image="ghcr.io/kool-dev/kooler:${tag#v}"
+            docker pull "$image"
+            bash tools/package-chart.sh "$tag" "$RUNNER_TEMP"
+            file="kooler-${tag#v}.tgz"
+            if gh release view "$tag" --json assets > "$RUNNER_TEMP/release.json"; then
+              if ! jq -e --arg file "$file" '.assets[] | select(.name == $file)' "$RUNNER_TEMP/release.json"; then
+                gh release upload "$tag" "$RUNNER_TEMP/$file"
+              fi
+            else
+              gh release create "$tag" --verify-tag "$RUNNER_TEMP/$file" \
+                --title "Kooler $tag" --notes "Image: \`$image\`. [Helm repository](https://kool-dev.github.io/kooler/)."
+            fi
+          done
+      - name: Rebuild index from immutable release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ inputs.tags }}
+        run: |
+          mkdir site
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name as $tag | .assets[] | select(.name == ("kooler-" + ($tag | ltrimstr("v")) + ".tgz")) | $tag' > "$RUNNER_TEMP/tags"
+          while read -r tag; do
+            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            gh release download "$tag" --pattern "kooler-${tag#v}.tgz" --dir site
+          done < "$RUNNER_TEMP/tags"
+          read -ra tags <<< "$TAGS"
+          for tag in "${tags[@]}"; do
+            test -s "site/kooler-${tag#v}.tgz"
+          done
+          helm repo index site
+          cp deploy/helm-index.html site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4

@@ -51,7 +51,7 @@ jobs:
           make chart-test
           uv run --with boto3 python tests/kubernetes_test.py
           make ha-test
-          helm package deploy/kooler --destination "$RUNNER_TEMP"
+          bash tools/package-chart.sh HEAD "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4
         with:
           name: kooler-helm

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kooler Helm repository</title>
+<style>
+  body { max-width: 46rem; margin: 10vh auto; padding: 0 1rem; font: 1.1rem/1.55 system-ui; color: #182535 }
+  pre { overflow-x: auto; background: #132033; color: #fafafa; padding: 1rem; border-radius: .5rem }
+  a { color: #1252ac }
+</style>
+<main>
+  <h1>Kooler Helm repository</h1>
+  <p>S3-compatible object storage for Kubernetes. Choose one server or an experimental three-node Raft cluster.</p>
+  <pre><code>helm repo add kooler https://kool-dev.github.io/kooler/
+helm repo update kooler
+helm search repo kooler/kooler --versions</code></pre>
+  <p>For a new standalone server, create the <code>storage</code> namespace and a <code>kooler-credentials</code> Secret with <code>KOOLER_ACCESS_KEY</code> and <code>KOOLER_SECRET_KEY</code>. Use Linux amd64 nodes and a default StorageClass.</p>
+  <pre><code>helm upgrade --install storage kooler/kooler -n storage \
+  --set storage=10Gi,workers=2 --wait --timeout 10m</code></pre>
+  <p><a href="index.yaml">Chart index</a> · <a href="https://github.com/kool-dev/kooler/tree/main/deploy/kooler">Installation and recovery</a> · <a href="https://github.com/kool-dev/kooler/releases">Releases</a></p>
+</main>
+</html>

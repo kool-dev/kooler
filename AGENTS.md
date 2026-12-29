@@ -7,5 +7,6 @@ For each release, match `deploy/kooler/Chart.yaml` version and appVersion,
 package the chart. Push an annotated `v<chart version>` tag to GitHub on the
 tested release commit and verify it resolves to that commit on `origin`.
 The tag publishes `ghcr.io/kool-dev/kooler:<chart version>` through GitHub
-Actions. Verify the image pulls anonymously and keep the source repo private.
+Actions. Verify anonymous image pulls and `helm pull kooler/kooler --version <chart version>`
+using the public repository at `https://kool-dev.github.io/kooler/`.
 Never move a published tag; bump the version for subsequent releases.

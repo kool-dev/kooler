@@ -134,17 +134,18 @@ clients at the same S3 Service regardless of which node leads. For one
 server on replicated storage, see the [standalone CSI option](deploy/kooler/README.md#install).
 
 For a new single-pod installation, use a cluster with a default StorageClass.
-Run from the repository root with the credentials exported above. For a
+Use the [public Helm repository](https://kool-dev.github.io/kooler/) with the credentials exported above. For a
 shared cluster, provision `kooler-credentials` with your secret manager.
 
 ```sh
-IMAGE=ghcr.io/kool-dev/kooler:0.9.0
+helm repo add kooler https://kool-dev.github.io/kooler/
+helm repo update kooler
 kubectl create namespace storage
 printf 'KOOLER_ACCESS_KEY=%s\nKOOLER_SECRET_KEY=%s\n' \
   "${KOOLER_ACCESS_KEY:?}" "${KOOLER_SECRET_KEY:?}" |
   kubectl -n storage create secret generic kooler-credentials --from-env-file=/dev/stdin
-helm upgrade --install storage deploy/kooler -n storage \
-  -f deploy/kooler/values-small.yaml --set-string image="$IMAGE" \
+helm upgrade --install storage kooler/kooler -n storage \
+  --version 0.9.0 --set storage=10Gi,workers=2 \
   --wait --timeout 10m
 kubectl -n storage port-forward svc/storage 9000:9000
 ```

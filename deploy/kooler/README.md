@@ -28,6 +28,23 @@ for the SQLite WAL.
 
 ## Install
 
+The [Helm repository](https://kool-dev.github.io/kooler/) publishes each chart
+with its matching Linux amd64 image. To use the profiles and commands below
+without cloning the repository, download the chart into an empty directory:
+
+```sh
+helm repo add kooler https://kool-dev.github.io/kooler/
+helm repo update kooler
+helm search repo kooler/kooler --versions
+mkdir -p deploy
+helm pull kooler/kooler --version 0.9.0 --untar --untardir deploy
+```
+
+For a standalone install you can also use `kooler/kooler --version 0.9.0`
+directly in place of `deploy/kooler`. The repository package defaults to
+the versioned GHCR image. The source checkout defaults to `kooler:local`
+for kind development.
+
 For Linux amd64, use the public `ghcr.io/kool-dev/kooler:0.9.0` image.
 To run a local build, run `make image` and publish `kooler:local` to a
 registry the cluster can reach. Create the namespace and provision a Secret named

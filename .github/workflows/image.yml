@@ -44,3 +44,12 @@ jobs:
           docker tag kooler:local "$image"
           docker push "$image"
           docker image inspect "$image" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"
+  helm:
+    needs: publish
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/helm.yml
+    with:
+      tags: ${{ github.ref_name }}
