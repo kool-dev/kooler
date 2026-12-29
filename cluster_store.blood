@@ -105,7 +105,7 @@ fn seal_entry(path: str, entry: LogEntry, profile: bool = false, previous: str =
 }
 
 fn safe_file(name: str) -> bool {
-    if name == ".sse-key-id" { return true }
+    if name == ".sse-key-id" || name == ".users.json" { return true }
     let parts = name.split("/")
     if parts.is_empty() || !valid_bucket(parts[0]) { return false }
     for part in parts {

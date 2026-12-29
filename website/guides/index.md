@@ -14,6 +14,7 @@ title: Start here
 For a local server, set the endpoint to `http://127.0.0.1:9000`, use `us-east-1`
 and enable path-style addressing. The [S3 client guide](/kooler/clients/) walks
 through uploading, downloading and sharing a file.
+On `main`, issue a [separate key for each application](/kooler/keys/).
 
 [![Kooler console with a list of objects](/kooler/assets/objects.png)](/kooler/docker/#upload-your-first-file)
 

@@ -20,6 +20,7 @@ from pathlib import Path
 
 import boto3
 import bucket_encryption_test as defaults
+import keys_test as keys
 import logging_test as logs
 import ownership_test as ownership
 import public_access_test as access_block
@@ -601,6 +602,7 @@ def online_backup():
         ready(s3)
         s3.create_bucket(Bucket="empty-bucket", ObjectOwnership=ownership.WRITER)
         logs.configure(s3)
+        keys.command(s3, "user-add", "backup-excluded", "*", "read")
         saved_log = logs.read(s3)
         defaults.configure(s3, "empty-bucket")
         access_block.configure(s3, "empty-bucket")
@@ -755,6 +757,7 @@ def online_backup():
     with connect("recovery-0") as s3:
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
+        assert keys.command(s3) == []
         assert (
             s3.get_bucket_logging(Bucket=logs.SOURCE)["LoggingEnabled"] == logs.CONFIG
         )
@@ -966,10 +969,14 @@ with tempfile.TemporaryDirectory() as tmp:
             bucket_token = first_page(s3)
             access_block.install_private_policy(s3, bucket)
             first_log = logs.start(s3)
+            viewer = keys.command(s3, "user-add", "viewer", logs.SOURCE, "read")
             print("Pausing leader", leader, flush=True)
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                assert [
+                    b["Name"] for b in keys.scoped(s3, viewer).list_buckets()["Buckets"]
+                ] == [logs.SOURCE]
                 logs.record(clients[b], first_log, "PUT.OBJECT", 200, encrypted=True)
                 second_log = logs.read(s3)
                 logs.record(clients[b], second_log, "GET.OBJECT", 200, encrypted=True)
@@ -1015,6 +1022,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 == body
             )
             with pause(*(p for p in clients if p != new)):
+                keys.command(clients[new], "user-remove", "viewer", status=503)
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1096,6 +1104,14 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             logs.record(s3, second_log, "GET.OBJECT", 200, encrypted=True)
             logs.disable(s3)
+            reader = keys.scoped(s3, viewer)
+            assert reader.list_buckets()["Buckets"][0]["Name"] == logs.SOURCE
+            keys.command(s3, "user-remove", "viewer")
+            access_block.expect(403, "SignatureDoesNotMatch", reader.list_buckets)
+            print(
+                "HA scoped credentials: failover, quorum, restart and revocation passed",
+                flush=True,
+            )
             print(
                 "HA access logs: leader loss, minority refusal, restart and disable passed",
                 flush=True,

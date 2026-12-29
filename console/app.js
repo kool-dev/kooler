@@ -9,7 +9,7 @@ const message = (text, error = false) => {
   output.textContent = text;
   output.className = error ? "error" : "";
 };
-let access, secret, bucket = "", items = [], next = "", generation = 0;
+let access, secret, admin = false, canDelete = false, bucket = "", items = [], next = "", generation = 0;
 $("host").textContent = location.host;
 
 async function hmac(key, value) {
@@ -29,14 +29,15 @@ async function request(method, path, params = {}, body) {
   const query = Object.keys(params).sort().map(name => `${encode(name)}=${encode(params[name])}`).join("&");
   const uri = path.split("/").map(encode).join("/");
   const names = "host;x-amz-content-sha256;x-amz-date";
-  const headers = `host:${location.host}\nx-amz-content-sha256:UNSIGNED-PAYLOAD\nx-amz-date:${date}\n`;
-  const canonical = [method, uri, query, headers, names, "UNSIGNED-PAYLOAD"].join("\n");
+  const digest = typeof body === "string" ? await sha(body) : "UNSIGNED-PAYLOAD";
+  const headers = `host:${location.host}\nx-amz-content-sha256:${digest}\nx-amz-date:${date}\n`;
+  const canonical = [method, uri, query, headers, names, digest].join("\n");
   let key = encoder.encode("AWS4" + secret);
   for (const part of scope.split("/")) key = await hmac(key, part);
   const sig = hex(await hmac(key, `AWS4-HMAC-SHA256\n${date}\n${scope}\n${await sha(canonical)}`));
   const response = await fetch(uri + (query ? "?" + query : ""), {
     method, body, redirect: "error", cache: "no-store", headers: {
-      "x-amz-date": date, "x-amz-content-sha256": "UNSIGNED-PAYLOAD",
+      "x-amz-date": date, "x-amz-content-sha256": digest,
       Authorization: `AWS4-HMAC-SHA256 Credential=${access}/${scope}, SignedHeaders=${names}, Signature=${sig}`,
     },
   });
@@ -51,7 +52,10 @@ function run(action) {
   return async event => {
     event.preventDefault();
     message("");
-    try { await action(event); } catch (err) { message(err.message, true); }
+    try { await action(event); } catch (err) {
+      if ($("key-dialog").open) $("key-status").textContent = err.message;
+      else message(err.message, true);
+    }
   };
 }
 
@@ -87,7 +91,7 @@ function draw() {
     if (bucket) size.textContent = Number(item.size).toLocaleString() + " B";
     const actions = row.insertCell();
     if (bucket) actions.append(button("Download", () => download(item)));
-    actions.append(button("Delete", async () => {
+    if (bucket ? canDelete : admin) actions.append(button("Delete", async () => {
       if (!confirm(`Delete ${item.name}? This cannot be undone.`)) return;
       await request("DELETE", item.path);
       await load(bucket);
@@ -118,9 +122,14 @@ async function load(name, token = "") {
   $("title").textContent = bucket || "Buckets";
   $("crumb").textContent = bucket ? "/ Objects" : "/ All buckets";
   $("date").textContent = bucket ? "Modified" : "Created";
-  $("create").hidden = !!bucket;
-  $("upload").hidden = $("size").hidden = !bucket;
+  if (!bucket) admin = response.headers.get("X-Kooler-Admin") === "true";
+  $("keys").hidden = !admin;
+  $("create").hidden = !!bucket || !admin;
+  canDelete = response.headers.get("X-Kooler-Delete") === "true";
+  $("upload").hidden = !bucket || response.headers.get("X-Kooler-Upload") !== "true";
+  $("size").hidden = !bucket;
   draw();
+  if (!admin) return;
   const metrics = await (await request("GET", "/.kooler/metrics")).text();
   if (id !== generation) return;
   $("metrics").replaceChildren();
@@ -138,6 +147,74 @@ $("login").onsubmit = run(async () => {
   await load("");
 });
 $("logout").onclick = () => location.reload();
+const keyDialog = $("key-dialog");
+function clearKey() {
+  $("issued-secret").value = "";
+  $("issued").hidden = $("reset-key").hidden = true;
+  $("key-form").hidden = $("key-name").readOnly = false;
+  $("key-form").reset();
+  $("save-key").textContent = "Create key";
+  $("key-status").textContent = "";
+}
+async function keyCommand(...args) {
+  $("key-status").textContent = "";
+  const response = await request(args.length ? "POST" : "GET", "/.kooler/keys", {}, args.length ? JSON.stringify(args) : undefined);
+  return response.json();
+}
+async function showKeys() {
+  const keys = await keyCommand();
+  $("key-list").replaceChildren();
+  for (const key of keys) {
+    const row = document.createElement("div");
+    const label = document.createElement("span");
+    const rule = key.Statement[0];
+    const mode = rule?.Action.includes("s3:PutObject") ? "write" : "read";
+    const scope = rule?.Resource.filter(r => !r.endsWith("/*")).map(r => r.replace(/^arn:aws:s3:::/, "")).join(", ");
+    const expires = key.expires ? `\nExpires ${new Date(key.expires * 1000).toLocaleString()}` : "";
+    label.textContent = `${key.access}${expires}`;
+    row.append(label);
+    if (key.Statement.length === 2 && key.Statement[1].Action[0] === "s3:ListAllMyBuckets") {
+      label.textContent += `\n${mode === "read" ? "Read only" : "Read & write"} · ${scope}`;
+      row.append(button("Edit", () => {
+        clearKey();
+        $("key-name").value = key.access;
+        $("key-name").readOnly = true;
+        $("key-mode").value = mode;
+        $("key-scope").value = scope;
+        $("reset-key").hidden = false;
+        $("save-key").textContent = "Save permissions";
+        $("key-mode").focus();
+      }));
+    } else label.textContent += "\nCustom or legacy policy";
+    row.append(button("Revoke", async () => {
+      if (!confirm(`Revoke ${key.access}? Applications using this key will lose access.`)) return;
+      await keyCommand("user-remove", key.access);
+      clearKey();
+      await showKeys();
+    }, "delete"));
+    $("key-list").append(row);
+  }
+}
+$("keys").onclick = run(async () => { await showKeys(); keyDialog.showModal(); });
+$("done").onclick = () => keyDialog.close();
+keyDialog.onclose = clearKey;
+$("saved").onclick = $("reset-key").onclick = clearKey;
+$("issued-secret").onclick = event => event.target.select();
+$("key-form").onsubmit = run(async () => {
+  const scope = $("key-scope").value.split(",").map(s => s.trim()).join(",");
+  const action = $("key-name").readOnly ? "user-set" : "user-add";
+  $("save-key").disabled = true;
+  try {
+    const result = await keyCommand(action, $("key-name").value, scope, $("key-mode").value);
+    clearKey();
+    if (result.secret && keyDialog.open) {
+      $("key-form").hidden = true;
+      $("issued").hidden = false;
+      $("issued-secret").value = result.secret;
+    }
+    await showKeys();
+  } finally { $("save-key").disabled = false; }
+});
 $("filter").oninput = draw;
 $("refresh").onclick = run(() => load(bucket));
 $("home").onclick = run(() => load(""));

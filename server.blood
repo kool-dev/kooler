@@ -300,7 +300,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let req = http.Request { head, rx, body_span: std.bytes.Span { off: end.to_u32(), len: 0 } }
     let head_only = head.method == .Head
     let path = std.text.from_utf8_slice(req.path()) ?? ""
-    if head.method == .Get && path.starts_with("/.kooler/") {
+    if head.method == .Get && path.starts_with("/.kooler/") && path!="/.kooler/keys" {
         return send_reply(peer, admin(req, path, stage), false)?
     }
     let .Some(query) = (try std.text.from_utf8_slice(req.query())).ok() else {

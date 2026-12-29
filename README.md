@@ -31,6 +31,8 @@ curl --retry 6 --retry-all-errors --retry-delay 1 -fs http://127.0.0.1:9000/.koo
 ```
 
 Save the generated secret in a password manager. These credentials have full access.
+On `main`, use [Access keys](https://kool-dev.github.io/kooler/keys/) to give
+each app read-only or read/write access to selected buckets.
 
 ## Upload a file
 

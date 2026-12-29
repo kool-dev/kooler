@@ -27,6 +27,7 @@
       <div class="title">
         <h1 id="title"></h1>
         <button id="refresh">Refresh</button>
+        <button id="keys" hidden>Access keys</button>
         <button id="create" class="primary">+ New bucket</button>
         <button id="upload" class="primary" hidden>↑ Upload file</button>
         <input type="file" id="file" hidden>
@@ -53,6 +54,23 @@
       <p>Use lowercase letters, digits, periods and hyphens.</p>
       <div class="title"><button id="cancel" type="button">Cancel</button><button class="primary">Create bucket</button></div>
     </form>
+  </dialog>
+  <dialog id="key-dialog" aria-labelledby="key-title">
+    <div class="title"><h2 id="key-title">Access keys</h2><button id="done">Close</button></div>
+    <p>Give each application its own credentials. Bucket policies can also grant or deny access.</p>
+    <div id="key-list"></div>
+    <form id="key-form">
+      <label>Access key<input id="key-name" required autocomplete="off" maxlength="128" pattern="[A-Za-z0-9._\-]+" placeholder="photo-reader"></label>
+      <label>Permissions<select id="key-mode"><option value="read">Read only</option><option value="write">Read, write and delete objects</option></select></label>
+      <label>Buckets<input id="key-scope" required placeholder="photos, reports" autocomplete="off"></label>
+      <p>Separate names with commas. Use * for all current and future buckets.</p>
+      <div class="title"><button id="reset-key" type="button" hidden>Cancel edit</button><button id="save-key" class="primary">Create key</button></div>
+    </form>
+    <div id="issued" hidden>
+      <label>Secret key · save now, shown only once<input id="issued-secret" autocomplete="off" readonly></label>
+      <button id="saved">I saved the secret</button>
+    </div>
+    <div id="key-status" role="status"></div>
   </dialog>
 </body>
 </html>

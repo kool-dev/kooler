@@ -80,6 +80,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if method != .Get && method != .Head && std.sys.Fs.exists("$base/.fenced")? {
         return error_response(503, "ServiceUnavailable")
     }
+    if path=="/.kooler/keys" { return key_api(req,transfer.access)? }
     let controls = 0u64
     for name in ["policy", "policyStatus", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
         "delete", "lifecycle", "cors", "encryption", "logging", "uploads", "uploadId", "location", "acl", "attributes"] {
@@ -93,7 +94,9 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if path == "/" && method == .Get {
         if params.contains("policyStatus") { return error_response(400,"InvalidRequest") }
         if !allowed_request(transfer.access,req,params) { return error_response(403,"AccessDenied") }
-        return buckets(base,params)?
+        let result = buckets(base,params,transfer.access)?
+        if transfer.access==access_key() { return result.with_header("X-Kooler-Admin","true") }
+        return result
     }
     if !path.starts_with("/") { return error_response(400, "InvalidURI") }
     let end = path.find_from("/", 1) ?? path.len()
@@ -302,7 +305,11 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if method == .Head { return http.Response.empty(200).with_header("x-amz-bucket-region", "us-east-1") }
     if method == .Get {
         if params.contains("location") { return xml("<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>") }
-        return listing(bucket, params)?
+        let result = listing(bucket, params)?
+        let rules = effective_rules(transfer.access,bucket)?
+        let object = "arn:aws:s3:::$bucket/*"
+        return result.with_header("X-Kooler-Upload",if permits(rules,"s3:PutObject",object) { "true" } else { "false" })
+            .with_header("X-Kooler-Delete",if permits(rules,"s3:DeleteObject",object) { "true" } else { "false" })
     }
     if method == .Delete {
         let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",
@@ -376,7 +383,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
             if args[0] == "restore" && args.len() == 2 { return snapshot(args[1], root(), true)? }
             if args[0] == "maintain" { return maintenance(args.len() > 1 && args[1] == "--once")? }
             if args[0] == "replicate" { return replicate(args.len() > 1 && args[1] == "--once")? }
-            if args[0].starts_with("user-") { return manage_users(args)? }
+            if args[0].starts_with("user-") { return std.sys.Stdio.write_out("${manage_users(args)?}\n")? }
             if args[0] == "health" { return probe(port.to_u16())? }
             if args[0] == "reindex" {
                 let owner = std.sys.Fs.open("${root()}/.owner", .ReadWriteCreateNoFollow)?
@@ -387,7 +394,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
             std.sys.Stdio.write_out("kooler 0.9.0\n")?
             if args[0]=="--version" { return }
-            std.sys.Stdio.write_out("Usage: kooler [command]\n\nServer modes:\n  serve    Standalone server (default)\n  cluster  Three-node Raft cluster with automatic failover (experimental)\n\nCluster tools:\n  cluster-status | cluster-backup NAME | cluster-verify NAME SHA256\n\nStandalone tools:\n  health | stats | verify | repair | reindex | encrypt | fence | unfence\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once] (outbound S3 mirror)\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
+            std.sys.Stdio.write_out("Usage: kooler [command]\n\nServer modes:\n  serve    Standalone server (default)\n  cluster  Three-node Raft cluster with automatic failover (experimental)\n\nCluster tools:\n  cluster-status | cluster-backup NAME | cluster-verify NAME SHA256\n\nStandalone tools:\n  health | stats | verify | repair | reindex | encrypt | fence | unfence\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once] (outbound S3 mirror)\n  user-list | user-remove ACCESS\n  user-add ACCESS BUCKETS read|write [TTL_SECONDS]\n  user-set ACCESS BUCKETS read|write\n  BUCKETS: comma-separated names or quoted \'*\' for all buckets\n")?
             if args[0] != "--help" { fail std.Malformed { at: 0 } }
             return
         }

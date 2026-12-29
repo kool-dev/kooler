@@ -126,10 +126,13 @@ the block to `NONE` leaves SSE-C unsupported (`501`).
 
 `kooler user-add ACCESS BUCKET read|write [TTL_SECONDS]` generates a random
 secret. A TTL of 1–86400 also generates a required session token. Write access
-includes read, delete and bulk delete. Scoped users need additional grants
-to administer buckets or manage versions, tags and locks. Protect `.users.json`
-as plaintext secrets.
-`user-remove ACCESS` revokes future requests. Set both `KOOLER_TLS_CERT` and
+includes read, delete and bulk delete. On `main`, use comma-separated bucket
+names or `'*'` for all buckets. [Manage access keys](https://kool-dev.github.io/kooler/keys/)
+in the console or with `user-set`, `user-list` and `user-remove`.
+Protect `.users.json`, all Raft volumes and filesystem snapshots as plaintext
+secrets. Reissue scoped credentials after restoring a Kooler backup.
+
+Set both `KOOLER_TLS_CERT` and
 `KOOLER_TLS_KEY` for TLS 1.2 or later. Restart after replacing certificates.
 `KOOLER_AUDIT=1` logs status, bucket and hashed target and principal at dispatch,
 including failed signatures and rejected bodies. Final transfer outcomes are
@@ -344,8 +347,9 @@ Keep the server on a private network. If terminating TLS at a trusted proxy,
 preserve the exact `Host`, escaped path and query string for SigV4, and
 disable request and response buffering for large objects. Configure connection
 and request rate limits upstream. Exclude credentials, signatures and
-presigned URLs from logs. Restrict `/.kooler/` to administrators. Anyone with
-the console credentials has full data access.
+presigned URLs from logs. Restrict `/.kooler/` to trusted clients. The
+administrator credentials grant full data access and can issue new keys.
+Use scoped credentials for ordinary console users.
 
 `GET /.kooler/health` checks that a worker responds. `GET /.kooler/ready`
 performs a staging write and sync. Both probes are unauthenticated. For

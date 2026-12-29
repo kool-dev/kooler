@@ -14,6 +14,7 @@ test: build
 	uv run --with boto3 python tests/system_test.py
 	uv run --with boto3 python tests/shutdown_test.py
 	uv run --with boto3 python tests/engine_test.py
+	uv run --with boto3 python tests/keys_test.py
 	uv run --with boto3 python tests/replica_test.py
 	uv run --with boto3 python tests/repair_test.py
 	uv run --with boto3 python tests/shard_test.py

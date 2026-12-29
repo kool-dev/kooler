@@ -31,6 +31,10 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Manage [scoped access keys](tests/keys_test.py) from the CLI and
+  [browser console](tests/console_test.py). Verify read/write changes,
+  filtered listings, revocation, HA leader loss and minority refusal.
+  Restoring commit 264 on fresh volumes excluded the old credentials.
 - [x] Verify [access log delivery](tests/logging_test.py), permission revocation,
   HA failover and recovery of encrypted records at commit 261.
 

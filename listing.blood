@@ -49,7 +49,7 @@ fn bucket_cursor(prefix: str, token: str) -> str needs { std.sys.Env } fails { s
     parts[1].clone()
 }
 
-fn buckets(base: str, q: Map<str,str>) -> http.Response needs { std.sys.Fs, std.sys.Env }
+fn buckets(base: str, q: Map<str,str>, access: str) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native }
     fails { std.sys.IoError, std.Malformed } {
     let paged = q.contains("max-buckets") || q.contains("prefix") || q.contains("bucket-region") || q.contains("continuation-token")
     let limit = std.num.parse_u64(q.get("max-buckets") ?? "10000") ?? 0
@@ -75,6 +75,7 @@ fn buckets(base: str, q: Map<str,str>) -> http.Response needs { std.sys.Fs, std.
     let more = for name in names {
         let path = "$base/$name/.created"
         if !std.sys.Fs.exists(path)? { continue }
+        if access!=access_key() && !permits(effective_rules(access,name) ?? [],"s3:ListBucket","arn:aws:s3:::$name") { continue }
         if paged && count==limit { break true }
         let created = std.sys.Fs.read_text(path)?
         out.push("<Bucket><Name>$name</Name><CreationDate>$created</CreationDate>$region_xml</Bucket>")

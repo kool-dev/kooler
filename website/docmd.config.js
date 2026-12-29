@@ -11,6 +11,7 @@ module.exports = {
     { title: 'S3 clients', path: '/clients', icon: 'terminal' },
     { title: 'Helm repository', path: '/helm', icon: 'ship' },
     { title: 'Administration', children: [
+      { title: 'Access keys', path: '/keys', icon: 'key' },
       { title: 'Configuration', path: '/configuration' },
       { title: 'Storage & recovery', path: '/operations' },
       { title: 'Kubernetes & HA', path: '/cluster' },

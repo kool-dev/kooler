@@ -164,40 +164,95 @@ fn principal_secret(access: str, token: str) -> str needs { std.sys.Fs, std.sys.
     ""
 }
 
-fn manage_users(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio }
+@derive(std.Json)
+struct KeyInfo {
+    access: str
+    expires: i64
+    Statement: Vec<Statement>
+}
+
+fn key_rules(scope: str, mode: str) -> Vec<Statement> fails { std.Malformed } {
+    if mode!="read" && mode!="write" { fail std.Malformed { at:3 } }
+    let resources = Vec.new<str>()
+    if scope=="*" { resources.push("*") }
+    else {
+        let seen = Set.new<str>()
+        if scope.is_empty() || scope.len()>8192 || scope.ends_with(",") { fail std.Malformed { at:2 } }
+        for name in scope.split(",") {
+            if !valid_bucket(name) || !seen.insert(name.clone()) { fail std.Malformed { at:2 } }
+            resources.push("arn:aws:s3:::$name")
+            resources.push("arn:aws:s3:::$name/*")
+        }
+    }
+    let actions: Vec<str> = ["s3:GetObject", "s3:GetObjectAttributes", "s3:ListBucket", "s3:GetBucketLocation"]
+    if mode == "write" {
+        for action in ["s3:PutObject", "s3:DeleteObject", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload", "s3:ListBucketMultipartUploads"] {
+            actions.push(action.clone())
+        }
+    }
+    [Statement { Effect:"Allow", Action:actions, Resource:resources },
+     Statement { Effect:"Allow", Action:["s3:ListAllMyBuckets"], Resource:["*"] }]
+}
+
+fn manage_users(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.is_empty() { fail std.Malformed { at:0 } }
     let lock = std.sys.Fs.open("${root()}/.users.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
     let users = identities()?
-    if args[0] == "user-list" {
-        for user in users { std.sys.Stdio.write_out("${user.access}\texpires=${user.expires}\n")? }
-        return
+    if args[0] == "user-list" && args.len()==1 {
+        let info = Vec.new<KeyInfo>()
+        for user in users {
+            info.push(KeyInfo { access:user.access.clone(), expires:user.expires, Statement:user.Statement.clone() })
+        }
+        return std.json.encode(info)
     }
     if args.len() < 2 || args[1].is_empty() || args[1].contains("/") || args[1] == access_key() {
         fail std.Malformed { at: 1 }
     }
     let updated = Vec.new<Identity>()
+    let found = false
     for user in users {
         if user.access != args[1] { updated.push(user.clone()) }
+        else {
+            found = true
+            if args[0]=="user-set" && args.len()==4 {
+                let edited = user.clone()
+                edited.Statement = key_rules(args[2],args[3])?
+                updated.push(move edited)
+            }
+        }
     }
-    if args[0] == "user-remove" {
-        if users.len() == updated.len() { fail std.Malformed { at: 1 } }
-        std.sys.write_text("${root()}/.users.json", std.json.encode(updated))?
-        return
+    let result = if args[0]=="user-add" && !found && (args.len()==4 || args.len()==5) {
+        let user = generate_key(args)?
+        let issued = std.json.encode(user)
+        updated.push(move user)
+        issued
+    } else if args[0]=="user-remove" && args.len()==2 && found {
+        "{\"removed\":true}"
+    } else if args[0]=="user-set" && args.len()==4 && found {
+        "{\"updated\":true}"
+    } else { fail std.Malformed { at:1 } }
+    raft_write(root(),".users.json",std.json.encode(updated))?
+    changed("${root()}/.users.json")?
+    result
+}
+
+fn generate_key(args: Vec<str>) -> Identity needs { std.sys.Clock, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed } {
+    // The legacy policy reader rejects these JSON strings anywhere in the file.
+    if args[1].len()>128 || args[1]=="Condition" || args[1]=="NotResource" || args[1]=="NotAction" {
+        fail std.Malformed { at:1 }
     }
-    if args[0] != "user-add" || updated.len() != users.len() || args.len() < 4 ||
-        !valid_bucket(args[2]) || (args[3] != "read" && args[3] != "write") { fail std.Malformed { at: 2 } }
-    let arn = "arn:aws:s3:::${args[2]}"
-    let actions: Vec<str> = ["s3:GetObject", "s3:GetObjectAttributes", "s3:ListBucket", "s3:GetBucketLocation"]
-    if args[3] == "write" {
-        for action in ["s3:PutObject", "s3:DeleteObject", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload", "s3:ListBucketMultipartUploads"] {
-            actions.push(action.clone())
+    for c in args[1].chars() {
+        if !((c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || c==45 || c==95 || c==46) {
+            fail std.Malformed { at:1 }
         }
     }
     let .Some(bytes) = (try std.sys.Random.bytes(32)).ok() else { fail std.sys.io(.Invalid, "random") }
     let user = Identity { access: args[1].clone(), secret: std.enc.hex_str(bytes),
-        Statement: [Statement { Effect: "Allow", Action: actions, Resource: [arn.clone(), "$arn/*"] }] }
+        Statement: key_rules(args[2],args[3])? }
     if args.len() > 4 {
         let seconds = std.num.parse_i64(args[4]) ?? 0
         if seconds < 1 || seconds > 86400 { fail std.Malformed { at: 4 } }
@@ -205,8 +260,22 @@ fn manage_users(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, 
         user.token = std.enc.hex_str(token)
         user.expires = std.sys.Clock.wall().ns / 1000000000 + seconds
     }
-    let printed = std.json.encode(user)
-    updated.push(move user)
-    std.sys.write_text("${root()}/.users.json", std.json.encode(updated))?
-    std.sys.Stdio.write_out("$printed\n")?
+    user
+}
+
+fn key_api(req: http.Request, access: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if access.is_empty() || access!=access_key() || !req.query().is_empty() || req.header("authorization").is_none() {
+        return error_response(403,"AccessDenied")
+    }
+    let args: Vec<str> = ["user-list"]
+    if req.method()==.Post {
+        if (req.header("x-amz-content-sha256") ?? "").len()!=64 || req.body_bytes().len()>16384 {
+            return error_response(400,"InvalidRequest")
+        }
+        args = std.json.decode<Vec<str>>(std.text.from_utf8_slice(req.body_bytes())?) ?? []
+    } else if req.method()!=.Get { return error_response(405,"MethodNotAllowed") }
+    http.Response.ok(manage_users(args)?).with_content_type("application/json")
+        .with_header("Cache-Control","no-store").with_header("X-Content-Type-Options","nosniff")
 }
