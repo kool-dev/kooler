@@ -3,6 +3,7 @@ import tempfile
 from pathlib import Path
 
 import bucket_encryption_test as defaults
+import default_class_test as classes
 import requests
 from s3 import bucket, server
 
@@ -21,6 +22,10 @@ with tempfile.TemporaryDirectory() as data, server(data) as (client, _):
         ).status_code
 
     assert send(b"12345") == 204
+    classes.configure(client, bucket)
+    assert send(b"12345") == 204
+    classes.verify(client, bucket, "uploads/photo")
+    classes.configure(client, bucket, classes.STANDARD)
     for acl, expected in [("private", 400), ("bucket-owner-full-control", 204)]:
         signed = client.generate_presigned_post(
             bucket, "uploads/photo", Fields={"acl": acl}, Conditions=[{"acl": acl}]

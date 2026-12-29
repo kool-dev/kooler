@@ -1,0 +1,45 @@
+namespace kooler
+
+fn valid_default_class(name: str) -> bool {
+    name=="STANDARD" || name=="INTELLIGENT_TIERING"
+}
+
+fn default_class(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path="$dir/.storage-class"
+    if !std.sys.Fs.exists(path)? { return "STANDARD" }
+    let name=std.sys.Fs.read_text(path)?
+    if !valid_default_class(name) { fail std.sys.io(.Invalid,path) }
+    name
+}
+
+// A copy uses the destination bucket's default. Multipart initiation
+// freezes the result in the upload metadata until completion.
+fn assign_storage_class(dir: str, requested: Option<str>, mut meta: Metadata) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let tier=requested ?? default_class(dir)?
+    let _=meta.headers.remove("x-amz-storage-class")
+    if tier=="STANDARD" { return true }
+    if !valid_default_class(tier) && class_rank(tier)==0 { return false }
+    meta.headers.insert("x-amz-storage-class",tier.clone())
+    true
+}
+
+fn bucket_storage_class(req: http.Request, dir: str) -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let root_name="DefaultStorageClassConfiguration"
+    if req.method()==.Get {
+        let name=default_class(dir)?
+        return xml("<DefaultStorageClassConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><DefaultStorageClass>$name</DefaultStorageClass></DefaultStorageClassConfiguration>")
+    }
+    if req.method()!=.Put { return error_response(405,"MethodNotAllowed") }
+    let .Some(fields)=(try elements(req.body_bytes(),root_name)).ok() else { return error_response(400,"MalformedXML") }
+    if fields.len()!=2 || fields[0].name!="$root_name/DefaultStorageClass" || !fields[1].value.trim().is_empty() {
+        return error_response(400,"MalformedXML")
+    }
+    let name=fields[0].value
+    if !valid_default_class(name) { return error_response(400,"InvalidStorageClass") }
+    raft_write(dir,".storage-class",name)?
+    changed("$dir/.storage-class")?
+    http.Response.empty(200)
+}

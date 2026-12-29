@@ -159,6 +159,7 @@ fn post_upload(req: http.Request, dir: str, bucket: str, mut transfer: Transfer)
     let meta = Metadata { key: key.clone(), size: data.len(), media, headers,
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), sha256: std.enc.hex_32(std.crypto.sha256(data)),
         etag: "\"${std.enc.hex_str(std.crypto.md5(data))}\"" }
+    if !assign_storage_class(dir,form.fields.lookup("x-amz-storage-class"),mut meta)? { return error_response(400,"InvalidStorageClass") }
     let out = new_stage(transfer.stage)?
     defer close_file(move out)
     write_payload(out, data)?

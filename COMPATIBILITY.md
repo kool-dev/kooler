@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -113,7 +113,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketAbac | No | Attribute-based access |
 | GetBucketAccelerateConfiguration | No | Transfer acceleration |
 | GetBucketAnalyticsConfiguration | No | Analytics |
-| GetBucketDefaultStorageClass | No | Storage classes |
+| GetBucketDefaultStorageClass | Core | Returns the configured class or `STANDARD` for a bucket without a setting. |
 | GetBucketIntelligentTieringConfiguration | No | Tiering |
 | GetBucketInventoryConfiguration | No | Inventory |
 | GetBucketLogging | Core | Reads the destination, prefix and key format. |
@@ -136,7 +136,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketAbac | No | Attribute-based access |
 | PutBucketAccelerateConfiguration | No | Transfer acceleration |
 | PutBucketAnalyticsConfiguration | No | Analytics |
-| PutBucketDefaultStorageClass | No | Storage classes |
+| PutBucketDefaultStorageClass | Partial | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. No automatic access-based tiering. |
 | PutBucketIntelligentTieringConfiguration | No | Tiering |
 | PutBucketInventoryConfiguration | No | Inventory |
 | PutBucketLogging | Partial | [Access logs](OPERATIONS.md#bucket-access-logs) with simple or partitioned prefixes. No target ACL grants. |

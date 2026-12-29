@@ -158,6 +158,24 @@ with tempfile.TemporaryDirectory() as data:
             grant = {
                 **allow,
                 "Resource": arn,
+                "Action": f"s3:{action}BucketDefaultStorageClass",
+            }
+            admin.put_bucket_policy(
+                Bucket=bucket, Policy=json.dumps({**policy, "Statement": [grant]})
+            )
+            args = {
+                "Bucket": bucket,
+                "DefaultStorageClassConfiguration": {"DefaultStorageClass": "STANDARD"},
+            }
+            if action == "Get":
+                app.get_bucket_default_storage_class(Bucket=bucket)
+                denied(lambda args=args: app.put_bucket_default_storage_class(**args))
+            else:
+                denied(lambda: app.get_bucket_default_storage_class(Bucket=bucket))
+                app.put_bucket_default_storage_class(**args)
+            grant = {
+                **allow,
+                "Resource": arn,
                 "Action": f"s3:{action}ReplicationConfiguration",
             }
             admin.put_bucket_policy(

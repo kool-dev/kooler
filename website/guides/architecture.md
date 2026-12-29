@@ -57,7 +57,12 @@ lives in the same header as the object's other metadata. Raft and backups
 preserve it with the version. The website can return a 301 after checking
 access and reading the header, without streaming the payload.
 
-On `main`, a [storage class transition](OPERATIONS.md#storage-class-transitions)
+On `main`, the [default storage class](OPERATIONS.md#bucket-default-storage-class)
+lives in the bucket's `.storage-class` file. Raft commits changes to this
+file and includes it in backups. Changing the default leaves existing
+objects in place. `INTELLIGENT_TIERING` uses the same volume as `STANDARD`.
+
+A [storage class transition](OPERATIONS.md#storage-class-transitions)
 rewrites the file under the write lock to update its header. Kooler stages
 the complete object and preserves its version ID. In HA, the leader also
 replicates the replacement. Changing a large photo's class costs a full

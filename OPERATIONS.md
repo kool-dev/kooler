@@ -340,6 +340,30 @@ after reviewing existing rules. Keep standalone maintenance off HA volumes.
 Standalone maintenance exits
 on error; monitor its exit status and schedule scans outside peak traffic.
 
+#### Bucket default storage class
+
+On `main`, new buckets default to `STANDARD`. To change the default with
+an S3 client that supports the operation, call:
+
+```python
+s3.put_bucket_default_storage_class(
+    Bucket="example",
+    DefaultStorageClassConfiguration={"DefaultStorageClass": "INTELLIGENT_TIERING"},
+)
+print(s3.get_bucket_default_storage_class(Bucket="example")["DefaultStorageClassConfiguration"])
+```
+
+PUT, browser POST, copy and multipart initiation use the destination
+bucket's default unless you specify a class. Multipart uploads keep the
+class selected at initiation. Changing the default leaves existing objects
+and versions untouched. To reset it, put `STANDARD`. Grant
+`s3:GetBucketDefaultStorageClass` to read the setting and
+`s3:PutBucketDefaultStorageClass` to change it.
+
+`INTELLIGENT_TIERING` is a local classification. Kooler tracks no access
+frequency and moves no bytes between disks. Use lifecycle rules for
+age-based changes.
+
 #### Storage class transitions
 
 On `main`, use storage classes to classify objects while keeping them
@@ -371,11 +395,12 @@ next version's creation. Set `NewerNoncurrentVersions` to keep the newest
 
 - The default minimum is 128 KiB (`all_storage_classes_128K`). An explicit
   size filter overrides it. Other minimum-size modes are unsupported.
-- Rules advance from `STANDARD` through `STANDARD_IA`, `ONEZONE_IA` and
+- Rules advance from `STANDARD` or `INTELLIGENT_TIERING` through `STANDARD_IA`, `ONEZONE_IA` and
   `GLACIER_IR`. You can skip classes. Both IA classes require at least
   30 days for day-based rules. The furthest eligible class wins.
 - Removing a rule leaves existing classes in place. To change one manually,
-  copy the object with the desired storage class. Copies default to `STANDARD`.
+  copy the object with the desired storage class. Copies use the destination
+  bucket's default when you omit the class.
 - Look for `lifecycle_transitioned=` in maintenance output or leader logs.
   Verify the result with `HeadObject`. A transition preserves the version
   ID, modification time, tags and Object Lock protections.

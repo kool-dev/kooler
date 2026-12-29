@@ -30,6 +30,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Add signed [bucket storage class defaults](tests/default_class_test.py)
+  on `main`. Verified COPY, PUT, browser POST, multipart initiation,
+  explicit overrides and reset. [HA tests](tests/ha_test.py) covered leader
+  loss, minority refusal, restart and restoration at commit 322.
+  `INTELLIGENT_TIERING` records a class on the same volume.
 - [x] Implement [GetPart](tests/get_part_test.py) on `main`. Verified signed
   and presigned reads, part-relative ranges, SHA-256, aborted uploads,
   sparse numbering and archived versions after restart. [Policy tests](tests/policy_test.py)

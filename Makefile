@@ -24,6 +24,7 @@ test: build
 	uv run --with boto3 --with requests python tests/post_test.py
 	uv run --with boto3 python tests/lifecycle_test.py
 	uv run --with boto3 python tests/transitions_test.py
+	uv run --with boto3 python tests/default_class_test.py
 	uv run --with boto3 python tests/headers_test.py
 	uv run --with boto3 python tests/cors_test.py
 	uv run --with boto3 python tests/website_test.py

@@ -119,12 +119,7 @@ fn apply_controls(req: http.Request, dir: str, mut meta: Metadata) -> http.Respo
         if !valid_object_redirect(location) { return error_response(400,"InvalidRedirectLocation") }
         meta.headers.insert(redirect.clone(),location.clone())
     }
-    let tier=req.header("x-amz-storage-class") ?? "STANDARD"
-    let _ = meta.headers.remove("x-amz-storage-class")
-    if tier!="STANDARD" {
-        if class_rank(tier)==0 { return error_response(400,"InvalidStorageClass") }
-        meta.headers.insert("x-amz-storage-class",tier.clone())
-    }
+    if !assign_storage_class(dir,req.header("x-amz-storage-class"),mut meta)? { return error_response(400,"InvalidStorageClass") }
     if req.header("x-amz-tagging") is .Some(tags) {
         meta.tags = parse_query(tags)?
         if !valid_tags(meta.tags, 10) { return error_response(400, "InvalidTag") }
