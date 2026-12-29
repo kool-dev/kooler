@@ -1,0 +1,145 @@
+namespace kooler
+
+@derive(std.Json)
+struct ReplicaRule {
+    id: str = ""
+    destination: str
+    prefix: str = ""
+    priority: u64 = 0
+    enabled: bool
+    markers: bool
+    legacy: bool = false
+    has_prefix: bool = false
+}
+
+@derive(std.Json)
+struct ReplicaConfig {
+    role: str = ""
+    rules: Vec<ReplicaRule> = []
+}
+
+fn replica_role(value: str) -> bool {
+    if value.len()>2048 { return false }
+    let parts=value.split(":")
+    if parts.len()!=6 || parts[0]!="arn" || parts[1].is_empty() || parts[2]!="iam" ||
+        !parts[3].is_empty() || parts[4].is_empty() || !parts[5].starts_with("role/") ||
+        value.ends_with("/") { return false }
+    for c in value.chars() { if c<=32 || c>=127 || c==42 { return false } }
+    true
+}
+
+// Only prefix predicates are supported. Reject every other predicate so
+// a client cannot accidentally publish more keys than the rule selected.
+fn replica_config(body: [u8]) -> ReplicaConfig fails { std.Malformed } {
+    let config=ReplicaConfig {}
+    let ids=Set.new<str>()
+    let priorities=Set.new<u64>()
+    let fields=Map.new<str,str>()
+    let root_name="ReplicationConfiguration"
+    let base="$root_name/Rule/"
+    for field in elements(body,root_name)? {
+        if field.name==root_name {
+            if !field.value.trim().is_empty() { fail std.Malformed { at:0 } }
+        } else if field.name=="$root_name/Role" {
+            if !config.role.is_empty() || !replica_role(field.value) { fail std.Malformed { at:0 } }
+            config.role=field.value.clone()
+        } else if field.name=="$root_name/Rule" {
+            if !field.value.trim().is_empty() || config.rules.len()>=1000 { fail std.Malformed { at:0 } }
+            let id=fields.get("ID") ?? ""
+            if fields.contains("ID") && (id.is_empty() || id.len()>255 || !ids.insert(id.clone())) { fail std.Malformed { at:0 } }
+            let arn=fields.get("Destination/Bucket") ?? ""
+            let start="arn:aws:s3:::"
+            if !arn.starts_with(start) || !valid_bucket(arn[start.len()..arn.len()]) { fail std.Malformed { at:0 } }
+            let status=fields.get("Status") ?? ""
+            if status!="Enabled" && status!="Disabled" { fail std.Malformed { at:0 } }
+            let legacy=!fields.contains("Filter")
+            let priority=0u64
+            if legacy {
+                if fields.contains("Priority") || fields.contains("DeleteMarkerReplication") { fail std.Malformed { at:0 } }
+            } else {
+                if fields.contains("Prefix") || !fields.contains("DeleteMarkerReplication/Status") { fail std.Malformed { at:0 } }
+                priority=std.num.parse_u64(fields.get("Priority") ?? "") ?? 2147483648
+                if priority>2147483647 || !priorities.insert(priority) { fail std.Malformed { at:0 } }
+            }
+            let markers=fields.get("DeleteMarkerReplication/Status") ?? "Enabled"
+            if markers!="Enabled" && markers!="Disabled" { fail std.Malformed { at:0 } }
+            let name=if legacy { "Prefix" } else { "Filter/Prefix" }
+            let prefix=fields.get(name) ?? ""
+            if prefix.len()>1024 { fail std.Malformed { at:0 } }
+            config.rules.push(ReplicaRule { id, destination:arn[start.len()..arn.len()].clone(), prefix,
+                enabled:status=="Enabled", markers:markers=="Enabled", priority, legacy, has_prefix:fields.contains(name) })
+            fields=Map.new<str,str>()
+        } else {
+            if !field.name.starts_with(base) { fail std.Malformed { at:0 } }
+            let name=field.name[base.len()..field.name.len()].clone()
+            if fields.contains(name) { fail std.Malformed { at:0 } }
+            if name=="Filter" || name=="Destination" || name=="DeleteMarkerReplication" {
+                if !field.value.trim().is_empty() { fail std.Malformed { at:0 } }
+            } else if name!="ID" && name!="Status" && name!="Priority" && name!="Prefix" &&
+                name!="Filter/Prefix" && name!="Destination/Bucket" && name!="DeleteMarkerReplication/Status" {
+                fail std.Malformed { at:0 }
+            }
+            fields.insert(name.clone(),field.value.clone())
+        }
+    }
+    if config.role.is_empty() || config.rules.is_empty() { fail std.Malformed { at:0 } }
+    for rule in config.rules {
+        if rule.legacy!=config.rules[0].legacy { fail std.Malformed { at:0 } }
+    }
+    config
+}
+
+fn replica_xml(config: ReplicaConfig) -> http.Response {
+    let out="<ReplicationConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Role>${escape(config.role)}</Role>"
+    for rule in config.rules {
+        out.push("<Rule>")
+        if !rule.id.is_empty() { out.push("<ID>${escape(rule.id)}</ID>") }
+        if !rule.legacy { out.push("<Priority>${rule.priority}</Priority><Filter>") }
+        if rule.has_prefix { out.push("<Prefix>${escape(rule.prefix)}</Prefix>") }
+        if !rule.legacy { out.push("</Filter>") }
+        let status=if rule.enabled { "Enabled" } else { "Disabled" }
+        out.push("<Status>$status</Status><Destination><Bucket>arn:aws:s3:::${rule.destination}</Bucket></Destination>")
+        if !rule.legacy {
+            let markers=if rule.markers { "Enabled" } else { "Disabled" }
+            out.push("<DeleteMarkerReplication><Status>$markers</Status></DeleteMarkerReplication>")
+        }
+        out.push("</Rule>")
+    }
+    out.push("</ReplicationConfiguration>")
+    xml(out)
+}
+
+fn bucket_replication(req: http.Request, dir: str) -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path="$dir/.replication"
+    if req.method()==.Get {
+        if !std.sys.Fs.exists(path)? { return error_response(404,"ReplicationConfigurationNotFoundError") }
+        return replica_xml(std.json.decode<ReplicaConfig>(std.sys.Fs.read_text(path)?)?)
+    }
+    if req.method()==.Put {
+        let .Some(config)=(try replica_config(req.body_bytes())).ok() else { return error_response(400,"MalformedXML") }
+        if !std.sys.Fs.exists("$dir/.versioning")? || std.sys.Fs.read_text("$dir/.versioning")?!="Enabled" {
+            return error_response(400,"InvalidRequest")
+        }
+        raft_write(dir,".replication",std.json.encode(config))?
+        changed(path)?
+        return http.Response.empty(200)
+    }
+    if req.method()!=.Delete { return error_response(405,"MethodNotAllowed") }
+    if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+        changed(path)?
+        sync_dir(dir)?
+    }
+    http.Response.no_content()
+}
+
+test "replication rules fail closed on unknown filters and duplicate roles" {
+    let role="<Role>arn:kooler:iam::local:role/mirror</Role>"
+    let rule="<Rule><Prefix>photos/</Prefix><Status>Enabled</Status><Destination><Bucket>arn:aws:s3:::archive</Bucket></Destination></Rule>"
+    assert replica_config("<ReplicationConfiguration>$role$rule</ReplicationConfiguration>")?.rules[0].prefix=="photos/"
+    assert (try replica_config("<ReplicationConfiguration>$role$role$rule</ReplicationConfiguration>")).is_err()
+    let unknown=rule.replace("<Prefix>photos/</Prefix>","<Filter><Tag/></Filter>")
+    assert (try replica_config("<ReplicationConfiguration>$role$unknown</ReplicationConfiguration>")).is_err()
+}

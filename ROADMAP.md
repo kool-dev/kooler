@@ -31,6 +31,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Add [signed bucket replication rules](tests/bucket_replication_test.py).
+  Verified standalone prefix matching, destination restrictions, priority,
+  delete markers, retries and revocation. [HA tests](tests/ha_test.py)
+  verified configuration failover, minority refusal, restart, removal and
+  restoration at commit 305. External transfers remain standalone only.
 - [x] Support [per-object website redirects](tests/site_test.py) on `main`.
   Verified signed PUT, COPY, browser POST, multipart replay and version reads.
   [HA tests](tests/ha_test.py) completed a multipart redirect on the next

@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 
 import boto3
+import bucket_replication_test as replicas
 import requests
 from botocore.config import Config
 from botocore.exceptions import ClientError
@@ -43,6 +44,13 @@ with tempfile.TemporaryDirectory() as data:
         admin.put_object(**locked, Body=b"private")
         denied(lambda: app.get_object(**open_obj))
         denied(lambda: app.get_bucket_cors(Bucket="other-bucket"))
+        denied(lambda: app.get_bucket_replication(Bucket="other-bucket"))
+        denied(lambda: app.delete_bucket_replication(Bucket="other-bucket"))
+        denied(
+            lambda: app.put_bucket_replication(
+                Bucket="other-bucket", ReplicationConfiguration=replicas.CONFIG
+            )
+        )
         site = {"IndexDocument": {"Suffix": "index.html"}}
         denied(lambda: app.get_bucket_website(Bucket="other-bucket"))
         denied(
@@ -127,6 +135,24 @@ with tempfile.TemporaryDirectory() as data:
             "Condition": {"Bool": {"aws:SecureTransport": "false"}},
         }
         policy = {"Version": "2012-10-17", "Statement": [allow, deny, secure]}
+        for action in ("Get", "Put"):
+            grant = {
+                **allow,
+                "Resource": arn,
+                "Action": f"s3:{action}ReplicationConfiguration",
+            }
+            admin.put_bucket_policy(
+                Bucket=bucket, Policy=json.dumps({**policy, "Statement": [grant]})
+            )
+            if action == "Get":
+                denied(
+                    lambda: app.get_bucket_replication(Bucket=bucket),
+                    "ReplicationConfigurationNotFoundError",
+                )
+                denied(lambda: app.delete_bucket_replication(Bucket=bucket))
+            else:
+                denied(lambda: app.get_bucket_replication(Bucket=bucket))
+                app.delete_bucket_replication(Bucket=bucket)
         for action in ("Put", "Get", "Delete"):
             grant = {**allow, "Resource": arn, "Action": f"s3:{action}BucketWebsite"}
             admin.put_bucket_policy(

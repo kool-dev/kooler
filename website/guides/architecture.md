@@ -109,6 +109,13 @@ For an existing standalone store, copy data through S3 into a new cluster.
 A [standalone mirror](OPERATIONS.md#standalone-s3-mirrors) copies current
 objects and has no leader election.
 
+On `main`, [bucket replication rules](/kooler/replication/) use this
+sender's existing SQLite queue. Each filtered peer has its own receipt
+per key, scoped to the endpoint, source, destination and role. The sender
+checks the saved rules before each attempt. HA commits the rules through
+Raft and includes them in backups. External peer credentials stay in the
+standalone environment.
+
 ## Where to read the code
 
 The [server](server.blood) streams requests and takes locks.

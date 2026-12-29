@@ -5,6 +5,10 @@ struct Peer {
     url: str
     access: str
     secret: str
+    source: str = ""
+    destination: str = ""
+    role: str = ""
+    delete_markers: bool = false
 }
 
 @derive(std.Json)
@@ -14,14 +18,26 @@ struct Change {
     key: str
 }
 
+fn peer_id(peer: Peer) -> str {
+    if peer.source.is_empty() { return std.enc.hex_32(std.crypto.sha256(peer.url)) }
+    std.enc.hex_32(std.crypto.sha256("rule\n${peer.url}\n${peer.source}\n${peer.destination}\n${peer.role}"))
+}
+
 fn destinations() -> Vec<Peer> needs { std.sys.Env } fails { std.Malformed, std.json.Bad } {
     let peers = std.json.decode<Vec<Peer>>(std.sys.Env.var("KOOLER_PEERS") ?? "[]")?
     let seen = Set.new<str>()
     for peer in peers {
         if !(peer.url.starts_with("https://") || peer.url.starts_with("http://")) || peer.url.ends_with("/") ||
             peer.url.contains("@") || peer.url.contains("?") || peer.url.contains("#") ||
-            peer.access.is_empty() || peer.secret.is_empty() || !seen.insert(peer.url.clone()) {
+            peer.access.is_empty() || peer.secret.is_empty() || !seen.insert(peer_id(peer)) {
             fail std.Malformed { at: 0 }
+        }
+        // Full mirrors and filtered outputs have different acknowledgement
+        // guarantees. Never count a skipped key toward a write quorum.
+        if peer.source.is_empty()!=peers[0].source.is_empty() { fail std.Malformed { at:0 } }
+        if !peer.source.is_empty() || !peer.destination.is_empty() || !peer.role.is_empty() || peer.delete_markers {
+            if !valid_bucket(peer.source) || !valid_bucket(peer.destination) || !replica_role(peer.role) ||
+                (std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1")!="1" { fail std.Malformed { at:0 } }
         }
     }
     peers
@@ -54,15 +70,39 @@ fn fanout_path(base: str, bucket: str, key: str) -> str {
     "$base/.locks/r${hash[0..3]}"
 }
 
+// A rule can narrow an operator-configured route, never supply an endpoint
+// or credentials. Read it at dispatch so queued retries honor revocation.
+fn selected_rule(peer: Peer, change: Change) -> Option<ReplicaRule>
+    needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if change.bucket!=peer.source { return .None }
+    let path="${root()}/${peer.source}/.replication"
+    if !std.sys.Fs.exists(path)? { return .None }
+    let config=std.json.decode<ReplicaConfig>(std.sys.Fs.read_text(path)?)?
+    if config.role!=peer.role { return .None }
+    let selected: Option<ReplicaRule> = .None
+    for rule in config.rules {
+        if !rule.enabled || rule.destination!=peer.destination || !change.key.starts_with(rule.prefix) { continue }
+        if selected is .Some(previous) { if previous.priority>=rule.priority { continue } }
+        selected=.Some(rule.clone())
+    }
+    selected
+}
+
 fn send_change(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
     fails { std.sys.IoError } {
-    let id = std.enc.hex_32(std.crypto.sha256(peer.url))
+    let markers=true
+    if !peer.source.is_empty() {
+        let .Some(selected)=(try selected_rule(peer,change)).ok() else { return false }
+        let .Some(rule)=selected else { return true }
+        markers=rule.markers
+    }
+    let id = peer_id(peer)
     if change.seq != 0 {
         let known = Native.receipt(change.seq, id, 0)
         if known < 0 { fail std.sys.io(.Invalid, "read receipt") }
         if known == 1 { return true }
     }
-    if !(deliver(peer, change) ?? false) { return false }
+    if !(deliver(peer, change,markers) ?? false) { return false }
     if change.seq != 0 && Native.receipt(change.seq, id, 1) != 1 {
         fail std.sys.io(.Invalid, "persist receipt")
     }
@@ -74,11 +114,13 @@ fn empty_call(peer: Peer, method: str, path: str) -> i32 needs { Native } {
     Native.transfer(method, "${peer.url}$path", "${peer.access}:${peer.secret}", "x-amz-content-sha256: $hash", -1, 0, 0)
 }
 
-fn deliver(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !valid_bucket(change.bucket) || change.key.is_empty() { return false }
     let path = object_path("${root()}/${change.bucket}", change.key)
-    let remote = "/${change.bucket}/${encode(change.key).replace(".", "%2E")}"
+    let scoped=!peer.source.is_empty()
+    let target=if scoped { peer.destination.clone() } else { change.bucket.clone() }
+    let remote = "/$target/${encode(change.key).replace(".", "%2E")}"
     let buf: [u8; 16384] = [0; 16384]
     let n = Native.replica_state(change.bucket, change.key, change.seq, mut buf)
     if n < 0 { return false }
@@ -86,9 +128,10 @@ fn deliver(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.s
         if std.sys.Fs.exists(path)? {
             let marker = metadata(path)?
             if !marker.deleted || marker.key != change.key { return false }
-        }
+            if scoped && (!peer.delete_markers || !markers) { return true }
+        } else if scoped { return true }
         let code = empty_call(peer, "DELETE", remote)
-        return code == 204 || code == 404
+        return code == 204 || (!scoped && code == 404)
     }
     let expected = std.json.decode<Metadata>(std.text.from_utf8_slice(buf[0..n.to_u64()])?)?
     let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
@@ -116,7 +159,7 @@ fn deliver(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.s
         let code = Native.transfer("PUT", "${peer.url}$remote", "${peer.access}:${peer.secret}", headers,
             file.borrow().raw_fd(), len-meta.size, meta.size)
         if code == 200 { return true }
-        if code != 404 || attempt == 1 { return false }
+        if scoped || code != 404 || attempt == 1 { return false }
         let created = empty_call(peer, "PUT", "/${change.bucket}")
         if created != 200 && created != 409 { return false }
     }
@@ -135,7 +178,7 @@ fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock,
     defer Native.catalog_close()
     let targets = Vec.new<str>()
     for peer in peers {
-        targets.push(std.enc.hex_32(std.crypto.sha256(peer.url)))
+        targets.push(peer_id(peer))
     }
     if Native.seed(std.json.encode(targets)) != 1 { fail std.sys.io(.Invalid, "seed queue") }
     Native.signals()

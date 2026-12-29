@@ -31,7 +31,9 @@ fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, 
     if mfa == "Enabled" { return error_response(501, "NotImplemented") }
     if (fields.len() != 2 && !(fields.len() == 3 && mfa == "Disabled")) ||
         (status != "Enabled" && status != "Suspended") { return error_response(400, "MalformedXML") }
-    if status == "Suspended" && std.sys.Fs.exists("$dir/.object-lock")? { return error_response(409, "InvalidBucketState") }
+    if status == "Suspended" && (std.sys.Fs.exists("$dir/.object-lock")? || std.sys.Fs.exists("$dir/.replication")?) {
+        return error_response(409, "InvalidBucketState")
+    }
     std.sys.write_text(path, status)?
     changed(path)?
     http.Response.empty(200)

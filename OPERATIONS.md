@@ -462,6 +462,25 @@ cannot elect a leader or promote a mirror. For automatic failover, use
 [cluster mode](deploy/kooler/README.md#three-voter-ha-experimental). Raft
 manages the replicas and requires two of three voters.
 
+On `main`, [bucket replication rules](https://kool-dev.github.io/kooler/replication/)
+let the standalone sender filter by prefix and write to another bucket
+name. Set `source`, `destination` and `role` on every peer for this mode.
+Pre-create the destination and verify its versioning. The role must match
+exactly. Filtered peers cannot participate in synchronous write quorum
+or `kooler repair`. HA persists the settings but sends no external copies.
+
+If a filtered copy is missing, check the role, bucket names, enabled
+prefixes and sender logs. A missing destination leaves matching writes
+pending. An unmatched key leaves the queue without delivery. After
+correcting rules, use `KOOLER_RESYNC=1 kooler replicate --once` to recheck
+all current objects. This can add versions at healthy destinations.
+Stop the continuous sender first and restart it afterward.
+
+### Full mirrors
+
+Full mirrors ignore bucket replication rules. They copy all buckets
+under their original names.
+
 Configure only the primary and its sender with the same `KOOLER_PEERS`, a
 JSON array like `[{"url":"https://replica.example.test","access":"writer","secret":"REPLACE"}]`.
 Supply it through a secret manager. Use `KOOLER_PEER_CA` for a private CA.

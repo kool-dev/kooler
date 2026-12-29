@@ -20,6 +20,7 @@ from pathlib import Path
 
 import boto3
 import bucket_encryption_test as defaults
+import bucket_replication_test as replicas
 import keys_test as keys
 import logging_test as logs
 import notifications_test as events
@@ -624,6 +625,8 @@ def online_backup():
         keys.command(s3, "user-add", "backup-excluded", "*", "read")
         events.configure(s3)
         website.absent(s3)
+        replicas.absent(s3)
+        replicas.configure(s3)
         website.configure(s3)
         archived_event = events.put(s3)
         saved_log = logs.read(s3)
@@ -784,6 +787,8 @@ def online_backup():
         assert keys.command(s3) == []
         tiers.verify(s3, s3.head_object(**tiers.OBJ, ChecksumMode="ENABLED"))
         website.check(s3)
+        replicas.check(s3)
+        print("Restored bucket replication rules passed", flush=True)
         site.verify(s3)
         site.check_redirects(s3)
         print(
@@ -1011,6 +1016,7 @@ with tempfile.TemporaryDirectory() as tmp:
             first_log = logs.start(s3)
             first_event = events.start(s3)
             website.start(s3)
+            replicas.start(s3)
             site.publish(s3)
             redirect_upload = site.begin_redirects(s3)
             viewer = keys.command(s3, "user-add", "viewer", logs.SOURCE, "read")
@@ -1020,6 +1026,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 print("New leader", new, flush=True)
                 events.check(s3)
                 website.check(clients[b])
+                replicas.check(clients[b])
+                replicas.configure(s3, replicas.OFF)
                 site.verify(clients[b])
                 site.check_redirects(clients[b], complete=False)
                 s3.complete_multipart_upload(**redirect_upload)
@@ -1083,6 +1091,12 @@ with tempfile.TemporaryDirectory() as tmp:
             with pause(*(p for p in clients if p != new)):
                 keys.command(clients[new], "user-remove", "viewer", status=503)
                 site.request(clients[new], status=503)
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].delete_bucket_replication,
+                    Bucket=replicas.SOURCE,
+                )
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1181,6 +1195,12 @@ with tempfile.TemporaryDirectory() as tmp:
             site.redirect(s3)
             site.check_redirects(s3, website=False)
             website.remove(s3)
+            replicas.check(s3, replicas.OFF)
+            replicas.remove(s3)
+            print(
+                "HA bucket replication configuration: leader loss, minority refusal, restart and deletion passed",
+                flush=True,
+            )
             site.request(s3, status=403)
             print(
                 "Encrypted website serving, leader loss, minority refusal, restart and revocation passed",

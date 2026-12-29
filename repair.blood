@@ -83,7 +83,7 @@ fn repair() needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
     let peers = destinations()?
-    if peers.is_empty() { fail std.Malformed { at: 0 } }
+    if peers.is_empty() || !peers[0].source.is_empty() { fail std.Malformed { at: 0 } }
     let owner = std.sys.Fs.open("$base/.owner", .ReadWriteCreateNoFollow)?
     defer close_file(move owner)
     std.sys.Fs.lock(owner, .ExclusiveNonBlocking)?

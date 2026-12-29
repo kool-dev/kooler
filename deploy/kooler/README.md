@@ -94,6 +94,9 @@ Back up that key separately. Enabling `maintenance` or `replication` adds
 containers with the same resource requests and Secret. `replication` is the
 optional S3 mirror sender and requires `KOOLER_PEERS`. Leave it disabled for
 CSI replication. Restart the StatefulSet after changing Secret values.
+On `main`, use [filtered peer settings](https://kool-dev.github.io/kooler/replication/)
+in that Secret for prefix-based delivery. The three-voter profile stores
+bucket rules in Raft but does not run the mirror sidecar.
 
 ## Three-voter HA (experimental)
 
