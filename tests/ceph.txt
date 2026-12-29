@@ -275,3 +275,10 @@ list_buckets_invalid_auth
 list_buckets_bad_auth
 multi_objectv2_delete
 set_cors
+get_undefined_public_block
+get_public_block_deny_bucket_policy
+put_public_block
+block_public_put_bucket_acls
+block_public_object_canned_acls
+block_public_policy
+put_get_delete_public_block

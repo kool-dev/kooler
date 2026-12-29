@@ -27,6 +27,7 @@ fn error_response(status: u16, code: str) -> http.Response {
         "NoSuchKey" => "The specified key does not exist.",
         "NoSuchBucket" => "The specified bucket does not exist.",
         "NoSuchCORSConfiguration" => "The CORS configuration does not exist.",
+        "NoSuchPublicAccessBlockConfiguration" => "The public access block configuration does not exist.",
         "NoSuchVersion" => "The specified version does not exist.",
         "NoSuchUpload" => "The specified multipart upload does not exist.",
         "BucketNotEmpty" => "The bucket you tried to delete is not empty.",
@@ -75,16 +76,15 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if method != .Get && method != .Head && std.sys.Fs.exists("$base/.fenced")? {
         return error_response(503, "ServiceUnavailable")
     }
-    for name in header_names(req) {
-        if name.starts_with("x-amz-grant-") || (name == "x-amz-acl" && req.header(name) != .Some("private") &&
-            req.header(name) != .Some("bucket-owner-full-control")) { return error_response(400, "AccessControlListNotSupported") }
+    let headers = header_names(req)
+    for name in headers {
         if name.starts_with("x-amz-server-side-encryption") || name.starts_with("x-amz-copy-source-server-side-encryption") {
             if name != "x-amz-server-side-encryption" || Native.encrypted() != 1 ||
                 req.header(name) != .Some("AES256") { return error_response(501, "NotImplemented") }
         }
     }
     let controls = 0u64
-    for name in ["policy", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
+    for name in ["policy", "publicAccessBlock", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
         "delete", "lifecycle", "cors", "encryption", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
@@ -103,9 +103,25 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    for name in headers {
+        if name!="x-amz-acl" && !name.starts_with("x-amz-grant-") { continue }
+        let value = req.header(name) ?? ""
+        if unsupported_acl(name,value) { return acl_rejection(dir,public_grant(value))? }
+    }
+    if params.contains("publicAccessBlock") {
+        if has_key { return error_response(400,"InvalidRequest") }
+        return public_access_api(req,dir)?
+    }
     if !has_key && (params.contains("attributes") || params.contains("partNumber")) { return error_response(400,"InvalidRequest") }
     if params.contains("acl") {
-        if method != .Get { return error_response(400, "AccessControlListNotSupported") }
+        if method != .Get {
+            for field in elements(req.body_bytes(),"AccessControlPolicy") ?? [] {
+                if field.name=="AccessControlPolicy/AccessControlList/Grant/Grantee/URI" && public_grant(field.value) {
+                    return acl_rejection(dir,true)?
+                }
+            }
+            return error_response(400, "AccessControlListNotSupported")
+        }
         if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
         if has_key {
             let key = path[end+1..path.len()].clone()
@@ -195,9 +211,12 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
             std.sys.write_text("$pending/.object-lock", "enabled")?
             std.sys.write_text("$pending/.versioning", "Enabled")?
         }
+        let defaults = PublicBlock { block_acls:true,ignore_acls:true,block_policy:true,restrict:true }
+        std.sys.write_text("$pending/.public-access",block_xml(defaults))?
         std.sys.write_text("$pending/.created", std.time.format_rfc3339(std.sys.Clock.wall()))?
         std.sys.Fs.rename(pending, dir)?
         changed("$dir/.created")?
+        changed("$dir/.public-access")?
         if std.sys.Fs.exists("$dir/.object-lock")? {
             changed("$dir/.object-lock")?
             changed("$dir/.versioning")?
@@ -249,7 +268,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if method == .Delete {
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
-            if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" && entry.name != ".policy" && entry.name != ".cors" {
+            if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" && entry.name != ".policy" && entry.name != ".cors" && entry.name != ".public-access" {
                 return error_response(409, "BucketNotEmpty")
             }
         }

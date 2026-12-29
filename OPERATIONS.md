@@ -111,6 +111,30 @@ as plaintext secrets.
 including failed signatures and rejected bodies. Final transfer outcomes are
 outside these events.
 
+### Bucket Public Access Block
+
+On `main`, new buckets start with all four settings enabled. Existing
+buckets without a configuration return `NoSuchPublicAccessBlockConfiguration`.
+To set all four on an existing bucket:
+
+```sh
+aws --endpoint-url http://localhost:9000 s3api put-public-access-block \
+  --bucket photos --public-access-block-configuration \
+  'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true'
+```
+
+`get-public-access-block` requires `s3:GetBucketPublicAccessBlock`.
+PUT and DELETE require `s3:PutBucketPublicAccessBlock`. Each PUT replaces
+the configuration; omitted flags become false. HA replicates these settings
+and includes them in backups.
+
+`BlockPublicAcls` rejects public ACL requests with `403 AccessDenied`.
+`BlockPublicPolicy` does the same for wildcard Allow statements. Wildcard
+denials remain valid. Kooler has fixed private ACLs and accepts only local
+identities. Consequently `IgnorePublicAcls` and `RestrictPublicBuckets`
+are stored but have no additional effect. Disabling or deleting the
+configuration leaves public grants unsupported (`400`).
+
 ### Bucket policies
 
 Use `put-bucket-policy`, `get-bucket-policy`, and `delete-bucket-policy` with

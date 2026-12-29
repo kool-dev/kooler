@@ -28,9 +28,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
-- [x] Pass 277 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
+- [x] Pass 284 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
   and 18 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
+- [x] [Configure bucket Public Access Block](tests/public_access_test.py).
+  Seven upstream cases passed. [HA tests](tests/ha_test.py) verified
+  enforcement after failover, minority refusal, deletion across restart
+  and restoration of settings and enforcement at commit 242.
 - [x] [Paginate ListBuckets](tests/buckets_test.py) with signed SDK requests,
   prefix and region filters. Resume after restart, deletion of the last
   returned bucket and [HA leader loss](tests/ha_test.py).

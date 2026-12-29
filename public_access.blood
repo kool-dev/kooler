@@ -1,0 +1,88 @@
+namespace kooler
+
+@derive(Copy)
+struct PublicBlock {
+    block_acls: bool = false
+    ignore_acls: bool = false
+    block_policy: bool = false
+    restrict: bool = false
+}
+
+fn block_xml(block: PublicBlock) -> str {
+    "<PublicAccessBlockConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><BlockPublicAcls>${block.block_acls}</BlockPublicAcls><IgnorePublicAcls>${block.ignore_acls}</IgnorePublicAcls><BlockPublicPolicy>${block.block_policy}</BlockPublicPolicy><RestrictPublicBuckets>${block.restrict}</RestrictPublicBuckets></PublicAccessBlockConfiguration>"
+}
+
+fn parse_block(body: [u8]) -> PublicBlock fails { std.Malformed } {
+    let block = PublicBlock {}
+    let seen = Set.new<str>()
+    for field in elements(body,"PublicAccessBlockConfiguration")? {
+        let value = field.value.trim()
+        if field.name=="PublicAccessBlockConfiguration" {
+            if !value.is_empty() { fail std.Malformed { at:0 } }
+            continue
+        }
+        if !seen.insert(field.name.clone()) || (value!="true" && value!="false") { fail std.Malformed { at:0 } }
+        let enabled = value=="true"
+        match field.name {
+            "PublicAccessBlockConfiguration/BlockPublicAcls" => block.block_acls = enabled,
+            "PublicAccessBlockConfiguration/IgnorePublicAcls" => block.ignore_acls = enabled,
+            "PublicAccessBlockConfiguration/BlockPublicPolicy" => block.block_policy = enabled,
+            "PublicAccessBlockConfiguration/RestrictPublicBuckets" => block.restrict = enabled,
+            _ => fail std.Malformed { at:0 },
+        }
+    }
+    block
+}
+
+fn read_block(dir: str) -> PublicBlock needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$dir/.public-access"
+    if !std.sys.Fs.exists(path)? { return PublicBlock {} }
+    parse_block(std.sys.Fs.read_text(path)?)?
+}
+
+fn public_access_api(req: http.Request, dir: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path = "$dir/.public-access"
+    if req.method()==.Get {
+        if !std.sys.Fs.exists(path)? { return error_response(404,"NoSuchPublicAccessBlockConfiguration") }
+        return xml(block_xml(read_block(dir)?))
+    }
+    if req.method()==.Put {
+        let .Some(block) = (try parse_block(req.body_bytes())).ok() else { return error_response(400,"MalformedXML") }
+        raft_write(dir,".public-access",block_xml(block))?
+        changed(path)?
+        return http.Response.empty(200)
+    }
+    if req.method()!=.Delete { return error_response(405,"MethodNotAllowed") }
+    if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+        changed(path)?
+        sync_dir(dir)?
+    }
+    http.Response.no_content()
+}
+
+fn public_grant(value: str) -> bool {
+    value=="public-read" || value=="public-read-write" || value=="authenticated-read" ||
+        value.contains("/groups/global/AllUsers") || value.contains("/groups/global/AuthenticatedUsers")
+}
+
+// Private ownership is unconditional. Clearing BlockPublicAcls does not
+// enable mutable ACLs, and there are no stored public ACLs to honor.
+fn acl_rejection(dir: str, public_grant_requested: bool) -> http.Response
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if public_grant_requested && read_block(dir)?.block_acls { return error_response(403,"AccessDenied") }
+    error_response(400,"AccessControlListNotSupported")
+}
+
+fn unsupported_acl(name: str, value: str) -> bool {
+    name.starts_with("x-amz-grant-") || ((name=="acl" || name=="x-amz-acl") &&
+        value!="private" && value!="bucket-owner-full-control")
+}
+
+test "public access settings reject duplicate or unknown fields" {
+    assert (try parse_block("<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls><BlockPublicAcls>false</BlockPublicAcls></PublicAccessBlockConfiguration>")).is_err()
+    assert (try parse_block("<PublicAccessBlockConfiguration><Unknown>true</Unknown></PublicAccessBlockConfiguration>")).is_err()
+    assert (try parse_block("<PublicAccessBlockConfiguration><IgnorePublicAcls>maybe</IgnorePublicAcls></PublicAccessBlockConfiguration>")).is_err()
+}

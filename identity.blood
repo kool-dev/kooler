@@ -75,6 +75,9 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("publicAccessBlock") {
+        return !has_key && permits(rules, if get { "s3:GetBucketPublicAccessBlock" } else { "s3:PutBucketPublicAccessBlock" }, arn)
+    }
     if q.contains("attributes") {
         let action = if q.contains("versionId") { "s3:GetObjectVersion" } else { "s3:GetObject" }
         return get && permits(rules,action,arn) && permits(rules,"${action}Attributes",arn)

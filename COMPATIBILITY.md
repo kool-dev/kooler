@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -39,6 +39,9 @@ before switching to a newer build.
 | GetBucketPolicy | Partial | Primary credentials only. |
 | PutBucketPolicy | Partial | Authenticated principals, explicit denies, trailing wildcards and secure transport. See [policy tests](tests/policy_test.py). |
 | DeleteBucketPolicy | Partial | Primary credentials only. |
+| GetPublicAccessBlock | Core | Returns all four bucket settings or `NoSuchPublicAccessBlockConfiguration`. |
+| PutPublicAccessBlock | Partial | Replaces all four flags. Public ACLs and wildcard grants remain unavailable even if blocking is disabled. See [enforcement](OPERATIONS.md#bucket-public-access-block). |
+| DeletePublicAccessBlock | Core | Idempotent. Leaves the bucket private. |
 | GetBucketEncryption | Partial | Reports server-wide local AES256 encryption when configured. |
 | PutBucketEncryption | No | Configure `KOOLER_SSE_KEY_FILE` outside S3. |
 | DeleteBucketEncryption | No | No per-bucket encryption switch. |
@@ -104,7 +107,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | DeleteBucketReplication | No | S3 replication rules |
 | DeleteBucketWebsite | No | Website hosting |
 | DeleteObjectAnnotation | No | Annotations |
-| DeletePublicAccessBlock | No | Public access |
 | GetBucketAbac | No | Attribute-based access |
 | GetBucketAccelerateConfiguration | No | Transfer acceleration |
 | GetBucketAnalyticsConfiguration | No | Analytics |
@@ -124,7 +126,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketWebsite | No | Website hosting |
 | GetObjectAnnotation | No | Annotations |
 | GetObjectTorrent | No | BitTorrent |
-| GetPublicAccessBlock | No | Public access |
 | ListBucketAnalyticsConfigurations | No | Analytics |
 | ListBucketIntelligentTieringConfigurations | No | Tiering |
 | ListBucketInventoryConfigurations | No | Inventory |
@@ -146,7 +147,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketRequestPayment | No | Requester pays |
 | PutBucketWebsite | No | Website hosting |
 | PutObjectAnnotation | No | Annotations |
-| PutPublicAccessBlock | No | Public access |
 | RenameObject | No | Directory buckets |
 | RestoreObject | No | Archive retrieval |
 | SelectObjectContent | No | S3 Select |

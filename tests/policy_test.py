@@ -43,6 +43,14 @@ with tempfile.TemporaryDirectory() as data:
         admin.put_object(**locked, Body=b"private")
         denied(lambda: app.get_object(**open_obj))
         denied(lambda: app.get_bucket_cors(Bucket="other-bucket"))
+        denied(lambda: app.get_public_access_block(Bucket="other-bucket"))
+        denied(lambda: app.delete_public_access_block(Bucket="other-bucket"))
+        denied(
+            lambda: app.put_public_access_block(
+                Bucket="other-bucket",
+                PublicAccessBlockConfiguration={"BlockPublicAcls": False},
+            )
+        )
         denied(lambda: app.delete_bucket_cors(Bucket="other-bucket"))
         denied(
             lambda: app.put_bucket_cors(
@@ -132,7 +140,6 @@ with tempfile.TemporaryDirectory() as data:
         for bad in (
             {"Condition": {"StringLike": {}}},
             {"NotPrincipal": "app"},
-            {"Principal": "*"},
             {"Resource": "arn:aws:s3:::another/*"},
             {"Action": "s3:*Object"},
         ):

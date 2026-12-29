@@ -30,7 +30,12 @@ fn policy_strings(value: std.json.Value) -> Vec<str> fails { std.Malformed } {
     result
 }
 
-fn bucket_rules(data: str, bucket: str, access: str) -> Vec<Statement> needs { Native }
+struct BucketPolicy {
+    rules: Vec<Statement> = []
+    public_allow: bool = false
+}
+
+fn bucket_rules(data: str, bucket: str, access: str) -> BucketPolicy needs { Native }
     fails { std.Malformed, std.json.Bad } {
     let doc = std.json.decode<std.json.Value>(data)?
     policy_fields(doc, ["Version", "Id", "Statement"])?
@@ -42,7 +47,7 @@ fn bucket_rules(data: str, bucket: str, access: str) -> Vec<Statement> needs { N
         for i in 0..items.len() { rows.push(items[i].clone()) }
     } else { rows.push(entries.clone()) }
     if rows.is_empty() { fail std.Malformed { at: 0 } }
-    let result = Vec.new<Statement>()
+    let result = BucketPolicy {}
     let arn = "arn:aws:s3:::$bucket"
     for row in rows {
         policy_fields(row, ["Sid", "Effect", "Principal", "Resource", "Action", "Condition"])?
@@ -55,7 +60,7 @@ fn bucket_rules(data: str, bucket: str, access: str) -> Vec<Statement> needs { N
         }
         let users = policy_strings(principal)?
         for user in users {
-            if user.contains("*") && (user != "*" || effect != "Deny") { fail std.Malformed { at: 0 } }
+            if user.contains("*") && user != "*" { fail std.Malformed { at: 0 } }
             if user.contains("/") || user.contains(":") { fail std.Malformed { at: 0 } }
         }
         let resources = policy_strings(row.get("Resource") ?? .Null)?
@@ -66,6 +71,10 @@ fn bucket_rules(data: str, bucket: str, access: str) -> Vec<Statement> needs { N
         for action in actions {
             if !std.text.ascii_lower_str(action).starts_with("s3:") && action != "*" { fail std.Malformed { at: 0 } }
         }
+        // Classify the whole document even when this connection does not
+        // match the statement's transport condition.
+        let wildcard_allow = effect=="Allow" && users.contains("*")
+        if wildcard_allow { result.public_allow=true }
         if (try row.get("Condition")).ok() is .Some(condition) {
             policy_fields(condition, ["Bool"])?
             let boolean = condition.get("Bool") ?? .Null
@@ -78,8 +87,8 @@ fn bucket_rules(data: str, bucket: str, access: str) -> Vec<Statement> needs { N
                 } else { fail std.Malformed { at: 0 } }
             if secure != (Native.tls_active() == 1 && Native.member() == 0) { continue }
         }
-        if users.contains(access) || users.contains("*") {
-            result.push(Statement { Effect: effect.clone(), Resource: resources, Action: actions })
+        if !wildcard_allow && (users.contains(access) || users.contains("*")) {
+            result.rules.push(Statement { Effect: effect.clone(), Resource: resources, Action: actions })
         }
     }
     result
@@ -96,8 +105,11 @@ fn policy_api(req: http.Request, dir: str, bucket: str) -> http.Response
     if req.method() == .Put {
         if req.body_bytes().len() > 20480 { return error_response(400, "MalformedPolicy") }
         let data = std.text.from_utf8_slice(req.body_bytes())?
-        let validated: Option<Vec<Statement>> = try bucket_rules(data, bucket, "")
-        if validated.is_none() { return error_response(400, "MalformedPolicy") }
+        let .Some(validated) = (try bucket_rules(data,bucket,"")).ok() else { return error_response(400,"MalformedPolicy") }
+        if validated.public_allow {
+            if read_block(dir)?.block_policy { return error_response(403,"AccessDenied") }
+            return error_response(400,"MalformedPolicy")
+        }
         std.sys.write_text(path, data)?
     } else if req.method() == .Delete {
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
@@ -125,7 +137,11 @@ fn effective_rules(access: str, bucket: str) -> Vec<Statement>
     if valid_bucket(bucket) {
         let path = "${root()}/$bucket/.policy"
         if std.sys.Fs.exists(path)? {
-            for rule in bucket_rules(std.sys.Fs.read_text(path)?, bucket, access)? { rules.push(rule.clone()) }
+            let document = bucket_rules(std.sys.Fs.read_text(path)?,bucket,access)?
+            // Only local identities are supported. Fail closed even on a
+            // manually restored document containing public grants.
+            if document.public_allow { return [] }
+            for rule in document.rules { rules.push(rule.clone()) }
         }
     }
     rules

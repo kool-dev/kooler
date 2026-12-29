@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
+import public_access_test as access_block
 from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 from buckets_test import first_page, resume
@@ -403,6 +404,7 @@ def lifecycle_failover():
         with connect(pod) as s3:
             ready(s3)
             missing(s3, bucket)
+            access_block.absent(s3, bucket)
             preflight(s3, bucket, 403)
             assert markers(s3) == after
             assert not s3.list_objects_v2(Bucket=plain)["KeyCount"]
@@ -592,6 +594,7 @@ def online_backup():
     with connect(follower) as s3:
         ready(s3)
         s3.create_bucket(Bucket="empty-bucket")
+        access_block.configure(s3, "empty-bucket")
         s3.put_bucket_cors(
             Bucket="empty-bucket", CORSConfiguration={"CORSRules": RULES}
         )
@@ -743,6 +746,10 @@ def online_backup():
     with connect("recovery-0") as s3:
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
+        access_block.enforced(s3, "empty-bucket")
+        print(
+            "Restored Public Access Block settings and enforcement passed", flush=True
+        )
         assert s3.get_bucket_cors(Bucket="empty-bucket")["CORSRules"] == RULES
         preflight(s3, "empty-bucket")
         print("Restored bucket CORS and preflight passed", flush=True)
@@ -887,6 +894,7 @@ with tempfile.TemporaryDirectory() as tmp:
             bucket = "ha-test"
             obj = {"Bucket": bucket, "Key": "test/ü +%.txt"}
             s3.create_bucket(Bucket=bucket)
+            access_block.configure(s3, bucket)
             s3.put_bucket_cors(Bucket=bucket, CORSConfiguration={"CORSRules": RULES})
             preflight(clients[b], bucket)
             # Take a follower offline immediately before the first checkpoint.
@@ -933,6 +941,7 @@ with tempfile.TemporaryDirectory() as tmp:
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                access_block.enforced(s3, bucket)
                 resume(clients[b], bucket_token)
                 print(
                     "Signed ListBuckets pagination across leader change passed",
@@ -969,6 +978,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 == body
             )
             with pause(*(p for p in clients if p != new)):
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].delete_public_access_block,
+                    Bucket=bucket,
+                )
                 preflight(clients[new], bucket, 503)
                 try:
                     clients[new].put_object(**obj, Body=b"minority")
@@ -1000,6 +1015,13 @@ with tempfile.TemporaryDirectory() as tmp:
         with connect("storage-0") as s3:
             ready(s3)
             preflight(s3, bucket)
+            access_block.enforced(s3, bucket)
+            s3.delete_public_access_block(Bucket=bucket)
+            access_block.absent(s3, bucket)
+            print(
+                "HA Public Access Block failover, minority refusal and deletion passed",
+                flush=True,
+            )
             s3.delete_bucket_cors(Bucket=bucket)
             missing(s3, bucket)
             preflight(s3, bucket, 403)

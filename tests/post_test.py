@@ -18,6 +18,21 @@ with tempfile.TemporaryDirectory() as data, server(data) as (client, _):
         ).status_code
 
     assert send(b"12345") == 204
+    public = client.generate_presigned_post(
+        bucket,
+        "uploads/photo",
+        Fields={"acl": "public-read"},
+        Conditions=[{"acl": "public-read"}],
+    )
+    assert (
+        requests.post(
+            public["url"],
+            data=public["fields"],
+            files={"file": ("photo", b"blocked")},
+            timeout=5,
+        ).status_code
+        == 403
+    )
     assert send(b"12", key="private/photo") == 403
     assert send(b"123456") == 403
     assert send(b"1") == 403

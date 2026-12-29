@@ -268,6 +268,7 @@ deletes in `0.9.0`.**
 - Buckets: create, list, head, location, delete when empty. Recreating an
   existing owned bucket is idempotent. Deleting a bucket discards pending
   multipart uploads. ACL reads report private ownership; public grants are rejected.
+  On `main`, new buckets enable all four [Public Access Block settings](OPERATIONS.md#bucket-public-access-block).
 - Objects: put, get, head, copy, delete, bulk delete, single byte ranges,
   ETags, conditional reads by date, `If-Match` and `If-None-Match` on ordinary object requests, user
   metadata, common content headers and signed download response overrides.
@@ -363,7 +364,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 277 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 284 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

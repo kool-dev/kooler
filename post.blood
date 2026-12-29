@@ -122,6 +122,9 @@ fn post_upload(req: http.Request, dir: str, bucket: str, stage: str) -> http.Res
     let form = parse_form(req, bucket)?
     if !check_policy(form) { return error_response(403, "AccessDenied") }
     for name in form.fields.keys_view() {
+        if unsupported_acl(name,form.fields.get(name) ?? "") {
+            return acl_rejection(dir,public_grant(form.fields.get(name) ?? ""))?
+        }
         if name.starts_with("x-amz-server-side-encryption") &&
             (name != "x-amz-server-side-encryption" || Native.encrypted() != 1 || form.fields.lookup(name) != .Some("AES256")) {
             return error_response(501, "NotImplemented")

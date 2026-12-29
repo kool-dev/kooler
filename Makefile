@@ -22,6 +22,7 @@ test: build
 	uv run --with boto3 python tests/lifecycle_test.py
 	uv run --with boto3 python tests/headers_test.py
 	uv run --with boto3 python tests/cors_test.py
+	uv run --with boto3 python tests/public_access_test.py
 	uv run --with boto3 python tests/encryption_test.py
 	uv run --with boto3 --with requests python tests/policy_test.py
 
