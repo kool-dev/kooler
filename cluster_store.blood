@@ -37,18 +37,22 @@ struct HardState {
     commit: u64 = 0
 }
 
-fn raft_write(dir: str, name: str, body: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn raft_write(dir: str, name: str, body: str, profile: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let tmp = "$dir/$name.tmp"
     let file = std.sys.Fs.open(tmp, .ReadWriteCreateTrunc)?
     defer close_file(move file)
     std.sys.Fs.write_all(file, body)?
+    let start = if profile { Native.millis() } else { 0u64 }
     std.sys.Fs.sync(file, .Stable)?
+    let synced = if profile { Native.millis() } else { 0u64 }
     std.sys.Fs.rename(tmp, "$dir/$name")?
+    let renamed = if profile { Native.millis() } else { 0u64 }
     sync_dir(dir)?
+    if profile { std.sys.Stdio.eprintln("ha_ms $name file_sync=${synced-start} dir_sync=${Native.millis()-renamed}") }
 }
 
-fn persist(state: HardState) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    raft_write("/data/.raft", "state", std.json.encode(state))?
+fn persist(state: HardState, profile: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    raft_write("/data/.raft", "state", std.json.encode(state),profile)?
 }
 
 fn log_dir(state: HardState, index: u64) -> str {
@@ -72,9 +76,9 @@ fn begin_entry() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/data/.raft/tmp")?
 }
 
-fn seal_entry(path: str, entry: LogEntry) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    raft_write("/data/.raft/tmp", "term", "${entry.epoch}")?
-    raft_write("/data/.raft/tmp", "entry", std.json.encode(entry))?
+fn seal_entry(path: str, entry: LogEntry, profile: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    raft_write("/data/.raft/tmp", "term", "${entry.epoch}",profile)?
+    raft_write("/data/.raft/tmp", "entry", std.json.encode(entry),profile)?
     std.sys.Fs.remove_tree(path)?
     std.sys.Fs.rename("/data/.raft/tmp", path)?
     sync_dir("/data/.raft")?
@@ -90,7 +94,7 @@ fn safe_file(name: str) -> bool {
     true
 }
 
-fn add_local(mut state: HardState, noop: bool) needs { std.sys.Fs, std.sys.Stdio, Native }
+fn add_local(mut state: HardState, noop: bool, profile: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed } {
     let entry = LogEntry { epoch: state.term }
     begin_entry()?
@@ -118,9 +122,9 @@ fn add_local(mut state: HardState, noop: bool) needs { std.sys.Fs, std.sys.Stdio
             entry.files.push(move file)
         }
     }
-    seal_entry("/data/.raft/e${state.last+1}",entry)?
+    seal_entry("/data/.raft/e${state.last+1}",entry,profile)?
     state.last += 1
-    persist(state)?
+    persist(state,profile)?
 }
 
 // An interrupted checkpoint, snapshot installation or suffix truncation

@@ -11,6 +11,7 @@ struct Voter {
     deadline: u64 = 0
     heartbeat: u64 = 0
     backend: i32 = 0
+    profile: bool = false
 }
 
 @derive(std.Json)
@@ -76,23 +77,33 @@ fn may_vote(state: HardState, req: Rpc, last_term: u64) -> bool {
         fresh_log(last_term,state.last,req.epoch,req.index)
 }
 
-fn receive_entry(req: Rpc) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+fn receive_entry(req: Rpc, profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
     begin_entry()?
     let entry = LogEntry { epoch: req.epoch }
+    let transfer = 0u64
+    let flush = 0u64
     for i in 0..req.count {
         let .Some(file) = (try std.json.decode<LogFile>(message(0))).ok() else { return false }
         if !safe_file(file.name) { return false }
         if !file.removed {
             let fd = std.sys.Fs.open("/data/.raft/tmp/$i",.ReadWriteCreateNew)?
             defer close_file(move fd)
+            let start = if profile { Native.millis() } else { 0u64 }
             if Native.pipe_file(0,fd.borrow().raw_fd(),file.size,0)!=1 { return false }
+            let received = if profile { Native.millis() } else { 0u64 }
             std.sys.Fs.sync(fd,.Stable)?
+            if profile {
+                transfer+=received-start
+                flush+=Native.millis()-received
+            }
         }
         entry.files.push(file.clone())
     }
     let prefix = if req.op == "snapshot" { "s" } else { "e" }
-    seal_entry("/data/.raft/$prefix${req.index}",entry)?
+    let sealing = if profile { Native.millis() } else { 0u64 }
+    seal_entry("/data/.raft/$prefix${req.index}",entry,profile)?
+    if profile { std.sys.Stdio.eprintln("ha_ms follower receive=${transfer} payload_sync=$flush seal=${Native.millis()-sealing}") }
     true
 }
 
@@ -153,14 +164,14 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
                 sweep_log(voter.disk)?
             }
             let ready = Answer { term: voter.disk.term, want: req.index }
-            if Native.frame(0,std.json.encode(ready))!=1 || !receive_entry(req)? { return no }
+            if Native.frame(0,std.json.encode(ready))!=1 || !receive_entry(req,voter.profile)? { return no }
             voter.disk.last = req.index
             if snapshot {
                 voter.disk.base = req.index
                 voter.disk.commit = req.index
                 voter.disk.learner = false
             }
-            persist(voter.disk)?
+            persist(voter.disk,voter.profile)?
             if snapshot { sweep_log(voter.disk)? }
             reset_timer(mut voter)?
         }
@@ -168,7 +179,7 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     let upto = std.num.min(req.commit,req.index)
     if upto > voter.disk.commit {
         voter.disk.commit = upto
-        persist(voter.disk)?
+        persist(voter.disk,voter.profile)?
         compact(mut voter.disk)?
     }
     yes
@@ -209,7 +220,11 @@ fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.s
             term: voter.disk.term,id: voter.id,index,previous: log_term(voter.disk,prev)?,
             epoch: entry.epoch,commit: voter.disk.commit,count: entry.files.len() }
         let dir = if beat { "" } else { log_dir(voter.disk,index) }
+        let start = if voter.profile { Native.millis() } else { 0u64 }
         let reply = contact(voter.hosts[id],req,dir,entry)?
+        if voter.profile && !beat {
+            std.sys.Stdio.eprintln("ha_ms peer rpc=${Native.millis()-start}")
+        }
         if reply.term > voter.disk.term {
             follow(mut voter,reply.term,3)?
             reset_timer(mut voter)?
@@ -251,7 +266,7 @@ fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio 
     if voter.disk.commit < voter.disk.last {
         if log_term(voter.disk,voter.disk.last)? != voter.disk.term { return false }
         voter.disk.commit = voter.disk.last
-        persist(voter.disk)?
+        persist(voter.disk,voter.profile)?
         compact(mut voter.disk)?
     }
     reset_timer(mut voter)?

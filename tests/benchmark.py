@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from itertools import pairwise
@@ -44,8 +45,37 @@ def ready(url):
     raise RuntimeError(f"Kooler did not become ready at {url}")
 
 
+def profile_summary(nodes):
+    timings = defaultdict(list)
+    for node in nodes:
+        logs = subprocess.check_output(
+            ["docker", "logs", node], stderr=subprocess.STDOUT, text=True, timeout=30
+        )
+        for line in logs.splitlines():
+            if not line.startswith("ha_ms "):
+                continue
+            _, section, *fields = line.split()
+            for field in fields:
+                name, value = field.split("=")
+                if name != "bytes":
+                    timings[f"{section}.{name}"].append(int(value))
+    if (
+        not {"put.lock", "peer.rpc", "follower.receive", "state.file_sync"}
+        <= timings.keys()
+    ):
+        raise RuntimeError("Incomplete HA profile; check image and Docker logging")
+    return {
+        key: {
+            "n": len(values),
+            "mean_ms": round(sum(values) / len(values), 3),
+            "p95_ms": sorted(values)[math.ceil(0.95 * len(values)) - 1],
+        }
+        for key, values in sorted(timings.items())
+    }
+
+
 @contextmanager
-def deployment(image, ha, workers):
+def deployment(image, ha, workers, profile):
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
     env = dict(os.environ, KOOLER_SECRET_KEY=secret)
@@ -91,6 +121,8 @@ def deployment(image, ha, workers):
                     f"KOOLER_GROUP={group}",
                     "-e",
                     "KOOLER_BOOTSTRAP=1",
+                    "-e",
+                    f"KOOLER_HA_PROFILE={int(profile)}",
                     "-v",
                     f"{peer}:/peer:ro",
                 ]
@@ -152,7 +184,7 @@ def deployment(image, ha, workers):
             )
             for url in urls
         ]
-        yield clients, groups
+        yield clients, groups, nodes
         if ha:
             for _ in range(30):
                 states = [
@@ -225,7 +257,11 @@ def measure(groups, work):
 
 def trial(args, image, mode, repeat, emit):
     with (
-        deployment(image, mode == "ha", args.workers) as (clients, groups),
+        deployment(image, mode == "ha", args.workers, args.profile) as (
+            clients,
+            groups,
+            nodes,
+        ),
         ThreadPoolExecutor(args.concurrency) as pool,
         tempfile.TemporaryDirectory() as tmp,
     ):
@@ -285,6 +321,8 @@ def trial(args, image, mode, repeat, emit):
                 metrics["mib_s"] = size * args.requests / metrics["seconds"]
                 metrics["ops_s"] = args.requests / metrics["seconds"]
                 report(op, size, metrics)
+        if args.profile and mode == "ha":
+            emit({"trial": repeat, "profile": profile_summary(nodes)})
 
 
 def main():
@@ -296,6 +334,11 @@ def main():
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 16])
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--profile",
+        action="store_true",
+        help="Summarize Blood HA timings, including warm-ups",
+    )
     args = parser.parse_args()
     if (
         min(args.workers, args.concurrency, args.requests, args.trials, *args.sizes) < 1

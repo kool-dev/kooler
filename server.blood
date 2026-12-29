@@ -341,6 +341,8 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         .Some(move file)
     } else { .None }
     defer { match move out { .Some(file) => close_file(move file), .None => () } }
+    let profile = Native.member()!=0 && head.method==.Put && std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
+    let started = if profile { Native.millis() } else { 0u64 }
     let status = receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500
     if status != 200 {
         audit_request(req, bucket, target, ctx.access, status, transfer.size, 0)
@@ -358,7 +360,9 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let cluster_write = Native.member()!=0 && head.method!=.Get && !head_only && head.method!=.Options
     let exclusive = cluster_write || req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete))
+    let waiting = if profile { Native.millis() } else { 0u64 }
     std.sys.Fs.lock(lock, if exclusive { .Exclusive } else { .Shared })?
+    let acquired = if profile { Native.millis() } else { 0u64 }
     let bucket_hash = std.enc.hex_32(std.crypto.sha256(bucket))
     let key_hash = std.enc.hex_32(std.crypto.sha256(target))
     let bucket_lock = std.sys.Fs.open("${root()}/.locks/b${bucket_hash[0..3]}", .ReadWriteCreateNoFollow)?
@@ -376,7 +380,9 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             std.sys.write_text(journal,"")?
         }
     }
+    let checked = if profile { Native.millis() } else { 0u64 }
     let reply = handle(req, params, mut transfer)
+    let handled = if profile { Native.millis() } else { 0u64 }
     if cluster_write {
         if reply.status>=500 || !barrier("publish") {
             let _ = barrier("abort")
@@ -389,6 +395,9 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.lock(key_lock, .Unlock)?
         std.sys.Fs.lock(bucket_lock, .Unlock)?
         std.sys.Fs.lock(lock, .Unlock)?
+        if profile && reply.status==200 {
+            std.sys.Stdio.eprintln("ha_ms put bytes=${transfer.size} stage=${waiting-started} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${Native.millis()-handled}")
+        }
         return send_reply(peer, move reply, head_only, keep)?
     }
     // Pin this generation before allowing a rename or delete.

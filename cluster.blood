@@ -19,14 +19,19 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
     let no = Answer { term:voter.disk.term }
     if req.term != voter.disk.term || voter.leader != voter.id || voter.backend<=0 { return no }
     if req.op == "abort" { follow(mut voter,voter.disk.term,3)?; return no }
+    let start = if voter.profile { Native.millis() } else { 0u64 }
     if req.op == "publish" {
         if std.sys.Fs.stat("/data/.work/.changes")?.len > 0 {
-            add_local(mut voter.disk,false)?
+            add_local(mut voter.disk,false,voter.profile)?
         }
     } else if req.op != "check" && req.op != "backup" { return no }
+    let added = if voter.profile { Native.millis() } else { 0u64 }
     if !majority(mut voter)? {
         if req.op == "publish" { follow(mut voter,voter.disk.term,3)? }
         return no
+    }
+    if voter.profile && req.op=="publish" {
+        std.sys.Stdio.eprintln("ha_ms leader local=${added-start} replicate_commit=${Native.millis()-added}")
     }
     Answer { term:voter.disk.term,ok:true,base:voter.disk.base,commit:voter.disk.commit }
 }
@@ -203,7 +208,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
     let disk = open_voter(member,id)?
     sweep_log(disk)?
-    let voter = Voter { id, hosts, disk }
+    let voter = Voter { id, hosts, disk, profile:std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1") }
     reset_timer(mut voter)?
     std.sys.write_text("/data/.raft/route","")?
     let listener = http.listen_on(http.ANY_ADDR,9001)?
