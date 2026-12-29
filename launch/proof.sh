@@ -9,7 +9,7 @@ case "${1:-hd}" in
         frames="7 29 54 83 110 143 171 201 290 370 423 466 490 566 661 698 757 775 841 943 996"
         ;;
     x)
-        movie=$PWD/kooler-x.mp4
+        movie=$PWD/kooler-demo.mp4
         sheet=$PWD/preview-x.png
         frames="7 29 46 70 96 158 185 223 292 372 494 558 611 653 727"
         ;;

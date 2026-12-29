@@ -18,7 +18,7 @@ sections='macro:0:2.75,brand:2.75:10,hardware:10:26,console:26:30,cli:32:36,depl
 if [ "${1:-}" = x ]; then
     shift
     short=true
-    name=kooler-x
+    name=kooler-demo
     shutter=15..40:2,48..243:2,317..354:2,514..545:2,568..768:2
     sections='macro:0:2,brand:2:5,client:5:8,console:8:10,hardware:10:24,deploy:24:28,resolve:28:32'
 fi

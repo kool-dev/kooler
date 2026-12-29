@@ -1,6 +1,6 @@
 # Kooler — Built with Blood
 
-The [32-second launch film](kooler-x.mp4) and the 44-second master
+The [32-second launch film](kooler-demo.mp4) and the 44-second master
 share the same Bloodshot source, 24 fps timeline and original
 48 kHz stereo score.
 
@@ -31,7 +31,7 @@ sh launch/render.sh x hd
 sh launch/proof.sh x
 ```
 
-This writes `kooler-x.mp4`, `kooler-x.wav` and `preview-x.png` in `launch/`.
+This writes `kooler-demo.mp4`, `kooler-demo.wav` and `preview-x.png` in `launch/`.
 Only the 1080p short cut is tracked. The proof sheets and audio stay local.
 The `SOCIAL` switch speeds up the reveal after the splash. At five seconds,
 `walkthrough` shows a configured [AWS CLI](https://kool-dev.github.io/kooler/clients/)

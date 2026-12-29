@@ -1,21 +1,24 @@
-<p align="center">
-  <a href="https://kool.dev"><img src="launch/kool.png" alt="Kool.dev" width="200"></a>
-</p>
+<div align="center">
 
-# Kooler
+<a href="https://kool.dev"><img src="launch/kool.png" alt="Kool.dev" width="240"></a>
 
-Kooler is an S3-compatible object store written in Blood. Point your app's
-S3 client at a Linux machine you control. Uploads stream to disk, and you
-can browse the same files in the built-in console.
+**Kooler · S3-compatible object storage on your own servers**
 
-One server needs a persistent directory. If you need automatic failover,
-the same image runs a [three-node cluster](https://kool-dev.github.io/kooler/architecture/).
+[Get started](#run-locally) · [Docs](https://kool-dev.github.io/kooler/) · [Docker Compose](https://kool-dev.github.io/kooler/docker/#docker-compose) · [Kubernetes & Helm](https://kool-dev.github.io/kooler/helm/) · [S3 compatibility](https://kool-dev.github.io/kooler/compatibility/)
 
-[Documentation](https://kool-dev.github.io/kooler/) · [Docker Compose](https://kool-dev.github.io/kooler/docker/#docker-compose) · [Kubernetes & Helm](https://kool-dev.github.io/kooler/helm/) · [S3 compatibility](https://kool-dev.github.io/kooler/compatibility/)
+</div>
 
-https://github.com/user-attachments/assets/b53c1237-6ac5-4b78-8c8b-af50207199f8
+https://github.com/user-attachments/assets/dfd4d287-df2d-4883-8b3a-b43fa1a362b2
 
-**Pre-production:** keep independent backups in both modes.
+> [!WARNING]
+> Kooler is in pre-production. Keep independent backups in both single-node and cluster mode.
+
+Kooler is written in [Blood](https://github.com/anomalyco/blood). Point your
+app’s S3 client at a Linux server you control. Kooler streams uploads to disk
+and lets you browse them in the built-in console.
+
+Start with one server and a persistent directory. For automatic failover,
+run the same image on a [three-node cluster](https://kool-dev.github.io/kooler/architecture/).
 
 ## Run locally
 
