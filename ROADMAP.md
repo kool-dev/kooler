@@ -4,8 +4,9 @@ Goal: one lightweight Blood server that works on a single Linux machine or
 as a highly available Kubernetes cluster. Keep standalone setup independent
 of cluster services. Protect acknowledged writes in both modes.
 
-**Current work:** verify `0.9.0` conformance CI. **Next:** complete S3
-checksum responses for multipart objects. HA remains experimental.
+**Completed on main:** multipart checksum responses. **Next:** map remaining
+S3 compatibility gaps, including GetObjectAttributes and reads by part number.
+HA remains experimental.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -22,17 +23,19 @@ tag identifies a build; production readiness requires the checks below.
   `sha256:0391868a890163ad32b981a70146a9b2c7fc443c93b3a163563235d80c97ca5c`.
 - [x] Start the published image with [Compose](compose.yaml), write an object,
   restart the container and read back all 65,536 bytes unchanged.
-- [ ] Confirm [release conformance CI](https://github.com/kool-dev/kooler/actions/runs/52559084545).
+- [x] Confirm [release conformance CI](https://github.com/kool-dev/kooler/actions/runs/52559084545).
 
 ## 2. S3 compatibility
 
-- [x] Pass 207 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
+- [x] Pass 211 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
   and 14 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
 - [x] Test bucket defaults, retention bypass permissions, legal holds and
   [standalone lifecycle expiration](tests/lifecycle_test.py).
-- [ ] Return correct full-object and composite checksum values on multipart
-  completion, GET and HEAD. Test SDK validation, bad checksums and restart.
+- [x] Return full-object and composite checksums on multipart completion, GET
+  and HEAD. [SDK tests](tests/checksum_test.py) cover seven combinations,
+  bad checksums, retries and encrypted restarts. The HA suite also completes
+  a restored upload and checks the composite SHA-256 value.
 - [ ] Publish an operation-by-operation compatibility table. Map partial
   coverage to failing or missing tests, starting with multipart pagination,
   conditional requests, response headers and S3 error codes.
@@ -48,6 +51,8 @@ tag identifies a build; production readiness requires the checks below.
   hardware, concurrency, object sizes and encryption settings.
 - [ ] Set regression limits from the baseline. Verify memory stays bounded
   as object sizes grow and measure listings with a million keys.
+- [x] Move CRC64/NVME from C into Blood. Check the standard vector across
+  chunks and compare multipart results with AWS Common Runtime.
 - [ ] Inventory the six C files (`catalog`, `channel`, `native`, `storage_crypto`,
   `tls`, `transport`). Move application logic into Blood with parity tests.
   Document remaining OS and library calls; use maintained crypto libraries.

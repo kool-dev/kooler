@@ -129,9 +129,7 @@ fn verified(req: http.Request, params: Map<str, str>, transfer: Transfer) -> boo
         if md5 != std.enc.base64_str(std.enc.hex_decode_vec(transfer.md5) ?? [], .Standard) { return false }
     }
     let sha256 = std.enc.base64_str(std.enc.hex_decode_vec(transfer.sha256) ?? [], .Standard)
-    let bytes = std.bytes.Bytes.new()
-    bytes.push_u64_be(transfer.crc64)
-    let crc64 = std.enc.base64_str(bytes.view_of(), .Standard)
+    let crc64 = crc64_text(transfer.crc64)
     if !transfer.trailer.is_empty() {
         let expected = match transfer.trailer {
             "x-amz-checksum-crc32" => crc_text(transfer.crc),
@@ -143,6 +141,9 @@ fn verified(req: http.Request, params: Map<str, str>, transfer: Transfer) -> boo
         }
         if transfer.checksum != expected { return false }
     }
+    // CompleteMultipartUpload signs the XML but checksum headers describe
+    // the assembled object. Validate those before publication and on replay.
+    if req.method()==.Post && params.contains("uploadId") { return true }
     matches_checksum(req, params, "x-amz-checksum-crc64nvme", crc64) &&
         matches_checksum(req, params, "x-amz-checksum-sha256", sha256) &&
         matches_checksum(req, params, "x-amz-checksum-sha1", transfer.sha1) &&
@@ -186,9 +187,19 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
         transfer.trailer = req.header("x-amz-trailer") ?? ""
         if transfer.trailer.is_empty() { return 400 }
     }
-    let want_sha1 = req.header("x-amz-checksum-sha1").is_some() || params.contains("x-amz-checksum-sha1") || transfer.trailer == "x-amz-checksum-sha1"
-    let want_crc64 = req.header("x-amz-checksum-crc64nvme").is_some() || params.contains("x-amz-checksum-crc64nvme") || transfer.trailer == "x-amz-checksum-crc64nvme"
+    // An unsigned part checksum may be omitted on presigned uploads. The
+    // upload's algorithm is only known when dispatch opens its metadata.
+    let unspecified = out.is_some() && params.contains("uploadId") && transfer.trailer.is_empty()
+    if unspecified {
+        for algorithm in checksum_algorithms() {
+            let name = checksum_name(algorithm)
+            if req.header(name).is_some() || params.contains(name) { unspecified = false }
+        }
+    }
+    let want_sha1 = unspecified || req.header("x-amz-checksum-sha1").is_some() || params.contains("x-amz-checksum-sha1") || transfer.trailer == "x-amz-checksum-sha1"
+    let want_crc64 = unspecified || req.header("x-amz-checksum-crc64nvme").is_some() || params.contains("x-amz-checksum-crc64nvme") || transfer.trailer == "x-amz-checksum-crc64nvme"
     let sha1 = std.crypto.Sha1.new()
+    let crc64 = Crc64 {}
     let buf = std.bytes.Bytes.with_capacity(131072)
     while true {
         buf.clear()
@@ -207,7 +218,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
                 transfer.size += buf.len()
                 if transfer.size > limit { return 413 }
                 sha.update(buf.view_of())
-                if want_crc64 { transfer.crc64 = Native.crc64(transfer.crc64, buf.view_of()) }
+                if want_crc64 { update_crc64(mut crc64,buf.view_of()) }
                 if want_sha1 { sha1.update(buf.view_of()) }
                 transfer.crc = std.hash.crc32_from(transfer.crc, buf.view_of())
                 transfer.crc_c = std.hash.crc32c_from(transfer.crc_c, buf.view_of())
@@ -228,6 +239,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
         if (std.num.parse_u64(req.header("x-amz-decoded-content-length") ?? "") ?? std.u64.MAX) != transfer.size { return 400 }
     }
     transfer.sha256 = std.enc.hex_32(sha.finish())
+    transfer.crc64 = crc64.value
     if want_sha1 { transfer.sha1 = std.enc.base64_str(sha1.finish(), .Standard) }
     if out is .Some(file) {
         finish_payload(file)?

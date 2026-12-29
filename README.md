@@ -26,7 +26,7 @@ HA volumes when migrating from the experimental 0.5.0 HA format.**
 Install Blood 0.0.26, Clang 16+, OpenSSL 3, SQLite and libcurl development
 headers (`libssl-dev libsqlite3-dev libcurl4-openssl-dev` on Ubuntu 24.04).
 Native bindings handle process supervision, socket timeouts, shared counters,
-checksums, TLS, catalog transactions and signed replication transport.
+file MD5, TLS, catalog transactions and signed replication transport.
 
 ```sh
 blood pkg fetch
@@ -180,7 +180,11 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   encoding, signed streaming payloads and trailing checksums.
 - Integrity: verifies Content-MD5, SHA-256, SHA-1, CRC32, CRC32C and CRC64NVME request
   checksums. `x-kooler-sha256` reports the full stored payload digest on new
-  objects. Composite S3 checksum responses are incomplete.
+  objects. On `main`, multipart completion supports FULL_OBJECT (CRC32,
+  CRC32C, CRC64NVME) and COMPOSITE (CRC32, CRC32C, SHA1, SHA256).
+  Full GET and HEAD return the stored checksum with `ChecksumMode=ENABLED`.
+  Range reads omit the whole-object checksum. Objects completed before this
+  feature retain their original metadata.
 - Server-side encryption with a locally managed key and `AES256` responses.
   Bucket policies for authenticated principals support explicit denies, exact or
   trailing-wildcard resources, and secure transport conditions.
@@ -203,7 +207,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 207 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 211 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

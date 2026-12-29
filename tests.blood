@@ -63,9 +63,10 @@ test "v0.1 metadata remains readable" {
 }
 
 test "CRC64NVME standard vector across chunks" {
-    provide { Native } {
-        assert Native.crc64(Native.crc64(0, "123"), "456789") == 0xae8b14860a799888u64
-    }
+    let crc = Crc64 {}
+    update_crc64(mut crc,"123")
+    update_crc64(mut crc,"456789")
+    assert crc.value == 0xae8b14860a799888u64
 }
 
 test "signed AWS records authenticate each link including the final record" {

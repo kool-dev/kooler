@@ -1,6 +1,8 @@
 """Exercise real leader loss, follower routing and quorum loss in disposable kind workers."""
 
+import base64
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -416,8 +418,19 @@ def online_backup():
         payload = os.urandom(8 * 1024 * 1024)
         for i in range(4):
             s3.put_object(Bucket=bucket, Key=f"payload-{i}", Body=payload)
-        pending["UploadId"] = s3.create_multipart_upload(**pending)["UploadId"]
-        etag = s3.upload_part(**pending, PartNumber=1, Body=b"pending")["ETag"]
+        pending["UploadId"] = s3.create_multipart_upload(
+            **pending, ChecksumAlgorithm="SHA256", ChecksumType="COMPOSITE"
+        )["UploadId"]
+        uploaded = s3.upload_part(
+            **pending, PartNumber=1, Body=b"pending", ChecksumAlgorithm="SHA256"
+        )
+        digest = hashlib.sha256(b"pending").digest()
+        expected = base64.b64encode(hashlib.sha256(digest).digest()).decode() + "-1"
+        part = {
+            "PartNumber": 1,
+            "ETag": uploaded["ETag"],
+            "ChecksumSHA256": base64.b64encode(digest).decode(),
+        }
         cut = state(leader)["commit"]
         with (
             busy_destination() as lock,
@@ -539,12 +552,16 @@ def online_backup():
             and history["DeleteMarkers"][0]["IsLatest"]
         )
         assert not any(v["Key"] == "later" for v in history["Versions"])
-        s3.complete_multipart_upload(
-            **pending, MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": etag}]}
+        result = s3.complete_multipart_upload(
+            **pending, MultipartUpload={"Parts": [part]}, ChecksumSHA256=expected
         )
-        assert (
-            s3.get_object(Bucket=bucket, Key="incomplete")["Body"].read() == b"pending"
+        assert result["ChecksumSHA256"] == expected
+        restored = s3.get_object(
+            Bucket=bucket, Key="incomplete", ChecksumMode="ENABLED"
         )
+        assert restored["ChecksumSHA256"] == expected
+        assert restored["Body"].read() == b"pending"
+        print("Restored multipart SHA256 composite checksum passed", flush=True)
     print(
         f"Restored commit {cut} on three fresh PVCs: encrypted history, tags, delete marker, multipart and point-in-time isolation passed",
         flush=True,

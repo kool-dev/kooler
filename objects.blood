@@ -11,6 +11,9 @@ struct Metadata {
     modified: str
     headers: Map<str, str>
     sha256: str = ""
+    sum_algorithm: str = ""
+    sum_type: str = ""
+    sum_value: str = ""
     version: str = "null"
     deleted: bool = false
     tags: Map<str, str> = Map.new<str, str>()
@@ -65,7 +68,7 @@ fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Fs, Native 
     meta
 }
 
-fn put_object(req: http.Request, path: str, key: str, transfer: Transfer) -> http.Response
+fn put_object(req: http.Request, path: str, key: str, transfer: Transfer, params: Map<str,str>, algorithm: str = "") -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if req.header("x-amz-copy-source").is_some() || (req.header("content-encoding") == .Some("aws-chunked") &&
         !stream_mode(req.header("x-amz-content-sha256") ?? "")) {
@@ -78,9 +81,25 @@ fn put_object(req: http.Request, path: str, key: str, transfer: Transfer) -> htt
         headers: stored_headers(req),
         sha256: transfer.sha256.clone(),
     }
+    meta.sum_algorithm = algorithm.clone()
+    for candidate in checksum_algorithms() {
+        let name = checksum_name(candidate)
+        if req.header(name).is_none() && !params.contains(name) && transfer.trailer!=name { continue }
+        if !meta.sum_algorithm.is_empty() && meta.sum_algorithm!=candidate { return error_response(400,"BadDigest") }
+        meta.sum_algorithm = candidate.clone()
+    }
+    if !meta.sum_algorithm.is_empty() {
+        meta.sum_type = "FULL_OBJECT"
+        meta.sum_value = transfer_sum(transfer,meta.sum_algorithm)
+        if meta.sum_value.is_empty() { return error_response(400,"BadDigest") }
+    }
     let controls = apply_controls(req, std.path.parent(path) ?? "", mut meta)?
     if controls.status != 200 { return controls }
-    return finish_put(req, transfer, path, meta)?
+    let result = publish(transfer.stage, path, meta)?
+    if result.status==200 && !meta.sum_value.is_empty() {
+        result = result.with_header(checksum_name(meta.sum_algorithm),meta.sum_value)
+    }
+    result
 }
 
 fn apply_controls(req: http.Request, dir: str, mut meta: Metadata) -> http.Response
@@ -106,16 +125,6 @@ fn apply_controls(req: http.Request, dir: str, mut meta: Metadata) -> http.Respo
     http.Response.empty(200)
 }
 
-fn finish_put(req: http.Request, transfer: Transfer, path: str, meta: Metadata) -> http.Response
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let result = publish(transfer.stage, path, meta)?
-    if !transfer.trailer.is_empty() { result = result.with_header(transfer.trailer, transfer.checksum) }
-    for name in ["x-amz-checksum-crc32", "x-amz-checksum-crc32c", "x-amz-checksum-sha256", "x-amz-checksum-sha1", "x-amz-checksum-crc64nvme"] {
-        if req.header(name) is .Some(value) { result = result.with_header(name, value) }
-    }
-    result
-}
-
 fn byte_range(spec: str, size: u64) -> Option<(u64, u64)> {
     if !spec.starts_with("bytes=") || size == 0 { return .None }
     let parts = spec[6..spec.len()].clone().split("-")
@@ -133,7 +142,7 @@ fn byte_range(spec: str, size: u64) -> Option<(u64, u64)> {
     .Some((start, std.num.min(size - 1, last) + 1))
 }
 
-fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Transfer, part: bool) -> http.Response
+fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Transfer, part: bool, algorithm: str = "") -> http.Response
     needs { std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = req.header("x-amz-copy-source") ?? ""
     let split = source.find("?") ?? source.len()
@@ -186,10 +195,16 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     let file = new_stage(transfer.stage)?
     defer close_file(move file)
     let expected = if start_at == 0 && end_at == meta.size { meta.sha256.clone() } else { "" }
-    append_range(src, file, length-meta.size+start_at, end_at-start_at, expected)?
+    meta.sum_algorithm = if part { algorithm.clone() } else { req.header("x-amz-checksum-algorithm") ?? meta.sum_algorithm.clone() }
+    if !meta.sum_algorithm.is_empty() && !checksum_algorithms().contains(meta.sum_algorithm) { return error_response(400,"InvalidArgument") }
+    let whole = PayloadHash { algorithm:meta.sum_algorithm.clone() }
+    append_hashed(src, file, length-meta.size+start_at, end_at-start_at, expected,mut whole)?
     finish_payload(file)?
     meta.size = end_at-start_at
-    meta.sha256 = file_sha256(file, 16384, meta.size)?
+    let (hash,value) = finish_hash(move whole)
+    meta.sha256 = hash.clone()
+    meta.sum_value = value.clone()
+    meta.sum_type = if value.is_empty() { "" } else { "FULL_OBJECT" }
     meta.key = key.clone()
     meta.etag = "\"${file_md5(file, 16384, meta.size)?}\""
     meta.modified = std.time.format_rfc3339(std.sys.Clock.wall())
@@ -205,7 +220,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     let saved = publish(transfer.stage, dest, meta)?
     if saved.status != 200 { return saved }
     let tag = if part { "CopyPartResult" } else { "CopyObjectResult" }
-    let response = xml("<$tag><ETag>${escape(meta.etag)}</ETag><LastModified>${meta.modified}</LastModified></$tag>")
+    let response = xml("<$tag><ETag>${escape(meta.etag)}</ETag><LastModified>${meta.modified}</LastModified>${checksum_xml(meta)}</$tag>")
     if meta.version != "null" { response = response.with_header("x-amz-copy-source-version-id", meta.version) }
     version_header(move response, saved)
 }
@@ -259,7 +274,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     }
     if method == .Put {
         if req.header("x-amz-copy-source").is_some() { return copy_object(req, base, path, key, transfer, false)? }
-        return put_object(req, path, key, transfer)?
+        return put_object(req, path, key, transfer,params)?
     }
     if method == .Delete {
         if std.sys.Fs.exists("$dir/.versioning")? { return delete_marker(dir, key, transfer.stage)? }
@@ -298,6 +313,11 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
             .with_header("x-amz-object-lock-retain-until-date", meta.until)
     }
     if !meta.sha256.is_empty() { response = response.with_header("x-kooler-sha256", meta.sha256) }
+    let mode = req.header("x-amz-checksum-mode") ?? (params.get("x-amz-checksum-mode") ?? "")
+    if mode=="ENABLED" && range.is_none() && !meta.sum_value.is_empty() {
+        response = response.with_header(checksum_name(meta.sum_algorithm),meta.sum_value)
+            .with_header("x-amz-checksum-type",meta.sum_type)
+    }
     response = response.with_header("Content-Security-Policy", "sandbox; default-src 'none'")
         .with_header("X-Content-Type-Options", "nosniff")
     if range.is_some() { response = response.with_header("Content-Range", "bytes $a-${b-1}/${meta.size}") }

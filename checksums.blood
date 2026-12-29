@@ -1,0 +1,123 @@
+namespace kooler
+
+fn checksum_name(algorithm: str) -> str {
+    "x-amz-checksum-${std.text.ascii_lower_str(algorithm)}"
+}
+
+fn checksum_algorithms() -> Vec<str> {
+    ["CRC32","CRC32C","CRC64NVME","SHA1","SHA256"]
+}
+
+fn checksum_xml(meta: Metadata) -> str {
+    if meta.sum_value.is_empty() { return "" }
+    let tag = "Checksum${meta.sum_algorithm}"
+    "<$tag>${meta.sum_value}</$tag>"
+}
+
+fn crc64_text(value: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_be(value)
+    std.enc.base64_str(bytes.view_of(),.Standard)
+}
+
+// Reflected CRC-64/NVME. Build the lookup table once per active stream,
+// only for requests that need it. No mutable process-wide initialization.
+struct Crc64 {
+    table: Vec<u64> = Vec.new<u64>()
+    value: u64 = 0
+}
+
+fn update_crc64(mut state: Crc64, bytes: [u8]) {
+    if state.table.is_empty() {
+        for i in 0..256 {
+            let entry = i
+            for bit in 0..8 {
+                let poly = if (entry & 1)==1 { 0x9a6c9329ac4bc9b5u64 } else { 0u64 }
+                entry = (entry >> 1) ^ poly
+            }
+            state.table.push(entry)
+        }
+    }
+    let crc = state.value ^ std.u64.MAX
+    for byte in bytes {
+        crc = (crc >> 8) ^ state.table[(crc ^ byte.to_u64()) & 255]
+    }
+    state.value = crc ^ std.u64.MAX
+}
+
+// Update the object integrity hash and the requested S3 checksum in the
+// same pass over plaintext. Composite inputs are concatenated binary digests.
+struct PayloadHash {
+    algorithm: str = ""
+    sha: std.crypto.Sha256 = std.crypto.Sha256.new()
+    sha1: std.crypto.Sha1 = std.crypto.Sha1.new()
+    crc: u32 = 0
+    crc64: Crc64 = Crc64 {}
+}
+
+fn hash_block(mut state: PayloadHash, block: [u8]) {
+    state.sha.update(block)
+    match state.algorithm {
+        "CRC32" => state.crc = std.hash.crc32_from(state.crc,block),
+        "CRC32C" => state.crc = std.hash.crc32c_from(state.crc,block),
+        "CRC64NVME" => update_crc64(mut state.crc64,block),
+        "SHA1" => state.sha1.update(block),
+        _ => (),
+    }
+}
+
+fn finish_hash(move state: PayloadHash) -> (str,str) {
+    let sha = state.sha.finish()
+    let value = match state.algorithm {
+        "CRC32" | "CRC32C" => crc_text(state.crc),
+        "CRC64NVME" => crc64_text(state.crc64.value),
+        "SHA1" => std.enc.base64_str(state.sha1.finish(),.Standard),
+        "SHA256" => std.enc.base64_str(sha,.Standard),
+        _ => "",
+    }
+    (std.enc.hex_32(sha),move value)
+}
+
+fn transfer_sum(transfer: Transfer, algorithm: str) -> str {
+    match algorithm {
+        "CRC32" => crc_text(transfer.crc),
+        "CRC32C" => crc_text(transfer.crc_c),
+        "CRC64NVME" => crc64_text(transfer.crc64),
+        "SHA1" => transfer.sha1.clone(),
+        "SHA256" => std.enc.base64_str(std.enc.hex_decode_vec(transfer.sha256) ?? [],.Standard),
+        _ => "",
+    }
+}
+
+fn configure_checksum(req: http.Request, mut info: Metadata) -> bool {
+    let algorithm = req.header("x-amz-checksum-algorithm") ?? ""
+    if algorithm.is_empty() { return req.header("x-amz-checksum-type").is_none() }
+    if !checksum_algorithms().contains(algorithm) { return false }
+    let kind = req.header("x-amz-checksum-type") ?? (if algorithm=="CRC64NVME" { "FULL_OBJECT" } else { "COMPOSITE" })
+    if kind=="FULL_OBJECT" {
+        if !algorithm.starts_with("CRC") { return false }
+    } else if kind!="COMPOSITE" || algorithm=="CRC64NVME" { return false }
+    info.sum_algorithm = algorithm.clone()
+    info.sum_type = kind.clone()
+    true
+}
+
+fn valid_completion(req: http.Request, q: Map<str,str>, meta: Metadata) -> bool {
+    if req.header("x-amz-checksum-type") is .Some(kind) {
+        if kind!=meta.sum_type { return false }
+    }
+    if req.header("x-amz-mp-object-size") is .Some(size) {
+        if (std.num.parse_u64(size) ?? std.u64.MAX)!=meta.size { return false }
+    }
+    for algorithm in checksum_algorithms() {
+        let name = checksum_name(algorithm)
+        if req.header(name).is_none() && !q.contains(name) { continue }
+        if algorithm!=meta.sum_algorithm || !matches_checksum(req,q,name,meta.sum_value) { return false }
+    }
+    true
+}
+
+fn completion_xml(bucket: str, meta: Metadata) -> http.Response {
+    let kind = if meta.sum_type.is_empty() { "" } else { "<ChecksumType>${meta.sum_type}</ChecksumType>" }
+    xml("<CompleteMultipartUploadResult><Bucket>$bucket</Bucket><Key>${escape(meta.key)}</Key><ETag>${escape(meta.etag)}</ETag>${checksum_xml(meta)}$kind</CompleteMultipartUploadResult>")
+}

@@ -205,3 +205,7 @@ lifecycle_set_empty_filter
 lifecycle_set_multipart
 lifecycle_set_noncurrent
 lifecycle_expiration_days0
+object_checksum_sha256
+object_checksum_crc64nvme
+multipart_checksum_sha256
+multipart_reupload_checksum_and_etag

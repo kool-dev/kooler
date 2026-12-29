@@ -52,7 +52,6 @@ shareable extern service Native {
     fn end_scan() = "ko_end_scan"
     fn free(fd: i32) -> u64 = "ko_free"
     fn private_files() = "ko_private_files"
-    fn crc64(previous: u64, bytes: [u8]) -> u64 = "ko_crc64"
     fn md5(fd: i32, offset: u64, size: u64, mut result: [u8]) -> i32 = "ko_md5"
     fn signals() = "ko_signals"
     fn workers(count: i32, listener: i32, grace: i32) -> i32 = "ko_workers"
@@ -215,6 +214,12 @@ fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Fs, std.sys.Std
 }
 
 fn append_range(src: str, dest: std.os.Fd, start: u64, length: u64, expected: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let unused = PayloadHash {}
+    append_hashed(src,dest,start,length,expected,mut unused,false)?
+}
+
+fn append_hashed(src: str, dest: std.os.Fd, start: u64, length: u64, expected: str, mut whole: PayloadHash, collect: bool = true)
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
     defer close_file(move input)
     let block = std.bytes.Bytes.with_capacity(262144)
@@ -225,6 +230,7 @@ fn append_range(src: str, dest: std.os.Fd, start: u64, length: u64, expected: st
         let n = read_payload(input, start+sent, std.num.min(262144, length-sent), mut block)?
         if n == 0 { fail std.sys.io(.Invalid, src) }
         if !expected.is_empty() { digest.update(block.view_of()) }
+        if collect { hash_block(mut whole,block.view_of()) }
         write_payload(dest, block.view_of())?
         sent += n
     }

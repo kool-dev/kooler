@@ -193,18 +193,21 @@ fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs
     for i in 0..count {
         let n = numbers[i]
         let part = metadata("$folder/$n")?
-        out.push("<Part><PartNumber>$n</PartNumber><ETag>${escape(part.etag)}</ETag><Size>${part.size}</Size><LastModified>${part.modified}</LastModified></Part>")
+        out.push("<Part><PartNumber>$n</PartNumber><ETag>${escape(part.etag)}</ETag><Size>${part.size}</Size><LastModified>${part.modified}</LastModified>${checksum_xml(part)}</Part>")
     }
     out.push("</ListPartsResult>")
     xml(out)
 }
 
-fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, transfer: Transfer) -> http.Response
+fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, transfer: Transfer, q: Map<str,str>) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, _)) = (try records(req.body_bytes(), "CompleteMultipartUpload", "Part")).ok()
         else { return error_response(400, "MalformedXML") }
     let numbers = Vec.new<u64>()
     let digests = std.bytes.Bytes.new()
+    let sums = std.bytes.Bytes.new()
+    let composite = info.sum_type=="COMPOSITE"
+    let algorithm = if info.sum_algorithm.is_empty() { "CRC64NVME" } else { info.sum_algorithm.clone() }
     let total = 0u64
     let last = 0u64
     let small = false
@@ -216,6 +219,14 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
         let tag = row.get("ETag") ?? ""
         let digest = meta.etag.replace("\"", "")
         if tag != meta.etag && tag != digest { return error_response(400, "InvalidPart") }
+        if !info.sum_algorithm.is_empty() && (n!=last+1 || meta.sum_algorithm!=algorithm || meta.sum_value.is_empty()) {
+            return error_response(400,"InvalidPart")
+        }
+        for field in row.keys_view() {
+            if field.starts_with("Checksum") && (field!="Checksum${meta.sum_algorithm}" ||
+                (row.get(field) ?? "")!=meta.sum_value) { return error_response(400,"BadDigest") }
+        }
+        if composite { sums.push_bytes(std.enc.base64_decode_vec(meta.sum_value,.Standard)?) }
         if numbers.len()+1 < rows.len() && meta.size < 5242880 { small = true }
         if meta.size > 5497558138880 - total { return error_response(400, "EntityTooLarge") }
         total += meta.size
@@ -226,26 +237,37 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     if small { return error_response(400, "EntityTooSmall") }
     let body = new_stage(transfer.stage)?
     defer close_file(move body)
+    let whole = PayloadHash { algorithm:if composite { "" } else { algorithm.clone() } }
     for n in numbers {
         let path = "$folder/$n"
         let part = metadata(path)?
         let length = std.sys.Fs.stat(path)?.len - overhead(part)
         if length < part.size { return error_response(500, "InternalError") }
-        append_range(path, body, length-part.size, part.size, part.sha256)?
+        append_hashed(path, body, length-part.size, part.size, part.sha256,mut whole)?
     }
     finish_payload(body)?
+    let (hash,full) = finish_hash(move whole)
+    let sum = full.clone()
+    if composite {
+        let combined = PayloadHash { algorithm:algorithm.clone() }
+        hash_block(mut combined,sums.view_of())
+        let (_,digest) = finish_hash(move combined)
+        sum = "$digest-${numbers.len()}"
+    }
     let etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${numbers.len()}\""
     let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
         completion: std.enc.hex_32(std.crypto.sha256("${leaf(folder)}:${transfer.sha256}")),
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
         tags: info.tags.clone(), legal: info.legal, until: info.until.clone(), retention:info.retention.clone(),
-        sha256: file_sha256(body, 16384, total)? }
+        sum_algorithm:algorithm.clone(), sum_value:sum.clone(), sum_type:if composite { "COMPOSITE" } else { "FULL_OBJECT" },
+        sha256: hash.clone() }
+    if !valid_completion(req,q,meta) { return error_response(400,"BadDigest") }
     let result = publish(transfer.stage, object_path(dir, info.key), meta)?
     if result.status != 200 { return result }
     std.sys.Fs.remove_tree(folder)?
     changed(folder)?
     sync_dir(dir)?
-    version_header(xml("<CompleteMultipartUploadResult><Bucket>$bucket</Bucket><Key>${escape(info.key)}</Key><ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>"), result)
+    version_header(completion_xml(bucket,meta), result)
 }
 
 fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str>, transfer: Transfer) -> http.Response
@@ -264,6 +286,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         let folder = "$dir/upload-$id"
         let info = Metadata { key: key.clone(), size: 0, etag: "", media: req.header("content-type") ?? "application/octet-stream",
             modified: std.time.format_rfc3339(now), headers: stored_headers(req) }
+        if !configure_checksum(req,mut info) { return error_response(400,"InvalidArgument") }
         let controls = apply_controls(req, dir, mut info)?
         if controls.status != 200 { return controls }
         let header = std.json.encode(info)
@@ -275,6 +298,9 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         changed("$folder/info")?
         sync_dir(dir)?
         let reply = xml("<InitiateMultipartUploadResult>$fields<UploadId>$id</UploadId></InitiateMultipartUploadResult>")
+        if !info.sum_algorithm.is_empty() {
+            reply = reply.with_header("x-amz-checksum-algorithm",info.sum_algorithm).with_header("x-amz-checksum-type",info.sum_type)
+        }
         if Native.encrypted() == 1 { return reply.with_header("x-amz-server-side-encryption", "AES256") }
         return reply
     }
@@ -293,12 +319,13 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             // before the old upload directory was removed. Return that exact
             // generation only for the same upload ID and completion body.
             if live && meta.completion == std.enc.hex_32(std.crypto.sha256("upload-$id:${transfer.sha256}")) {
+                if !valid_completion(req,q,meta) { return error_response(400,"BadDigest") }
                 if std.sys.Fs.exists(folder)? {
                     std.sys.Fs.remove_tree(folder)?
                     changed(folder)?
                     sync_dir(dir)?
                 }
-                let reply = xml("<CompleteMultipartUploadResult>$fields<ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>")
+                let reply = completion_xml(bucket,meta)
                 if meta.version != "null" { reply = reply.with_header("x-amz-version-id", meta.version) }
                 if meta.encrypted { reply = reply.with_header("x-amz-server-side-encryption", "AES256") }
                 return reply
@@ -318,17 +345,22 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         let n = std.num.parse_u64(q.get("partNumber") ?? "") ?? 0
         if n == 0 || n > 10000 { return error_response(400, "InvalidArgument") }
         if req.header("x-amz-copy-source").is_some() {
-            return copy_object(req, std.path.parent(dir) ?? ".", "$folder/$n", key, transfer, true)?
+            return copy_object(req, std.path.parent(dir) ?? ".", "$folder/$n", key, transfer, true,info.sum_algorithm)?
         }
-        return put_object(req, "$folder/$n", key, transfer)?
+        return put_object(req, "$folder/$n", key, transfer,q,info.sum_algorithm)?
     }
-    if req.method() == .Get { return list_parts(folder, "$fields<UploadId>$id</UploadId>", q)? }
+    if req.method() == .Get {
+        if !info.sum_algorithm.is_empty() {
+            fields.push("<ChecksumAlgorithm>${info.sum_algorithm}</ChecksumAlgorithm><ChecksumType>${info.sum_type}</ChecksumType>")
+        }
+        return list_parts(folder, "$fields<UploadId>$id</UploadId>", q)?
+    }
     if req.method() == .Delete {
         std.sys.Fs.remove_tree(folder)?
         changed(folder)?
         sync_dir(dir)?
         return http.Response.no_content()
     }
-    if req.method() == .Post { return complete(req, dir, folder, info, bucket, transfer)? }
+    if req.method() == .Post { return complete(req, dir, folder, info, bucket, transfer,q)? }
     error_response(405, "MethodNotAllowed")
 }

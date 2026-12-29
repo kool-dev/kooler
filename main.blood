@@ -132,7 +132,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
             "max-keys", "continuation-token", "start-after", "marker", "location", "fetch-owner"]
     for name in params.keys_view() {
         if name == "x-id" || name.starts_with("X-Amz-") { continue }
-        if params.contains("X-Amz-Signature") && (name == "x-amz-checksum-mode" ||
+        if params.contains("X-Amz-Signature") && (name == "x-amz-checksum-mode" || name=="x-amz-checksum-crc64nvme" ||
             name == "x-amz-sdk-checksum-algorithm" || name == "x-amz-checksum-crc32" ||
             name == "x-amz-checksum-crc32c" || name == "x-amz-checksum-sha256" || name == "x-amz-checksum-sha1") { continue }
         if has_key && method == .Get && name.starts_with("response-") { continue }
