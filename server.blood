@@ -72,26 +72,48 @@ fn matches_checksum(req: http.Request, params: Map<str, str>, name: str, actual:
 
 fn verified(req: http.Request, params: Map<str, str>, transfer: Transfer) -> bool {
     if req.header("x-amz-content-sha256") is .Some(hash) {
-        if hash != "UNSIGNED-PAYLOAD" && hash != transfer.sha256 { return false }
+        if !stream_mode(hash) && hash != "UNSIGNED-PAYLOAD" && hash != transfer.sha256 { return false }
     }
     if req.header("content-md5") is .Some(md5) {
         if md5 != std.enc.base64_str(std.enc.hex_decode_vec(transfer.md5) ?? [], .Standard) { return false }
     }
     let sha256 = std.enc.base64_str(std.enc.hex_decode_vec(transfer.sha256) ?? [], .Standard)
-    matches_checksum(req, params, "x-amz-checksum-sha256", sha256) &&
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_be(transfer.crc64)
+    let crc64 = std.enc.base64_str(bytes.view_of(), .Standard)
+    if !transfer.trailer.is_empty() {
+        let expected = match transfer.trailer {
+            "x-amz-checksum-crc32" => crc_text(transfer.crc),
+            "x-amz-checksum-crc32c" => crc_text(transfer.crc_c),
+            "x-amz-checksum-crc64nvme" => crc64.clone(),
+            "x-amz-checksum-sha1" => transfer.sha1.clone(),
+            "x-amz-checksum-sha256" => sha256.clone(),
+            _ => return false,
+        }
+        if transfer.checksum != expected { return false }
+    }
+    matches_checksum(req, params, "x-amz-checksum-crc64nvme", crc64) &&
+        matches_checksum(req, params, "x-amz-checksum-sha256", sha256) &&
         matches_checksum(req, params, "x-amz-checksum-sha1", transfer.sha1) &&
         matches_checksum(req, params, "x-amz-checksum-crc32", crc_text(transfer.crc)) &&
         matches_checksum(req, params, "x-amz-checksum-crc32c", crc_text(transfer.crc_c))
 }
 
 fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end: u64,
-    params: Map<str, str>, mut transfer: Transfer, out: Option<std.os.Fd>) -> u16
+    params: Map<str, str>, mut transfer: Transfer, out: Option<std.os.Fd>, mut ctx: StreamAuth) -> u16
     needs { std.sys.Net, std.sys.Fs, Native } fails { std.sys.IoError } {
     let config = http.Config { max_body: if out.is_some() { 4294967295 } else { 4194304 } }
     if conn.begin_body_stream(config, req.head, end, 0) is .Refused { status } { return status }
     if req.head.expect_continue { std.sys.Net.send(peer, "HTTP/1.1 100 Continue\r\n\r\n")? }
     let sha = std.crypto.Sha256.new()
-    let want_sha1 = req.header("x-amz-checksum-sha1").is_some() || params.contains("x-amz-checksum-sha1")
+    let decoder = Decoder {}
+    let decoded = std.bytes.Bytes.new()
+    if ctx.trailers {
+        transfer.trailer = req.header("x-amz-trailer") ?? ""
+        if transfer.trailer.is_empty() { return 400 }
+    }
+    let want_sha1 = req.header("x-amz-checksum-sha1").is_some() || params.contains("x-amz-checksum-sha1") || transfer.trailer == "x-amz-checksum-sha1"
+    let want_crc64 = req.header("x-amz-checksum-crc64nvme").is_some() || params.contains("x-amz-checksum-crc64nvme") || transfer.trailer == "x-amz-checksum-crc64nvme"
     let sha1 = std.crypto.Sha1.new()
     let buf = std.bytes.Bytes.with_capacity(131072)
     while true {
@@ -100,9 +122,15 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
             .NeedMore => { if !receive(peer, mut conn.rx)? { return 400 } },
             .Complete => break,
             .Refused { status } => return status,
-            .Data { added, complete } => {
-                transfer.size += added
+            .Data { complete, .. } => {
+                if ctx.enabled {
+                    decoded.clear()
+                    if !decode_chunks(buf.view_of(), mut decoded, mut decoder, mut ctx, mut transfer) { return 400 }
+                    std.mem.swap(mut buf, mut decoded)
+                }
+                transfer.size += buf.len()
                 sha.update(buf.view_of())
+                if want_crc64 { transfer.crc64 = Native.crc64(transfer.crc64, buf.view_of()) }
                 if want_sha1 { sha1.update(buf.view_of()) }
                 transfer.crc = std.hash.crc32_from(transfer.crc, buf.view_of())
                 transfer.crc_c = std.hash.crc32c_from(transfer.crc_c, buf.view_of())
@@ -111,6 +139,10 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
                 if complete { break }
             },
         }
+    }
+    if ctx.enabled {
+        if !(decoder.state is .Done) { return 400 }
+        if (std.num.parse_u64(req.header("x-amz-decoded-content-length") ?? "") ?? std.u64.MAX) != transfer.size { return 400 }
     }
     transfer.sha256 = std.enc.hex_32(sha.finish())
     if want_sha1 { transfer.sha1 = std.enc.base64_str(sha1.finish(), .Standard) }
@@ -158,7 +190,8 @@ fn exchange(peer: std.os.Fd, stage: str)
         let transfer = Transfer { stage: stage.clone() }
         return send_reply(peer, handle(req, params, mut transfer), false)?
     }
-    if !authorized(req, params) {
+    let ctx = StreamAuth {}
+    if !authenticate(req, params, mut ctx) {
         return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
     }
     let transfer = Transfer { stage: stage.clone() }
@@ -170,7 +203,7 @@ fn exchange(peer: std.os.Fd, stage: str)
         .Some(move file)
     } else { .None }
     defer { match move out { .Some(file) => close_file(move file), .None => () } }
-    let status = receive_body(peer, mut conn, mut req, end, params, mut transfer, out) ?? 500
+    let status = receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx) ?? 500
     if status != 200 {
         let code = if status == 413 { "EntityTooLarge" } else if status == 500 { "InternalError" } else { "BadDigest" }
         return send_reply(peer, error_response(status, code), head_only)?

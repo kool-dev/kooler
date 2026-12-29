@@ -2,6 +2,7 @@ namespace kooler
 
 shareable extern service Native {
     fn private_files() = "ko_private_files"
+    fn crc64(previous: u64, bytes: [u8]) -> u64 = "ko_crc64"
     fn md5(fd: i32, offset: u64, size: u64, mut result: [u8]) -> i32 = "ko_md5"
     fn signals() = "ko_signals"
     fn workers() -> i32 = "ko_workers"
@@ -19,6 +20,9 @@ struct Transfer {
     sha256: str = ""
     crc: u32 = 0
     crc_c: u32 = 0
+    crc64: u64 = 0
+    trailer: str = ""
+    checksum: str = ""
     download: str = ""
     offset: u64 = 0
     length: u64 = 0

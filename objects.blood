@@ -14,6 +14,7 @@ struct Metadata {
 fn stored_headers(req: http.Request) -> Map<str, str> {
     let out = Map.new<str, str>()
     for name in header_names(req) {
+        if name == "content-encoding" && req.header(name) == .Some("aws-chunked") { continue }
         if name.starts_with("x-amz-meta-") || name == "cache-control" ||
             name == "content-disposition" || name == "content-language" || name == "content-encoding" || name == "expires" {
             out.insert(name.clone(), req.header(name) ?? "")
@@ -48,7 +49,8 @@ fn metadata(path: str) -> Metadata needs { std.sys.Fs }
 
 fn put_object(req: http.Request, path: str, key: str, transfer: Transfer) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
-    if req.header("x-amz-copy-source").is_some() || req.header("content-encoding") == .Some("aws-chunked") {
+    if req.header("x-amz-copy-source").is_some() || (req.header("content-encoding") == .Some("aws-chunked") &&
+        !stream_mode(req.header("x-amz-content-sha256") ?? "")) {
         return error_response(501, "NotImplemented")
     }
     let meta = Metadata {
@@ -59,7 +61,8 @@ fn put_object(req: http.Request, path: str, key: str, transfer: Transfer) -> htt
         sha256: transfer.sha256.clone(),
     }
     let result = publish(transfer.stage, path, meta)?
-    for name in ["x-amz-checksum-crc32", "x-amz-checksum-crc32c", "x-amz-checksum-sha256", "x-amz-checksum-sha1"] {
+    if !transfer.trailer.is_empty() { result = result.with_header(transfer.trailer, transfer.checksum) }
+    for name in ["x-amz-checksum-crc32", "x-amz-checksum-crc32c", "x-amz-checksum-sha256", "x-amz-checksum-sha1", "x-amz-checksum-crc64nvme"] {
         if req.header(name) is .Some(value) { result = result.with_header(name, value) }
     }
     result

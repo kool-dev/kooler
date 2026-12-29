@@ -15,6 +15,22 @@
 
 void ko_private_files(void) { umask(0077); }
 
+// CRC-64/NVME, reflected input and output, complemented initial/final state.
+uint64_t ko_crc64(uint64_t previous, const unsigned char *bytes, size_t n) {
+    static uint64_t table[256];
+    if (!table[1]) {
+        for (unsigned i = 0; i < 256; i++) {
+            uint64_t v = i;
+            for (int bit = 0; bit < 8; bit++)
+                v = (v >> 1) ^ ((v & 1) ? UINT64_C(0x9a6c9329ac4bc9b5) : 0);
+            table[i] = v;
+        }
+    }
+    uint64_t v = ~previous;
+    while (n--) v = (v >> 8) ^ table[(v ^ *bytes++) & 255];
+    return ~v;
+}
+
 // OpenSSL supplies incremental MD5 for S3 ETags. Blood's MD5 is one-shot.
 int ko_md5(int fd, uint64_t offset, uint64_t length, unsigned char *out, size_t capacity) {
     if (capacity != 16) return 0;
