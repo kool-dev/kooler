@@ -156,11 +156,35 @@ and cause elections under heavy load. This implementation is experimental.
 
 HA requires the same
 credentials and optional encryption key on every voter. It does not support
-standalone user files, lifecycle execution, the maintenance and mirror
+standalone user files, the maintenance and mirror
 sidecars or direct server TLS. Omit `KOOLER_PEERS`,
 `KOOLER_WRITE_QUORUM`, `KOOLER_TLS_CERT` and `KOOLER_TLS_KEY`. Keep independent
 backups. Do not run standalone storage commands against `/data`, `/data/.work`
 or `/data/.raft`.
+
+### HA lifecycle cleanup
+
+The chart and binary on `main` support automatic expiration. The `0.9.0`
+image only stores rules. Upgrade all voters with cleanup disabled, verify
+a backup and review existing rules before enabling it. **Past expiration
+dates can delete unversioned data on the first scan.**
+
+Set `haExpirySeconds: 3600` in your HA values file for an hour between
+completed scans. The default `0` disables cleanup. The chart accepts 1–86400
+seconds and sets `KOOLER_HA_EXPIRY_SECONDS` on each voter. Leave `maintenance`
+off. Keep cleanup disabled during restore until you verify the restored data.
+
+The leader starts a fresh scan after election. It checks up to 16 object or
+upload names per batch under the write lock, rereads rules and retention,
+and commits changes through Raft. An interrupted scan starts over on the
+next leader. Look for `lifecycle_expired=` in the leader logs. The count
+includes removed versions, aborted uploads and new delete markers.
+
+The interval is a delay between scans. Large buckets, deep version histories
+and busy workers can delay expiration. The leader holds a bucket's filenames
+in memory and may inspect all versions of a key in one batch. Archiving a
+large object can also take time to replicate. Measure request latency with
+your data before enabling frequent scans.
 
 ## Online HA backups
 

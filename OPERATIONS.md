@@ -166,8 +166,10 @@ Every predicate must match. Size bounds still require a separate filter.
 `x-amz-expiration` reports the earliest matching current-object expiration
 in UTC. The date indicates eligibility for cleanup. Scheduled expiration
 skips protected versions. Storage class transitions are unsupported.
-HA persists the rules and reports dates without running
-maintenance. Maintenance exits
+HA persists rules and reports dates even when cleanup is off. To run them
+on `main`, enable [leader-driven cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup)
+after reviewing existing rules. Keep standalone maintenance off HA volumes.
+Standalone maintenance exits
 on error; monitor its exit status and schedule scans outside peak traffic.
 
 `kooler backup PATH` copies bucket files and history into a new directory

@@ -81,7 +81,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketLifecycle | Partial | Legacy view of the stored rule document. |
 | PutBucketLifecycle | Partial | Legacy prefix rules share the lifecycle parser. |
 | GetBucketLifecycleConfiguration | Partial | Returns the stored document. No generated rule IDs. |
-| PutBucketLifecycleConfiguration | Partial | Prefix, tag, size, or multiple tags with an optional prefix. No transitions. HA reports expiration dates; only standalone maintenance runs the rules. |
+| PutBucketLifecycleConfiguration | Partial | Prefix, tag, size, or multiple tags with an optional prefix. Standalone maintenance and [opt-in HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) execute expiration rules. No storage class transitions. |
 | DeleteBucketLifecycle | Core | Idempotent removal. |
 
 ## Other SDK operations

@@ -26,6 +26,7 @@
     "serviceAnnotations": {"$ref": "#/definitions/stringMap"},
     "tolerations": {"type": "array", "items": {"type": "object"}},
     "maintenance": {"type": "boolean"},
+    "haExpirySeconds": {"type": "integer", "minimum": 0, "maximum": 86400},
     "replication": {"type": "boolean"},
     "podDisruptionBudget": {"type": "boolean"},
     "resources": {"type": "object"},

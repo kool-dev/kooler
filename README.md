@@ -261,7 +261,8 @@ deletes in `0.9.0`.**
   legal holds and per-version GOVERNANCE and COMPLIANCE retention. Standalone
   lifecycle maintenance supports prefix, tag and size filters, date and age
   expiration, noncurrent versions, orphan markers and incomplete uploads.
-  HA stores lifecycle rules but does not execute them.
+  On `main`, [HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) is
+  opt-in with `haExpirySeconds`. The `0.9.0` HA image only stores rules.
   These features have partial S3 coverage and no compliance certification.
 - SigV4 browser POST using primary or scoped credentials, exact and prefix conditions
   and content length ranges. The file must come last. The whole form must fit

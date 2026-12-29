@@ -14,6 +14,7 @@ import tempfile
 import time
 import urllib.request
 from contextlib import ExitStack, closing, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
@@ -232,6 +233,121 @@ def check_learner(pod, identity):
             )
         finally:
             proc.terminate()
+
+
+def lifecycle_failover():
+    locked = "ha-expiry"
+    plain = "ha-expiry-plain"
+    keys = {f"due/{i}" for i in range(50)}
+    rule = {
+        "ID": "past",
+        "Filter": {"Prefix": "due/"},
+        "Status": "Enabled",
+        "Expiration": {"Date": datetime(2000, 1, 1, tzinfo=UTC)},
+    }
+
+    def markers(s3):
+        rows = s3.list_object_versions(Bucket=locked).get("DeleteMarkers", [])
+        result = {r["Key"]: r["VersionId"] for r in rows}
+        assert len(rows) == len(result) and result.keys() <= keys
+        assert all(r["IsLatest"] for r in rows)
+        return result
+
+    def wait_for_batch(s3, *, partial=False):
+        end = time.monotonic() + 40
+        while time.monotonic() < end:
+            found = markers(s3)
+            if partial and found:
+                assert len(found) < len(keys)
+                return found
+            if (
+                not partial
+                and found.keys() == keys
+                and not s3.list_objects_v2(Bucket=plain)["KeyCount"]
+            ):
+                return found
+            time.sleep(0.05)
+        raise AssertionError(("incomplete expiry", len(found)))
+
+    with connect("storage-0") as s3:
+        leader = ready(s3)
+    with connect(next(p for p in workers if p != leader)) as s3:
+        s3.create_bucket(Bucket=plain)
+        s3.put_object(Bucket=plain, Key="due/erase", Body=b"erase")
+        s3.create_bucket(Bucket=locked, ObjectLockEnabledForBucket=True)
+        versions = {
+            k: s3.put_object(Bucket=locked, Key=k, Body=k.encode())["VersionId"]
+            for k in sorted(keys)
+        }
+        s3.put_object(
+            Bucket=locked, Key="due/hold", Body=b"held", ObjectLockLegalHoldStatus="ON"
+        )
+        s3.put_object(
+            Bucket=locked,
+            Key="due/retain",
+            Body=b"retained",
+            ObjectLockMode="COMPLIANCE",
+            ObjectLockRetainUntilDate=datetime.now(UTC) + timedelta(days=2),
+        )
+        s3.put_object(Bucket=locked, Key="keep", Body=b"outside")
+        for name in (plain, locked):
+            s3.put_bucket_lifecycle_configuration(
+                Bucket=name, LifecycleConfiguration={"Rules": [rule]}
+            )
+        before = wait_for_batch(s3, partial=True)
+        with pause(leader):
+            successor = ready(s3, leader)
+            after = wait_for_batch(s3)
+            assert before.items() <= after.items()
+            # Disable further cleanup so a lost deletion cannot be repaired
+            # by a later scan and mistaken for successful log recovery.
+            for name in (plain, locked):
+                s3.delete_bucket_lifecycle(Bucket=name)
+            committed = state(successor)["commit"]
+        print(
+            f"HA expiry {leader} -> {successor}: {len(before)} markers before failover, {len(after)} after; commit {committed}",
+            flush=True,
+        )
+    for _ in range(60):
+        if all(state(p)["commit"] >= committed for p in workers):
+            break
+        time.sleep(0.25)
+    else:
+        raise AssertionError("expiry commit did not reach all voters")
+    scale(0)
+    scale(3)
+    kube("rollout", "status", "statefulset/storage", "--timeout=180s")
+    for pod in workers:
+        assert state(pod)["commit"] >= committed
+        with connect(pod) as s3:
+            ready(s3)
+            assert markers(s3) == after
+            assert not s3.list_objects_v2(Bucket=plain)["KeyCount"]
+            assert s3.get_object(Bucket=locked, Key="keep")["Body"].read() == b"outside"
+            held = s3.get_object(Bucket=locked, Key="due/hold")
+            assert (
+                held["ObjectLockLegalHoldStatus"] == "ON"
+                and held["Body"].read() == b"held"
+            )
+            retained = s3.get_object(Bucket=locked, Key="due/retain")
+            assert (
+                retained["ObjectLockMode"] == "COMPLIANCE"
+                and retained["Body"].read() == b"retained"
+            )
+            versions_now = s3.list_object_versions(Bucket=locked)["Versions"]
+            assert {
+                v["Key"]: v["VersionId"] for v in versions_now if not v["IsLatest"]
+            } == versions
+            assert (
+                s3.get_object(Bucket=locked, Key="due/0", VersionId=versions["due/0"])[
+                    "Body"
+                ].read()
+                == b"due/0"
+            )
+    print(
+        "HA expiry survived full restart: all three voters, unique markers, archived bytes, legal hold and COMPLIANCE passed",
+        flush=True,
+    )
 
 
 def replace_voter():
@@ -663,7 +779,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "-f",
             "deploy/kooler/values-ha.yaml",
             "--set",
-            "storage=2Gi,bootstrap=true,encryptionSecret=test-sse,backupClaim=vault",
+            "storage=2Gi,bootstrap=true,encryptionSecret=test-sse,backupClaim=vault,haExpirySeconds=1",
             "--wait",
             "--timeout",
             "150s",
@@ -797,6 +913,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(
             "HA leader failover, multipart recovery, minority refusal and rolling restart passed"
         )
+        lifecycle_failover()
         replace_voter()
         online_backup()
     except Exception:

@@ -70,6 +70,11 @@ render(*replicated, "--set", "storageClass=block", version="1.28.0", reject=True
 ha_args = ["-f", f"{chart}/values-ha.yaml"]
 docs, pvc, containers = render(*ha_args, ha=True)
 assert containers[0]["args"] == ["cluster"]
+assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "0"} in containers[0]["env"]
+_, _, enabled = render(*ha_args, "--set", "haExpirySeconds=900", ha=True)
+assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "900"} in enabled[0]["env"]
+render("--set", "haExpirySeconds=1", reject=True)
+render(*ha_args, "--set", "haExpirySeconds=86401", reject=True)
 assert docs["StatefulSet"]["template"]["spec"]["affinity"]["podAntiAffinity"]
 plan = "replacement=2-" + "a" * 32 + ":initial"
 render(*ha_args, "--set-string", plan, ha=True)

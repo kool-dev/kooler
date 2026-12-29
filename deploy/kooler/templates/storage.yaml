@@ -1,4 +1,7 @@
 {{- $ha := eq .Values.mode "ha" }}
+{{- if and (not $ha) .Values.haExpirySeconds }}
+{{- fail "haExpirySeconds requires mode ha" }}
+{{- end }}
 {{- if and .Values.backupClaim (not $ha) }}
 {{- fail "backupClaim requires mode ha" }}
 {{- end }}
@@ -145,6 +148,8 @@ spec:
                 name: {{ $.Values.existingSecret | quote }}
           env:
             {{- if $ha }}
+            - name: KOOLER_HA_EXPIRY_SECONDS
+              value: {{ $.Values.haExpirySeconds | default 0 | quote }}
             - name: KOOLER_GROUP
               value: {{ $.Release.Name | quote }}
             - name: KOOLER_BOOTSTRAP

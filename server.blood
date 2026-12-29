@@ -53,7 +53,20 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
 fn worker(listener: std.os.Fd, id: u64, reserve: u64)
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native } {
     let stage = "${root()}/.staging/$id.partial"
+    let interval = if id==0 && Native.member()!=0 {
+        std.num.parse_u64(std.sys.Env.var("KOOLER_HA_EXPIRY_SECONDS") ?? "0") ?? 0
+    } else { 0u64 }
+    let next = Native.millis()+1000
+    let scan = ExpiryScan {}
     while Native.stopping() == 0 {
+        if interval>0 && interval<=86400 && Native.millis()>=next {
+            let done = cluster_expiry(mut scan) ?? {
+                std.sys.Stdio.eprintln("Kooler: lifecycle scan interrupted")
+                true
+            }
+            if done { scan = ExpiryScan {} }
+            next = Native.millis()+if done { interval*1000 } else { 200 }
+        }
         if Native.readable(listener.borrow().raw_fd(), 200) <= 0 { continue }
         let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
         Native.timeouts(peer.borrow().raw_fd())

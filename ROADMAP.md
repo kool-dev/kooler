@@ -5,7 +5,7 @@ as a highly available Kubernetes cluster. Keep standalone setup independent
 of cluster services. Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
-requests, owner checks and lifecycle expiration headers. **Next:** test malformed
+requests, owner checks and opt-in HA lifecycle cleanup. **Next:** test malformed
 dates and digests and measure standalone resource use. HA remains experimental.
 
 Update this page with each milestone. Check an item only when its test,
@@ -74,9 +74,14 @@ tag identifies a build; production readiness requires the checks below.
 - [x] Restore an encrypted online backup after concurrent writes and failover.
   The `0.9.0` test restored commit 157 on three fresh PVCs and enforced
   COMPLIANCE retention. Wrong digests and missing metadata were rejected.
-- [ ] Execute lifecycle rules through replicated mutations. Interrupt cleanup
-  during an election and verify identical results, protected versions and
-  no duplicate markers after retry. HA currently only stores the rules.
+- [x] Execute [HA lifecycle cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup)
+  through Raft. The [encrypted Kubernetes test](tests/ha_test.py) paused the
+  leader after 15 of 50 markers. Its successor finished the scan. All three
+  voters reached commit 205. After disabling the rules and restarting all
+  pods, marker IDs, archived bytes, legal hold, COMPLIANCE retention and an
+  unversioned deletion survived.
+- [ ] Test HA noncurrent expiration and stale multipart cleanup with aged
+  data. Measure latency and memory for large buckets and deep histories.
 - [ ] Automate sustained partition, disk-full, interrupted write, checkpoint
   and power-loss tests. Compare recovered versions and bytes against the
   acknowledged write history and check that minorities cannot commit.
