@@ -20,6 +20,7 @@ from pathlib import Path
 
 import boto3
 import bucket_encryption_test as defaults
+import bucket_metrics_test as metrics
 import bucket_replication_test as replicas
 import default_class_test as classes
 import get_part_test as parts
@@ -754,6 +755,7 @@ def online_backup():
         defaults.configure(s3, "empty-bucket")
         classes.configure(s3, "empty-bucket")
         payment.configure(s3, "empty-bucket")
+        metrics.put(s3, "empty-bucket")
         access_block.configure(s3, "empty-bucket")
         s3.put_bucket_cors(
             Bucket="empty-bucket", CORSConfiguration={"CORSRules": RULES}
@@ -937,6 +939,8 @@ def online_backup():
         defaults.check(s3, "empty-bucket")
         classes.check(s3, "empty-bucket")
         payment.check(s3, "empty-bucket")
+        metrics.check(s3, "empty-bucket")
+        print("Restored bucket metrics configuration passed", flush=True)
         print("Restored request payment configuration passed", flush=True)
         print("Restored bucket default storage class passed", flush=True)
         defaults.blocked(s3, "empty-bucket")
@@ -1166,6 +1170,7 @@ with tempfile.TemporaryDirectory() as tmp:
             replicas.start(s3)
             classes.check(s3, replicas.SOURCE, classes.STANDARD)
             classes.configure(s3, replicas.SOURCE)
+            metrics.put(s3, replicas.SOURCE)
             replicas.configure(s3, OUTBOUND)
             remote = stack.enter_context(connect("mirror"))
             versioned_target(remote, SECONDARY)
@@ -1206,6 +1211,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 website.check(clients[b])
                 replicas.check(clients[b], OUTBOUND)
                 classes.check(clients[b], replicas.SOURCE)
+                metrics.check(clients[b], replicas.SOURCE)
+                s3.put_object(Bucket=replicas.SOURCE, Key="photos/cover", Body=b"cover")
+                assert metrics.counts(s3, replicas.SOURCE, secret) == {"images": 1}
                 classes.verify(s3, replicas.SOURCE, "drafts/local")
                 versioned_target(remote, replicas.TARGET)
                 wait_for_copy(
@@ -1300,6 +1308,13 @@ with tempfile.TemporaryDirectory() as tmp:
             assert backlog(s3) == 1
             with pause(*(p for p in clients if p != new)):
                 keys.command(clients[new], "user-remove", "viewer", status=503)
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].delete_bucket_metrics_configuration,
+                    Bucket=replicas.SOURCE,
+                    Id="images",
+                )
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1478,6 +1493,12 @@ with tempfile.TemporaryDirectory() as tmp:
             website.remove(s3)
             replicas.check(s3, replicas.OFF)
             classes.check(s3, replicas.SOURCE)
+            metrics.check(s3, replicas.SOURCE)
+            metrics.remove(s3, replicas.SOURCE)
+            print(
+                "HA bucket metrics: failover, filtered counter, minority refusal, restart and removal passed",
+                flush=True,
+            )
             classes.configure(s3, replicas.SOURCE, classes.STANDARD)
             classes.verify(s3, replicas.SOURCE, "drafts/local")
             print(

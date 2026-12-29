@@ -74,6 +74,13 @@ On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses
 the S3 request handler, so writing an event never triggers another event.
 
+On `main`, [bucket request metrics](OPERATIONS.md#bucket-request-metrics)
+store rules in `.metrics` alongside other bucket settings. Raft and backups
+preserve the rules. Each worker replaces its own counter file under
+`.staging/metrics/` when a request matches. A scrape sums the workers'
+counts for the current rule generations. These files stay out of backups
+and Raft, so a new leader starts with fresh counters.
+
 ### How much memory does that take?
 
 The server works through a large PUT in chunks. The operating system

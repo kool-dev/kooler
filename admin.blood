@@ -105,6 +105,7 @@ fn metrics() -> http.Response needs { Native, std.sys.Fs, std.sys.Env } {
         let metric = "kooler_${names[i]}_total"
         text.push("# TYPE $metric counter\n$metric ${Native.count(i, 0)}\n")
     }
+    text.push(request_counters() ?? "# Bucket metrics unavailable\n")
     http.Response.ok(move text).with_content_type("text/plain; version=0.0.4")
 }
 

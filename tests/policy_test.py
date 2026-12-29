@@ -172,6 +172,27 @@ with tempfile.TemporaryDirectory() as data:
             grant = {
                 **allow,
                 "Resource": arn,
+                "Action": f"s3:{action}MetricsConfiguration",
+            }
+            admin.put_bucket_policy(
+                Bucket=bucket, Policy=json.dumps({**policy, "Statement": [grant]})
+            )
+            if action == "Get":
+                app.list_bucket_metrics_configurations(Bucket=bucket)
+                denied(
+                    lambda: app.delete_bucket_metrics_configuration(
+                        Bucket=bucket, Id="all"
+                    )
+                )
+            else:
+                denied(lambda: app.list_bucket_metrics_configurations(Bucket=bucket))
+                app.put_bucket_metrics_configuration(
+                    Bucket=bucket, Id="all", MetricsConfiguration={"Id": "all"}
+                )
+                app.delete_bucket_metrics_configuration(Bucket=bucket, Id="all")
+            grant = {
+                **allow,
+                "Resource": arn,
                 "Action": f"s3:{action}BucketDefaultStorageClass",
             }
             admin.put_bucket_policy(

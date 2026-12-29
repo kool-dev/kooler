@@ -26,6 +26,7 @@ fn error_response(status: u16, code: str) -> http.Response {
         "AccessDenied" => "Access Denied",
         "NoSuchKey" => "The specified key does not exist.",
         "NoSuchBucket" => "The specified bucket does not exist.",
+        "NoSuchConfiguration" => "The specified configuration does not exist.",
         "NoSuchBucketPolicy" => "The specified bucket does not have a bucket policy.",
         "NoSuchCORSConfiguration" => "The CORS configuration does not exist.",
         "NoSuchWebsiteConfiguration" => "The specified bucket does not have a website configuration.",
@@ -85,7 +86,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if path=="/.kooler/keys" { return key_api(req,transfer.access)? }
     let controls = 0u64
     for name in ["policy", "policyStatus", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
-        "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "uploads", "uploadId", "location", "acl", "attributes"] {
+        "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "metrics", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
     if params.contains("part") && (method!=.Get || path=="/" || !params.contains("uploadId") ||
@@ -97,7 +98,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             (controls>0 || (method!=.Get && method!=.Head) || req.header("range").is_some())) ||
         (params.contains("attributes") && method!=.Get) { return error_response(400, "InvalidRequest") }
     if path == "/" && method == .Get {
-        if params.contains("policyStatus") || params.contains("website") || params.contains("replication") || params.contains("default-storage-class") || params.contains("requestPayment") { return error_response(400,"InvalidRequest") }
+        if params.contains("policyStatus") || params.contains("website") || params.contains("replication") || params.contains("default-storage-class") || params.contains("requestPayment") || params.contains("metrics") { return error_response(400,"InvalidRequest") }
         if !allowed_request(transfer.access,req,params) { return error_response(403,"AccessDenied") }
         let result = buckets(base,params,transfer.access)?
         if transfer.access==access_key() { return result.with_header("X-Kooler-Admin","true") }
@@ -141,6 +142,10 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         if has_key && !params.contains("acl") && value=="private" && ownership_mode(dir)?=="BucketOwnerEnforced" {
             return error_response(400,"AccessControlListNotSupported")
         }
+    }
+    if params.contains("metrics") {
+        if has_key { return error_response(400,"InvalidRequest") }
+        return bucket_metrics(req,dir,bucket,params)?
     }
     if params.contains("requestPayment") {
         if has_key { return error_response(400,"InvalidRequest") }
@@ -338,7 +343,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     }
     if method == .Delete {
         let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",
-            ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment"]
+            ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
             if !settings.contains(entry.name) {
@@ -348,6 +353,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         let pending = "$base/.staging/deleted-bucket"
         std.sys.Fs.rename(dir, pending)?
         changed(dir)?
+        clear_counters(base,bucket)
         sync_dir(base)?
         std.sys.Fs.remove_tree(pending)?
         return http.Response.no_content()

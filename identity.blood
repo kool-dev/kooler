@@ -75,6 +75,9 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("metrics") {
+        return !has_key && permits(rules,if get { "s3:GetMetricsConfiguration" } else { "s3:PutMetricsConfiguration" },arn)
+    }
     if q.contains("requestPayment") {
         let action=if get { "s3:GetBucketRequestPayment" } else { "s3:PutBucketRequestPayment" }
         return access==access_key() && !has_key && permits(rules,action,arn)

@@ -1,0 +1,176 @@
+namespace kooler
+
+@derive(std.Json)
+struct MetricRule {
+    prefix: str = ""
+    filtered: bool = false
+    generation: str
+}
+
+fn metric_id(id: str) -> bool {
+    if id.is_empty() || id.len()>64 { return false }
+    for c in id.chars() {
+        if !(c>=48 && c<=57) && !(c>=65 && c<=90) && !(c>=97 && c<=122) && c!=45 && c!=95 && c!=46 {
+            return false
+        }
+    }
+    true
+}
+
+fn metric_rule(body: [u8], id: str, generation: str) -> MetricRule fails { std.Malformed } {
+    let fields=elements(body,"MetricsConfiguration")?
+    let rule=MetricRule { generation:generation.clone() }
+    let seen=Set.new<str>()
+    for field in fields {
+        if !seen.insert(field.name.clone()) { fail std.Malformed { at:0 } }
+        if field.name=="MetricsConfiguration/Id" {
+            if field.value!=id { fail std.Malformed { at:0 } }
+        } else if field.name=="MetricsConfiguration/Filter/Prefix" {
+            if field.value.len()>1024 { fail std.Malformed { at:0 } }
+            rule.filtered=true
+            rule.prefix=field.value.clone()
+        } else if (field.name!="MetricsConfiguration/Filter" && field.name!="MetricsConfiguration") ||
+            !field.value.trim().is_empty() { fail std.Malformed { at:0 } }
+    }
+    if !seen.contains("MetricsConfiguration/Id") || rule.filtered!=seen.contains("MetricsConfiguration/Filter") {
+        fail std.Malformed { at:0 }
+    }
+    rule
+}
+
+fn metric_xml(id: str, rule: MetricRule) -> str {
+    let filter=if rule.filtered { "<Filter><Prefix>${escape(rule.prefix)}</Prefix></Filter>" } else { "" }
+    "<MetricsConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>$id</Id>$filter</MetricsConfiguration>"
+}
+
+fn metric_page(rules: Map<str,MetricRule>, bucket: str, q: Map<str,str>) -> http.Response needs { std.sys.Env } {
+    let token=q.get("continuation-token") ?? ""
+    let ids=Vec.new<str>()
+    for id in rules.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    let after=""
+    if q.contains("continuation-token") {
+        let .Some(split)=(try token.find(":")).ok() else { return error_response(400,"InvalidArgument") }
+        after=token[0..split].clone()
+        if !metric_id(after) || token!="$after:${bucket_token("metrics:$bucket",after)}" {
+            return error_response(400,"InvalidArgument")
+        }
+    }
+    let out="<ListMetricsConfigurationsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+    if !after.is_empty() { out.push("<ContinuationToken>$token</ContinuationToken>") }
+    let count=0u64
+    let last=""
+    for id in ids {
+        if id<=after { continue }
+        if count==100 {
+            let next="$last:${bucket_token("metrics:$bucket",last)}"
+            out.push("<IsTruncated>true</IsTruncated><NextContinuationToken>$next</NextContinuationToken></ListMetricsConfigurationsResult>")
+            return xml(out)
+        }
+        if rules.lookup(id) is .Some(rule) { out.push(metric_xml(id,rule)) }
+        count+=1
+        last=id.clone()
+    }
+    out.push("<IsTruncated>false</IsTruncated></ListMetricsConfigurationsResult>")
+    xml(out)
+}
+
+fn metric_rules(path: str) -> Map<str,MetricRule> needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists(path)? { return Map.new<str,MetricRule>() }
+    std.json.decode<Map<str,MetricRule>>(std.sys.Fs.read_text(path)?)?
+}
+
+fn clear_counters(base: str, bucket: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if (try std.sys.Fs.remove_tree("$base/.staging/metrics/$bucket")).is_err() {
+        std.sys.Stdio.eprintln("Kooler: failed to clear request counters for $bucket")
+    }
+}
+
+fn bucket_metrics(req: http.Request, dir: str, bucket: str, q: Map<str,str>) -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path="$dir/.metrics"
+    let rules=metric_rules(path)?
+    if req.method()==.Get && !q.contains("id") { return metric_page(rules,bucket,q) }
+    let id=q.get("id") ?? ""
+    if !metric_id(id) || q.contains("continuation-token") { return error_response(400,"InvalidArgument") }
+    if req.method()==.Get {
+        let .Some(rule)=rules.lookup(id) else { return error_response(404,"NoSuchConfiguration") }
+        return xml(metric_xml(id,rule))
+    }
+    if req.method()==.Put {
+        let generation=request_id()
+        if generation.is_empty() { return error_response(500,"InternalError") }
+        let .Some(rule)=(try metric_rule(req.body_bytes(),id,generation)).ok() else { return error_response(400,"MalformedXML") }
+        if rules.len()>=1000 && !rules.contains(id) { return error_response(400,"TooManyConfigurations") }
+        rules.insert(id.clone(),rule)
+    } else if req.method()==.Delete {
+        if !rules.contains(id) { return http.Response.no_content() }
+        let _=rules.remove(id)
+    } else { return error_response(405,"MethodNotAllowed") }
+    if rules.is_empty() {
+        std.sys.Fs.remove(path)?
+        sync_dir(dir)?
+        clear_counters(root(),bucket)
+    } else { raft_write(dir,".metrics",std.json.encode(rules))? }
+    changed(path)?
+    if req.method()==.Delete { return http.Response.no_content() }
+    http.Response.empty(200)
+}
+
+// Each worker replaces only its own snapshot. These counters are disposable;
+// the rule generations in Raft prevent reuse after replacement or recreation.
+fn record_metric(bucket: str, key: str, stage: str) -> bool needs { std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base=root()
+    let rules=metric_rules("$base/$bucket/.metrics")?
+    if rules.is_empty() { return true }
+    let dir="$base/.staging/metrics/$bucket"
+    let path="$dir/${leaf(stage)}"
+    let previous=Map.new<str,u64>()
+    if std.sys.Fs.exists(path)? { previous=std.json.decode<Map<str,u64>>(std.sys.Fs.read_text(path)?)? }
+    let counts=Map.new<str,u64>()
+    let matched=false
+    for id in rules.keys_view() {
+        let .Some(rule)=rules.lookup(id) else { continue }
+        let n=previous.get(rule.generation) ?? 0
+        if key.starts_with(rule.prefix) { n+=1; matched=true }
+        counts.insert(rule.generation.clone(),n)
+    }
+    if matched {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$path.tmp",std.json.encode(counts))?
+        std.sys.Fs.rename("$path.tmp",path)?
+    }
+    true
+}
+
+fn request_counters() -> str needs { std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base=root()
+    let dir="$base/.staging/metrics"
+    if !std.sys.Fs.exists(dir)? { return "" }
+    let out="# TYPE kooler_bucket_requests_total counter\n"
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind!=.Dir || !valid_bucket(entry.name) { continue }
+        let bucket=entry.name
+        let rules=metric_rules("$base/$bucket/.metrics")?
+        if rules.is_empty() { continue }
+        let totals=Map.new<str,u64>()
+        for file in std.sys.Fs.list("$dir/$bucket")? {
+            if file.kind!=.File || !file.name.ends_with(".partial") { continue }
+            let counts=std.json.decode<Map<str,u64>>(std.sys.Fs.read_text("$dir/$bucket/${file.name}")?)?
+            for generation in counts.keys_view() {
+                let n=(totals.get(generation) ?? 0)+(counts.get(generation) ?? 0)
+                totals.insert(generation.clone(),n)
+            }
+        }
+        for id in rules.keys_view() {
+            let .Some(rule)=rules.lookup(id) else { continue }
+            let count=totals.get(rule.generation) ?? 0
+            out.push("kooler_bucket_requests_total{bucket=\"$bucket\",id=\"$id\"} $count\n")
+        }
+    }
+    out
+}

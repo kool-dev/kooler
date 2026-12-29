@@ -509,6 +509,42 @@ and connection resets are counted in `kooler_client_disconnects_total`.
 `kooler_received_bytes_total` includes
 control request bodies. `kooler_sent_object_bytes_total` counts file downloads.
 
+### Bucket request metrics
+
+On `main`, create a rule to count signed object requests for a bucket or
+prefix. This example uses the [AWS CLI settings](https://kool-dev.github.io/kooler/clients/)
+and the `example` bucket. Omit `Filter` to count all keys.
+
+```sh
+aws s3api put-bucket-metrics-configuration --bucket example --id images \
+  --metrics-configuration '{"Id":"images","Filter":{"Prefix":"photos/"}}'
+aws s3api get-bucket-metrics-configuration --bucket example --id images
+aws s3api list-bucket-metrics-configurations --bucket example
+printf 'sample\n' | aws s3 cp - s3://example/photos/test.txt
+```
+
+Look for `kooler_bucket_requests_total{bucket="example",id="images"}` on
+`/.kooler/metrics`. The first matching request creates the counter.
+It counts requests that reach the object handler, including errors there.
+Authentication failures, bucket operations, browser POST, CORS preflight
+and website traffic are excluded. A request can match multiple rules.
+Kooler sends no data to CloudWatch.
+
+Use `s3:GetMetricsConfiguration` for GET and LIST, and
+`s3:PutMetricsConfiguration` for PUT and DELETE. Each bucket supports
+1,000 rules. IDs accept 1–64 ASCII letters, digits, dots, underscores and
+hyphens. The query and document IDs must match. Prefixes can be up to
+1,024 bytes. Tag, access point and combined filters are unsupported.
+
+Counters reset on restart, leader change or rule replacement. Each matching
+request writes a temporary worker snapshot, so limit the number of rules on
+busy buckets. Updates are best effort. Check `kooler_io_errors_total` if
+counts stall. To stop counting:
+
+```sh
+aws s3api delete-bucket-metrics-configuration --bucket example --id images
+```
+
 ## External copies from HA
 
 On `main`, set `KOOLER_HA_PEERS` on all three voters using the

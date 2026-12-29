@@ -30,6 +30,7 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     prepare_catalog(base, if peers.is_empty() { CatalogMode.Open } else { CatalogMode.Track })?
     std.sys.Fs.make_dir_all("$base/.locks")?
     std.sys.Fs.make_dir_all("$base/.staging")?
+    std.sys.Fs.remove_tree("$base/.staging/metrics")?
     std.sys.Fs.remove_tree("$base/.staging/deleted-bucket")?
     std.sys.Fs.remove_tree("$base/.staging/new-bucket")?
     std.sys.Fs.remove_tree("$base/.staging/new-upload")?
@@ -457,6 +458,10 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.remove(journal)?
     }
     audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
+    if object_request && !website && !preflight && !browser_post(req) &&
+        !(record_metric(bucket,target[bucket.len()+2..target.len()],stage) ?? false) {
+        let _=Native.count(4,1)
+    }
     let notify = reply.status<300 && !transfer.notices.is_empty()
     let id = if logging || notify { request_id() } else { "" }
     if !id.is_empty() {

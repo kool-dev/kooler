@@ -30,6 +30,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Add signed [bucket metrics configuration APIs](tests/bucket_metrics_test.py)
+  on `main`. Verified pagination across restart, policy grants, rule
+  replacement and filtered Prometheus counts across four workers.
+  [HA tests](tests/ha_test.py) verified failover, minority refusal, restart,
+  deletion and rule restoration at commit 330.
 - [x] Add signed [bucket request payment APIs](tests/request_payment_test.py)
   on `main`. Verified administrator access, anonymous website denial,
   presigned reads, reset and bucket recreation. [HA tests](tests/ha_test.py)

@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -106,7 +106,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | DeleteBucketInventoryConfiguration | No | Inventory |
 | DeleteBucketMetadataConfiguration | No | Metadata tables |
 | DeleteBucketMetadataTableConfiguration | No | Metadata tables |
-| DeleteBucketMetricsConfiguration | No | Metrics |
+| DeleteBucketMetricsConfiguration | Core | Idempotent removal by ID. |
 | DeleteBucketReplication | Core | Idempotent removal. Leaves previously delivered objects in place. |
 | DeleteBucketWebsite | Core | Idempotent removal. Leaves objects and access settings intact. |
 | DeleteObjectAnnotation | No | Annotations |
@@ -119,7 +119,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketLogging | Core | Reads the destination, prefix and key format. |
 | GetBucketMetadataConfiguration | No | Metadata tables |
 | GetBucketMetadataTableConfiguration | No | Metadata tables |
-| GetBucketMetricsConfiguration | No | Metrics |
+| GetBucketMetricsConfiguration | Core | Returns the saved rule or `404 NoSuchConfiguration`. |
 | GetBucketNotification | Partial | Legacy view of the local queue rule. |
 | GetBucketNotificationConfiguration | Partial | Reads a single local queue rule, including prefix and suffix filters. |
 | GetBucketReplication | Core | Returns the saved role and rules or `404 ReplicationConfigurationNotFoundError`. |
@@ -130,7 +130,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | ListBucketAnalyticsConfigurations | No | Analytics |
 | ListBucketIntelligentTieringConfigurations | No | Tiering |
 | ListBucketInventoryConfigurations | No | Inventory |
-| ListBucketMetricsConfigurations | No | Metrics |
+| ListBucketMetricsConfigurations | Core | Up to 100 configurations per page, ordered by ID with a bucket-specific continuation token. |
 | ListDirectoryBuckets | No | Directory buckets |
 | ListObjectAnnotations | No | Annotations |
 | PutBucketAbac | No | Attribute-based access |
@@ -140,7 +140,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketIntelligentTieringConfiguration | No | Tiering |
 | PutBucketInventoryConfiguration | No | Inventory |
 | PutBucketLogging | Partial | [Access logs](OPERATIONS.md#bucket-access-logs) with simple or partitioned prefixes. No target ACL grants. |
-| PutBucketMetricsConfiguration | No | Prometheus endpoint available separately |
+| PutBucketMetricsConfiguration | Partial | [Prometheus request counts](OPERATIONS.md#bucket-request-metrics) for a whole bucket or prefix. No CloudWatch, tag filters or access points. |
 | PutBucketNotification | Partial | Legacy queue configuration with a Kooler destination. |
 | PutBucketNotificationConfiguration | Partial | [Local event delivery](https://kool-dev.github.io/kooler/notifications/) for object creation and removal. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |

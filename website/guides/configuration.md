@@ -15,7 +15,7 @@ and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 | `KOOLER_PORT` | HTTP port, default `9000` |
 | `KOOLER_BIND` | `127.0.0.1` or `0.0.0.0`. The Docker image uses `0.0.0.0` inside the container. |
 | `KOOLER_UI` | Trusted console asset directory, default `./console`. Keep it separate from object storage. |
-| `KOOLER_METRICS_TOKEN` | Optional bearer token for Prometheus; SigV4 authentication also works. |
+| `KOOLER_METRICS_TOKEN` | Optional bearer token for Prometheus; administrator SigV4 authentication also works. On `main`, add [bucket request metrics](OPERATIONS.md#bucket-request-metrics) by prefix. |
 | `KOOLER_DOMAIN` | Lowercase hostname without a port, e.g. `storage.test`, to accept `bucket.storage.test` in addition to path-style requests. Configure DNS separately. |
 | `KOOLER_WEBSITE` | On `main`, one [static website](/kooler/hosting/) as `hostname/bucket`. Disabled by default. Requires an explicit public read policy. |
 | `KOOLER_CORS_ORIGIN` | Optional default browser origin, e.g. `http://localhost:5173`. On `main`, [bucket rules](#bucket-cors) take precedence. |
