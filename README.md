@@ -128,8 +128,9 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   ETags, conditional reads by date, `If-Match` and `If-None-Match` on ordinary object requests, user
   metadata, common content headers and signed download response overrides.
 - Listings: ListObjects and ListObjectsV2 with prefix, delimiter, URL encoding,
-  markers and continuation tokens. SQLite indexes current keys. Version
-  listings scan the filesystem.
+  markers and continuation tokens. SQLite indexes current keys. Version and
+  multipart upload listings scan the filesystem and support prefix, delimiter,
+  URL encoding and paired pagination markers.
 - Bucket and object tags, versioning, delete markers, prefix lifecycle rules,
   legal holds and per-version COMPLIANCE retention on lock-enabled buckets.
   These features have partial S3 coverage and no compliance certification.
@@ -137,7 +138,10 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   and content length ranges. The file must come last. The whole form must fit
   in 4 MiB; use presigned PUT or multipart for larger files.
 - Multipart: initiate, upload or replace parts, copy part ranges, paginate uploads and parts, complete
-  and abort. Uploads survive restarts. Retrying completion with the same
+  and abort. Uploads survive restarts. New upload IDs include initiation time
+  so clients can abort uploads as they page through a key. For older random
+  IDs, fetch the next page before aborting the upload used as its marker.
+  Retrying completion with the same
   upload ID and body returns the original result while that generation is current.
 - Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
   10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.

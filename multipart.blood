@@ -90,36 +90,87 @@ fn delete_many(req: http.Request, dir: str, stage: str) -> http.Response needs {
     xml(out)
 }
 
+struct PendingUpload {
+    key: str
+    id: str = ""
+    initiated: str = ""
+    stamp: i64 = 0
+}
+
+fn upload_order(a: PendingUpload, b: PendingUpload) -> std.Ordering {
+    if a.key < b.key { return .Less }
+    if a.key > b.key { return .Greater }
+    if a.stamp < b.stamp { return .Less }
+    if a.stamp > b.stamp { return .Greater }
+    if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal }
+}
+
 fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let limit = std.num.parse_u64(q.get("max-uploads") ?? "1000") ?? 1001
     if limit > 1000 { return error_response(400, "InvalidArgument") }
     let marker = q.get("key-marker") ?? ""
     let marker_id = q.get("upload-id-marker") ?? ""
-    let uploads = Map.new<str, str>()
-    let keys = Vec.new<str>()
+    let prefix = q.get("prefix") ?? ""
+    let delimiter = q.get("delimiter") ?? ""
+    let uploads = Vec.new<PendingUpload>()
+    let groups = Set.new<str>()
     let encoded = q.lookup("encoding-type") == .Some("url")
+    if q.contains("encoding-type") && !encoded { return error_response(400,"InvalidArgument") }
+    let cursor = PendingUpload { key: marker.clone(), id: marker_id.clone() }
+    if !marker.is_empty() && !marker_id.is_empty() {
+        if marker_id.len()!=48 { return error_response(400,"InvalidArgument") }
+        let .Some(bytes) = (try std.enc.hex_decode_vec(marker_id)).ok() else { return error_response(400,"InvalidArgument") }
+        let path = "$dir/upload-$marker_id/info"
+        if std.sys.Fs.exists(path)? {
+            let info = metadata(path)?
+            if info.key != marker { return error_response(400,"InvalidArgument") }
+            cursor.stamp = std.time.parse_rfc3339(info.modified)?.ns
+        } else {
+            // A cleanup client may have aborted the last upload on its page.
+            if bytes[0]>=128 { return error_response(400,"InvalidArgument") }
+            for i in 0..8 { cursor.stamp = cursor.stamp*256 + bytes[i].to_i64() }
+        }
+    }
     for entry in std.sys.Fs.list(dir)? {
         if entry.kind != .Dir || !entry.name.starts_with("upload-") { continue }
         let id = entry.name[7..entry.name.len()].clone()
         let info = metadata("$dir/${entry.name}/info")?
-        if !info.key.starts_with(q.get("prefix") ?? "") { continue }
-        if info.key < marker || (info.key == marker && (marker_id.is_empty() || id <= marker_id)) { continue }
-        // Object keys exclude control characters. Sort by key, then upload ID.
-        let order = "${info.key}\n$id"
-        keys.push(order.clone())
-        uploads.insert(move order, "<Upload><Key>${display_key(info.key, encoded)}</Key><UploadId>$id</UploadId><Initiated>${info.modified}</Initiated><StorageClass>STANDARD</StorageClass></Upload>")
+        if !info.key.starts_with(prefix) || info.key < marker { continue }
+        if !delimiter.is_empty() {
+            if (try info.key.find_from(delimiter,prefix.len())).ok() is .Some(i) {
+                let group = info.key[0..i+delimiter.len()].clone()
+                if group > marker && groups.insert(group.clone()) {
+                    uploads.push(PendingUpload { key: move group })
+                }
+                continue
+            }
+        }
+        let upload = PendingUpload { key: info.key.clone(), id: move id,
+            initiated: info.modified.clone(), stamp: std.time.parse_rfc3339(info.modified)?.ns }
+        if info.key == marker && (marker_id.is_empty() || upload_order(upload,cursor)!=.Greater) { continue }
+        uploads.push(move upload)
     }
-    keys.sort()
-    let count = std.num.min(limit, keys.len())
-    let more = count > 0 && count < keys.len()
-    let out = "<ListMultipartUploadsResult><Bucket>$bucket</Bucket><MaxUploads>$limit</MaxUploads><IsTruncated>$more</IsTruncated>"
+    uploads.sort_by(|a: PendingUpload, b: PendingUpload| -> std.Ordering { upload_order(a,b) })
+    let count = std.num.min(limit, uploads.len())
+    let more = count > 0 && count < uploads.len()
+    let out = "<ListMultipartUploadsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Bucket>$bucket</Bucket><MaxUploads>$limit</MaxUploads><IsTruncated>$more</IsTruncated>"
+    out.push("<Prefix>${display_key(prefix,encoded)}</Prefix><KeyMarker>${display_key(marker,encoded)}</KeyMarker><UploadIdMarker>${escape(marker_id)}</UploadIdMarker>")
+    if !delimiter.is_empty() { out.push("<Delimiter>${display_key(delimiter,encoded)}</Delimiter>") }
     if encoded { out.push("<EncodingType>url</EncodingType>") }
     if more {
-        let pair = keys[count-1].split("\n")
-        out.push("<NextKeyMarker>${display_key(pair[0], encoded)}</NextKeyMarker><NextUploadIdMarker>${pair[1]}</NextUploadIdMarker>")
+        let last = uploads[count-1]
+        out.push("<NextKeyMarker>${display_key(last.key, encoded)}</NextKeyMarker>")
+        if !last.id.is_empty() { out.push("<NextUploadIdMarker>${last.id}</NextUploadIdMarker>") }
     }
-    for i in 0..count { out.push(uploads.get(keys[i]) ?? "") }
+    for i in 0..count {
+        let upload = uploads[i]
+        let key = display_key(upload.key,encoded)
+        if upload.id.is_empty() { out.push("<CommonPrefixes><Prefix>$key</Prefix></CommonPrefixes>") }
+        else {
+            out.push("<Upload><Key>$key</Key><UploadId>${upload.id}</UploadId><Initiated>${upload.initiated}</Initiated><StorageClass>STANDARD</StorageClass>${owner_xml()}</Upload>")
+        }
+    }
     out.push("</ListMultipartUploadsResult>")
     xml(out)
 }
@@ -200,11 +251,18 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let fields = "<Bucket>$bucket</Bucket><Key>${escape(key)}</Key>"
     if req.method() == .Post && q.contains("uploads") {
-        let .Some(bytes) = (try std.sys.Random.bytes(24)).ok() else { return error_response(500, "InternalError") }
-        let id = std.enc.hex_str(bytes)
+        let .Some(bytes) = (try std.sys.Random.bytes(16)).ok() else { return error_response(500, "InternalError") }
+        let now = std.sys.Clock.wall()
+        let stamp: [u8;8] = [0;8]
+        let ns = now.ns
+        for i in 0..8 {
+            stamp[7-i] = (ns % 256).to_u8()
+            ns = ns / 256
+        }
+        let id = "${std.enc.hex_str(stamp)}${std.enc.hex_str(bytes)}"
         let folder = "$dir/upload-$id"
         let info = Metadata { key: key.clone(), size: 0, etag: "", media: req.header("content-type") ?? "application/octet-stream",
-            modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: stored_headers(req) }
+            modified: std.time.format_rfc3339(now), headers: stored_headers(req) }
         let controls = apply_controls(req, dir, mut info)?
         if controls.status != 200 { return controls }
         let header = std.json.encode(info)

@@ -147,6 +147,39 @@ with (
         )
         assert [p["Uploads"][0]["Key"] for p in uploads] == ["source", "streamed"]
         client.abort_multipart_upload(**source, UploadId=other["UploadId"])
+        prefix = "pending +%/"
+        pending = [
+            {
+                "Key": prefix + suffix,
+                "UploadId": client.create_multipart_upload(
+                    Bucket=bucket, Key=prefix + suffix
+                )["UploadId"],
+            }
+            for suffix in ("a/1", "a/2", "b", "b", "b", "c/1")
+        ]
+        pages = client.get_paginator("list_multipart_uploads").paginate(
+            Bucket=bucket,
+            Prefix=prefix,
+            Delimiter="/",
+            PaginationConfig={"PageSize": 1},
+        )
+        seen = []
+        for page in pages:
+            if "CommonPrefixes" in page:
+                seen.append(page["CommonPrefixes"][0]["Prefix"])
+            else:
+                row = page["Uploads"][0]
+                seen.append(row["UploadId"])
+                client.abort_multipart_upload(
+                    Bucket=bucket, Key=row["Key"], UploadId=row["UploadId"]
+                )
+        assert seen == [
+            prefix + "a/",
+            *(p["UploadId"] for p in pending[2:5]),
+            prefix + "c/",
+        ]
+        for item in pending[:2] + pending[5:]:
+            client.abort_multipart_upload(Bucket=bucket, **item)
         parts = []
         expected = hashlib.sha256()
         for n in range(1, 18):
