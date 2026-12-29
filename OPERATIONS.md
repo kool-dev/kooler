@@ -8,7 +8,11 @@ inside it, or allow untrusted users to create symlinks there. One supervisor
 holds `.owner`. It starts eight workers by default and exits with an error if a worker
 dies unexpectedly. Run under a supervisor with restart on failure. Compose
 includes a restart policy. On SIGTERM workers stop accepting requests and
-finish active transfers; allow enough time for your largest copy or assembly.
+drain active transfers for `KOOLER_SHUTDOWN_SECONDS` (default 30, range
+1–86400). The supervisor kills remaining workers at the deadline and exits
+nonzero. Set the container stop timeout above this value, allowing for
+cleanup. After interruption, check the destination before retrying: a
+write may have committed before the connection closed.
 
 Uploads write to private `.staging` files. A worker validates the request
 body, writes metadata, syncs the file, renames it and syncs the destination

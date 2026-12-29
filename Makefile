@@ -8,6 +8,7 @@ test: build
 	blood lint
 	uv run --with boto3 python tests/s3.py
 	uv run --with boto3 python tests/system_test.py
+	uv run --with boto3 python tests/shutdown_test.py
 	uv run --with boto3 python tests/engine_test.py
 	uv run --with boto3 python tests/replica_test.py
 	uv run --with boto3 python tests/repair_test.py

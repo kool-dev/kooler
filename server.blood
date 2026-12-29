@@ -11,6 +11,8 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     let quota = std.num.parse_u64(std.sys.Env.var("KOOLER_BUCKET_QUOTA") ?? "0")?
     let reserve = std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0")?
     let workers = std.num.parse_u64(std.sys.Env.var("KOOLER_WORKERS") ?? "8")?
+    let grace = std.num.parse_u64(std.sys.Env.var("KOOLER_SHUTDOWN_SECONDS") ?? "30")?
+    if grace < 1 || grace > 86400 { fail std.Malformed { at: 0 } }
     let quorum = std.num.parse_u64(std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1")?
     if quorum == 0 || quorum > destinations()?.len()+1 { fail std.Malformed { at: 0 } }
     if workers < 1 || workers > 128 || quota > 9223372036854775807 { fail std.Malformed { at: 0 } }
@@ -31,7 +33,7 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     Native.signals()
     let scheme = if std.sys.Env.var("KOOLER_TLS_CERT").is_some() { "https" } else { "http" }
     std.sys.Stdio.eprintln("Kooler: $scheme://$bind:$port (SigV4), data: $base")
-    let id = Native.workers(workers.to_i32())
+    let id = Native.workers(workers.to_i32(), listener.borrow().raw_fd(), grace.to_i32())
     if id < 0 { fail std.sys.io(.Invalid, "worker failed") }
     if id < workers.to_i32() {
         if Native.catalog("$base/.catalog.sqlite", quota, 0) < 0 { fail std.sys.io(.Invalid, "open catalog") }
