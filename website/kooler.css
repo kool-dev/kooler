@@ -1,0 +1,13 @@
+.intro {
+  background: radial-gradient(ellipse at top right, #155e60, transparent 65%), #101e31;
+  padding: clamp(1.4rem, 5vw, 3rem);
+  border-radius: 1.2rem;
+  color: #e1edf7;
+}
+.intro small { font: 600 .75rem monospace; letter-spacing: .14em; color: #78ead4 }
+.intro h1 { color: white; font-size: clamp(2rem, 5vw, 3.2rem); letter-spacing: -.045em; margin: 1rem 0; line-height: 1.07 }
+.intro p { color: inherit; max-width: 36em }
+.intro a { display: inline-block; font-weight: 600; padding: .6em 1em; margin: .5em .5em 0 0; border: 1px solid #ffffff66; border-radius: .55rem; color: white }
+.intro a:first-of-type { background: #86efda; color: #102835 }
+.intro a:hover { text-decoration: underline }
+img[src$="objects.png"] { border-radius: .8rem; box-shadow: 0 6px 24px #101e3120 }

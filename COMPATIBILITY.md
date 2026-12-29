@@ -1,14 +1,14 @@
 # S3 compatibility
 
 This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
-**Core** means the ordinary request works within the [documented limits](README.md#compatibility-and-limits).
+**Core** means the ordinary request works within the [documented limits](https://kool-dev.github.io/kooler/limits/).
 **Partial** means the operation has a specific restriction listed below.
 **No** means the API is unavailable. A successful request does not establish
 support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)

@@ -1,0 +1,72 @@
+# Compatibility and limits
+
+Check the [S3 operation matrix](COMPATIBILITY.md) for your client's API calls.
+It covers `main`. The `0.9.0` image predates the multipart index, expanded
+checksum responses and conditional delete fixes. **Do not rely on conditional
+deletes in `0.9.0`.**
+
+<details>
+<summary>Storage limits, checksums, authentication and feature details</summary>
+
+- Buckets: create, list, head, location, delete when empty. Recreating an
+  existing owned bucket is idempotent. Deleting a bucket discards pending
+  multipart uploads. ACL reads report private ownership; public grants are rejected.
+  On `main`, new buckets use [BucketOwnerEnforced](OPERATIONS.md#bucket-ownership)
+  and enable all four [Public Access Block settings](OPERATIONS.md#bucket-public-access-block).
+  Omit upload ACLs or use `bucket-owner-full-control`.
+- Objects: put, get, head, copy, delete, bulk delete, single byte ranges,
+  ETags, conditional reads by date, `If-Match` and `If-None-Match` on ordinary object requests, user
+  metadata, common content headers and signed download response overrides.
+- On `main`, `ListBuckets` accepts `Prefix`, `MaxBuckets`, `ContinuationToken`
+  and `BucketRegion` (`us-east-1`). With any of these parameters, the default
+  page size is 10,000. Without them the response includes all buckets. Keep
+  the same prefix when resuming. Rotating `KOOLER_SECRET_KEY` invalidates
+  outstanding bucket tokens. Each page scans the bucket directory.
+- Listings: ListObjects and ListObjectsV2 with prefix, delimiter, URL encoding,
+  markers and continuation tokens. SQLite indexes current keys. Version and
+  multipart upload listings scan the filesystem and support prefix, delimiter,
+  URL encoding and paired pagination markers.
+- Bucket and object tags, versioning, delete markers, bucket default retention,
+  legal holds and per-version GOVERNANCE and COMPLIANCE retention. Standalone
+  lifecycle maintenance supports prefix, tag and size filters, date and age
+  expiration, noncurrent versions, orphan markers and incomplete uploads.
+  On `main`, [HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) is
+  opt-in with `haExpirySeconds`. The `0.9.0` HA image only stores rules.
+  These features have partial S3 coverage and no compliance certification.
+- SigV4 browser POST using primary or scoped credentials, exact and prefix conditions
+  and content length ranges. The file must come last. The whole form must fit
+  in 4 MiB; use presigned PUT or multipart for larger files.
+- Multipart: initiate, upload or replace parts, copy part ranges, paginate uploads and parts, complete
+  and abort. Uploads survive restarts. New upload IDs include initiation time
+  so clients can abort uploads as they page through a key. For older random
+  IDs, fetch the next page before aborting the upload used as its marker.
+  Retrying completion with the same
+  upload ID and body returns the original result while that generation is current.
+  On `main`, new multipart objects support GET and HEAD by `partNumber`.
+  `GetObjectAttributes` returns selected ETag, size, storage class, checksum
+  and paginated part details, including on retained versions. Review the
+  [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade) before deployment.
+- Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
+  10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.
+  HTTP `Transfer-Encoding: chunked` remains limited to 4 GiB minus one byte.
+  These are protocol limits, not tested capacity claims. Control bodies are
+  buffered up to 4 MiB. Supports HTTP chunked transfer, AWS `aws-chunked`
+  encoding, signed streaming payloads and trailing checksums.
+- Integrity: verifies Content-MD5, SHA-256, SHA-1, CRC32, CRC32C and CRC64NVME request
+  checksums. `x-kooler-sha256` reports the full stored payload digest on new
+  objects. On `main`, multipart completion supports FULL_OBJECT (CRC32,
+  CRC32C, CRC64NVME) and COMPOSITE (CRC32, CRC32C, SHA1, SHA256).
+  Full GET and HEAD return the stored checksum with `ChecksumMode=ENABLED`.
+  Range reads omit the whole-object checksum. Objects completed before this
+  feature retain their original metadata.
+- Server-side encryption with a locally managed key and `AES256` responses.
+  On `main`, [bucket encryption rules](OPERATIONS.md#bucket-encryption-defaults)
+  can block SSE-C uploads. Deleting a rule keeps the storage key active.
+  Bucket policies for authenticated principals support explicit denies, exact or
+  trailing-wildcard resources, and secure transport conditions.
+  No KMS, SSE-C, general IAM, anonymous access or live erasure coding.
+  Automatic failover is limited to the experimental HA chart. Offline snapshots support 2+1
+  erasure coding. Error semantics, multipart listing filters and optional headers
+  have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.
+
+</details>

@@ -1,5 +1,14 @@
-name: Publish Helm repository
+name: Publish docs and Helm repository
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - 'launch/objects.png'
+      - 'deploy/kooler/README.md'
+      - 'OPERATIONS.md'
+      - 'COMPATIBILITY.md'
+      - '.github/workflows/helm.yml'
   workflow_call:
     inputs:
       tags:
@@ -19,6 +28,7 @@ concurrency:
 
 jobs:
   package:
+    if: inputs.tags != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -63,29 +73,55 @@ jobs:
                 --title "Kooler $tag" --notes "Image: \`$image\`. [Helm repository](https://kool-dev.github.io/kooler/)."
             fi
           done
+  site:
+    needs: package
+    if: ${{ !cancelled() && (needs.package.result == 'success' || needs.package.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: azure/setup-helm@v4.3.0
+        with:
+          version: v3.17.3
+      - name: Build documentation
+        run: |
+          npm ci --prefix website --ignore-scripts
+          npm --prefix website run build
+          mv website/site site
+          test -s site/index.html
+          test -s site/helm/index.html
       - name: Rebuild index from immutable release assets
         env:
           GH_TOKEN: ${{ github.token }}
           TAGS: ${{ inputs.tags }}
         run: |
-          mkdir site
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name as $tag | .assets[] | select(.name == ("kooler-" + ($tag | ltrimstr("v")) + ".tgz")) | $tag' > "$RUNNER_TEMP/tags"
           while read -r tag; do
             [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             gh release download "$tag" --pattern "kooler-${tag#v}.tgz" --dir site
           done < "$RUNNER_TEMP/tags"
+          test -s "$RUNNER_TEMP/tags"
           read -ra tags <<< "$TAGS"
           for tag in "${tags[@]}"; do
             test -s "site/kooler-${tag#v}.tgz"
           done
           helm repo index site
-          cp deploy/helm-index.html site/index.html
+          grep -q 'kooler-' site/index.yaml
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
   deploy:
-    needs: package
+    needs: site
+    if: ${{ !cancelled() && needs.site.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

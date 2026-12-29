@@ -1,7 +1,7 @@
 # Streaming benchmarks
 
 Run from the repository root on Linux with local Docker, readable cgroup v2
-counters, OpenSSL, uv and the [build dependencies](../README.md#build-from-source).
+counters, OpenSSL, uv and the [build dependencies](https://kool-dev.github.io/kooler/development/).
 Allow at least 4 GiB free for the default workload. The benchmark uses
 temporary volumes and loopback ports. It never connects to an existing store.
 
