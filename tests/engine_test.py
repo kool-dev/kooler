@@ -9,18 +9,8 @@ from pathlib import Path
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from s3 import denied as rejected
 from s3 import server
-
-
-def rejected(call, code):
-    try:
-        call()
-    except ClientError as exc:
-        assert exc.response["Error"]["Code"] == code, exc.response
-    else:
-        raise AssertionError(f"expected {code}")
-
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)

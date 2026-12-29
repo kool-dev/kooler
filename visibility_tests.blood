@@ -1,0 +1,50 @@
+namespace kooler
+
+test "public grants follow a version but never a replacement with the same bytes" {
+    provide { std.sys.Host, Native } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir=tmp.path()
+        let meta=Metadata { key:"avatars/first + ü.png", size:10, media:"image/png",
+            modified:"", etag:"", headers:Map.new<str,str>(), acl_id:"first" }
+        assert !acl_visible(dir,meta)?
+        store_acl(dir,meta,true,"$dir/stage")?
+        assert acl_visible(dir,meta)?
+        let replacement=meta.clone()
+        replacement.acl_id="second"
+        assert !acl_visible(dir,replacement)?
+        let archived=meta.clone()
+        archived.version="other"
+        assert !acl_visible(dir,archived)?
+        // A misplaced record must also fail closed.
+        let source="$dir/.acls/${acl_name(dir,meta)}"
+        let wrong="$dir/.acls/${acl_name(dir,replacement)}"
+        std.sys.Fs.rename(source,wrong)?
+        let misplaced: Option<bool> = try acl_visible(dir,replacement)
+        assert misplaced.is_none()
+        std.sys.Fs.rename(wrong,source)?
+        store_acl(dir,meta,false,"$dir/stage")?
+        assert !acl_visible(dir,meta)?
+        assert std.sys.Fs.list("$dir/.acls")?.is_empty()
+    }
+}
+
+test "public ACLs require explicit ownership and both ACL blocks disabled" {
+    provide { std.sys.MemFs } {
+        let dir="/assets"
+        std.sys.Fs.make_dir_all(dir)?
+        assert !public_acl_enabled(dir)?
+        std.sys.write_text("$dir/.public-access",block_xml(PublicBlock {}))?
+        assert !public_acl_enabled(dir)?
+        for mode in ["BucketOwnerPreferred","ObjectWriter","BucketOwnerEnforced"] {
+            std.sys.write_text("$dir/.ownership",mode)?
+            for block in [false,true] {
+                for ignore in [false,true] {
+                    let flags=PublicBlock { block_acls:block, ignore_acls:ignore, block_policy:true, restrict:true }
+                    std.sys.write_text("$dir/.public-access",block_xml(flags))?
+                    assert public_acl_enabled(dir)? == (mode!="BucketOwnerEnforced" && !block && !ignore)
+                }
+            }
+        }
+    }
+}

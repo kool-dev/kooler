@@ -30,6 +30,10 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Exercise ACL storage and all 12 combinations of ownership mode and
+  ACL blocks in [direct Blood tests](visibility_tests.blood). Run
+  `blood test -k public` without starting a server. Keep signed requests,
+  migration and failover checks in the integration suites.
 - [x] Change visibility without rewriting payloads on `main`. In a local
   [4 GiB + 17 byte test](tests/large_test.py), ten signed ACL changes
   averaged 4.08 ms (8.82 ms maximum). The grant used 515 bytes. The inode,

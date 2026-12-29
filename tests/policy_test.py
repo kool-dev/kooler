@@ -7,18 +7,7 @@ import boto3
 import bucket_replication_test as replicas
 import requests
 from botocore.config import Config
-from botocore.exceptions import ClientError
-from s3 import bucket, server
-
-
-def denied(call, code="AccessDenied"):
-    try:
-        call()
-    except ClientError as error:
-        assert error.response["Error"]["Code"] == code, error
-    else:
-        raise AssertionError(f"expected {code}")
-
+from s3 import bucket, denied, server
 
 with tempfile.TemporaryDirectory() as data:
     with server(data) as (admin, url):

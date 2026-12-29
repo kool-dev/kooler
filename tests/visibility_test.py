@@ -10,7 +10,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 import keys_test as keys
-from public_access_test import DEFAULTS, expect
+import ownership_test as ownership
+import request_payment_test as payment
+from public_access_test import DEFAULTS, configure, expect
 from s3 import server
 
 BUCKET = "public-assets"
@@ -52,16 +54,21 @@ def private(client):
     assert client.get_object(**OBJ)["Body"].read() == DATA
 
 
-def block(client, **changes):
-    client.put_public_access_block(
-        Bucket=BUCKET, PublicAccessBlockConfiguration={**FLAGS, **changes}
-    )
+def policy(client, effect, principal, actions):
+    rule = {
+        "Effect": effect,
+        "Principal": principal,
+        "Action": actions,
+        "Resource": f"arn:aws:s3:::{BUCKET}/avatars/*",
+    }
+    document = {"Version": "2012-10-17", "Statement": [rule]}
+    client.put_bucket_policy(Bucket=BUCKET, Policy=json.dumps(document))
 
 
 def start(client):
     client.create_bucket(Bucket=BUCKET, ObjectOwnership="BucketOwnerPreferred")
     expect(403, "AccessDenied", client.put_object, **OBJ, Body=DATA, ACL="public-read")
-    block(client)
+    configure(client, BUCKET, FLAGS)
     client.put_object(
         **OBJ, Body=DATA, Metadata={"internal": "hidden"}, ACL="public-read"
     )
@@ -73,44 +80,7 @@ def unchanged(path):
     return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def upgrade():
-    with tempfile.TemporaryDirectory() as tmp:
-        data = Path(tmp, "store")
-        with server(str(data)) as (client, _):
-            start(client)
-            client.put_object_acl(**OBJ, ACL="private")
-        # Before separate ACL records the grant lived in the object header.
-        (path,) = (data / BUCKET).glob("*.obj")
-        with path.open("r+b") as f:
-            header = json.loads(f.readline())
-            del header["acl_id"]
-            header["public_read"] = True
-            f.seek(0)
-            f.write((json.dumps(header) + "\n").encode().ljust(16384))
-        before = unchanged(path)
-        with server(str(data)) as (client, _):
-            visible(client)
-            client.put_object_acl(**OBJ, ACL="private")
-            private(client)
-            assert unchanged(path) == before
-        key = Path(tmp, "key")
-        key.write_bytes(os.urandom(32))
-        with server(str(data), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
-            private(client)
-            client.put_object_tagging(
-                **OBJ, Tagging={"TagSet": [{"Key": "kind", "Value": "photo"}]}
-            )
-            private(client)
-            client.put_object_acl(**OBJ, ACL="public-read")
-            visible(client)
-            client.put_object_acl(**OBJ, ACL="private")
-            private(client)
-    print(
-        "Legacy public ACL revocation survived restart and encryption during tag update"
-    )
-
-
-def generations():
+def storage():
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp, "store")
         root = data / BUCKET
@@ -124,16 +94,33 @@ def generations():
             assert not list(records.iterdir())
             client.put_object_acl(**OBJ, ACL="public-read")
             assert unchanged(path) == before
-            (old,) = records.iterdir()
-            stale = old.read_bytes()
             client.put_object(**OBJ, Body=DATA)
-            assert not old.exists()
-            old.write_bytes(stale)  # simulate interrupted cleanup
+            assert not list(records.iterdir())
             private(client)
-            old.unlink()
-            client.put_object_acl(**OBJ, ACL="public-read")
+        # Before separate ACL records the grant lived in the object header.
+        with path.open("r+b") as f:
+            header = json.loads(f.readline())
+            del header["acl_id"]
+            header["public_read"] = True
+            f.seek(0)
+            f.write((json.dumps(header) + "\n").encode().ljust(16384))
+        before = unchanged(path)
+        with server(str(data)) as (client, _):
+            visible(client)
+            client.put_object_acl(**OBJ, ACL="private")
+            private(client)
+            assert unchanged(path) == before
+            # A second object exercises offline migration of a public grant.
+            other = {**OBJ, "Key": "other"}
+            client.put_object(**other, Body=DATA, ACL="public-read")
         key = Path(tmp, "key")
         key.write_bytes(os.urandom(32))
+        with server(str(data), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
+            private(client)
+            client.put_object_tagging(
+                **OBJ, Tagging={"TagSet": [{"Key": "kind", "Value": "photo"}]}
+            )
+            private(client)
         settings = {"KOOLER_SSE_KEY_FILE": str(key)}
         for cmd in ["encrypt", "verify"]:
             subprocess.run(
@@ -142,18 +129,22 @@ def generations():
                 env=dict(os.environ, KOOLER_DATA=str(data), **settings),
             )
         with server(str(data), **settings) as (client, _):
-            visible(client)
-            before = unchanged(path)
-            client.put_object_acl(**OBJ, ACL="private")
             private(client)
+            assert read(client, obj=other) == DATA
+            client.delete_object(**other)
+            before = unchanged(path)
             client.put_object_acl(**OBJ, ACL="public-read")
             visible(client)
+            client.put_object_acl(**OBJ, ACL="private")
+            private(client)
             assert unchanged(path) == before
             (record,) = records.iterdir()
             sealed = record.read_bytes()
             assert len(sealed) == 16384 and sealed.startswith(b"!")
-            # Keep the public bit intact so only authentication rejects it.
-            record.write_bytes(sealed.replace(b'"sha256":"e3', b'"sha256":"03'))
+            # A forged public grant must fail authentication.
+            record.write_bytes(
+                sealed.replace(b'"public_read":false', b'"public_read":true ')
+            )
             assert record.read_bytes() != sealed
             read(client, 403)
             record.write_bytes(sealed)
@@ -161,7 +152,7 @@ def generations():
             assert not list(records.iterdir())
             client.delete_bucket(Bucket=BUCKET)
     print(
-        "ACL updates left plaintext and encrypted payloads unchanged; stale and corrupt grants rejected"
+        "ACLs: legacy revocation, encryption migration, unchanged payloads and corrupt record rejection passed"
     )
 
 
@@ -180,38 +171,17 @@ def standalone():
             read(client, 403, method="PUT")
             read(client, 403, obj={"Bucket": BUCKET, "Key": ""})
             for flag in ["BlockPublicAcls", "IgnorePublicAcls"]:
-                block(client, **{flag: True})
+                configure(client, BUCKET, {**FLAGS, flag: True})
                 read(client, 403)
-                block(client)
+                configure(client, BUCKET, FLAGS)
                 visible(client)
-            client.put_bucket_request_payment(
-                Bucket=BUCKET, RequestPaymentConfiguration={"Payer": "Requester"}
-            )
+            payment.configure(client, BUCKET)
             read(client, 403)
-            client.put_bucket_request_payment(
-                Bucket=BUCKET, RequestPaymentConfiguration={"Payer": "BucketOwner"}
-            )
-            client.put_bucket_ownership_controls(
-                Bucket=BUCKET,
-                OwnershipControls={
-                    "Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]
-                },
-            )
+            payment.configure(client, BUCKET, payment.OWNER)
+            ownership.configure(client, BUCKET, ownership.ENFORCED)
             read(client, 403)
-            client.put_bucket_ownership_controls(
-                Bucket=BUCKET,
-                OwnershipControls={"Rules": [{"ObjectOwnership": "ObjectWriter"}]},
-            )
-            deny = {
-                "Effect": "Deny",
-                "Principal": "*",
-                "Action": "s3:GetObject",
-                "Resource": f"arn:aws:s3:::{BUCKET}/avatars/*",
-            }
-            client.put_bucket_policy(
-                Bucket=BUCKET,
-                Policy=json.dumps({"Version": "2012-10-17", "Statement": [deny]}),
-            )
+            ownership.configure(client, BUCKET, ownership.WRITER)
+            policy(client, "Deny", "*", "s3:GetObject")
             read(client, 403)
             client.delete_bucket_policy(Bucket=BUCKET)
             visible(client)
@@ -227,15 +197,11 @@ def standalone():
                 ACL="public-read",
             )
             expect(403, "AccessDenied", writer.put_object_acl, **OBJ, ACL="public-read")
-            grant = {
-                "Effect": "Allow",
-                "Principal": {"AWS": "writer"},
-                "Action": ["s3:GetObjectAcl", "s3:PutObjectAcl"],
-                "Resource": f"arn:aws:s3:::{BUCKET}/avatars/*",
-            }
-            client.put_bucket_policy(
-                Bucket=BUCKET,
-                Policy=json.dumps({"Version": "2012-10-17", "Statement": [grant]}),
+            policy(
+                client,
+                "Allow",
+                {"AWS": "writer"},
+                ["s3:GetObjectAcl", "s3:PutObjectAcl"],
             )
             writer.put_object_acl(**OBJ, ACL="private")
             private(writer)
@@ -273,9 +239,9 @@ def standalone():
             complete = dict(
                 **upload, MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": tag}]}
             )
-            block(client, BlockPublicAcls=True)
+            configure(client, BUCKET, {**FLAGS, "BlockPublicAcls": True})
             expect(403, "AccessDenied", client.complete_multipart_upload, **complete)
-            block(client)
+            configure(client, BUCKET, FLAGS)
             client.complete_multipart_upload(**complete)
             visible(client)
             client.delete_object(**OBJ)
@@ -286,6 +252,5 @@ def standalone():
 
 
 if __name__ == "__main__":
-    upgrade()
-    generations()
+    storage()
     standalone()

@@ -16,19 +16,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from botocore.exceptions import ClientError
+from s3 import denied as failure
 from s3 import server
 
 bucket = "system-test"
 obj = {"Bucket": bucket, "Key": "streamed"}
-
-
-def failure(call, code):
-    try:
-        call()
-    except ClientError as error:
-        assert error.response["Error"]["Code"] == code, error
-    else:
-        raise AssertionError(f"Expected {code}")
 
 
 def replicate(source, target, *options):

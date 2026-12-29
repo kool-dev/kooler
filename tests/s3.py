@@ -16,6 +16,15 @@ from botocore.config import Config
 from botocore.exceptions import ClientError
 
 
+def denied(call, code="AccessDenied"):
+    try:
+        call()
+    except ClientError as error:
+        assert error.response["Error"]["Code"] == code, error
+    else:
+        raise AssertionError(f"expected {code}")
+
+
 @contextmanager
 def server(directory, *, processes=None, **extra):
     with socket.socket() as sock:

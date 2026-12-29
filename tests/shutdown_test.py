@@ -25,10 +25,13 @@ with tempfile.TemporaryDirectory() as data:
                 proc.terminate()
                 while True:
                     try:
-                        with socket.create_connection(addr, timeout=0.2):
-                            assert time.monotonic() - start < 0.8
+                        socket.create_connection(addr, timeout=0.2).close()
                     except (ConnectionRefusedError, ConnectionResetError):
                         break
+                    except TimeoutError:
+                        # A stalled handshake doesn't prove the listener closed.
+                        pass
+                    assert time.monotonic() - start < 0.8
                     time.sleep(0.01)
                 if stalled:
                     assert proc.wait(timeout=4) != 0
