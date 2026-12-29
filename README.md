@@ -13,6 +13,8 @@ the same image runs a [three-node cluster](https://kool-dev.github.io/kooler/arc
 
 [Documentation](https://kool-dev.github.io/kooler/) · [Docker Compose](https://kool-dev.github.io/kooler/docker/#docker-compose) · [Kubernetes & Helm](https://kool-dev.github.io/kooler/helm/) · [S3 compatibility](https://kool-dev.github.io/kooler/compatibility/)
 
+https://github.com/user-attachments/assets/b53c1237-6ac5-4b78-8c8b-af50207199f8
+
 **Pre-production:** keep independent backups in both modes.
 
 ## Run locally
