@@ -1,0 +1,65 @@
+namespace kooler
+
+// Reproduce the observed schedule without sleeps. The paused leader costs
+// 630 ms per RPC. The survivor starts a synchronous campaign at 950 ms,
+// so it can grant a pre-vote but misses a ballot after a second timeout.
+layer PausedLeader: ElectionTransport needs { std.sys.Fs } {
+    fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError } {
+        if host=="paused" {
+            std.sys.write_text("/data/${req.op}","timeout")?
+            return Answer { term:0 }
+        }
+        if req.op=="preVote" { return Answer { term:2,ok:true } }
+        std.sys.write_text("/data/ballot",std.json.encode(req))?
+        if std.sys.Fs.exists("/data/preVote")? && std.sys.Fs.exists("/data/vote")? {
+            return Answer { term:0 }
+        }
+        let survivor=HardState { member:"survivor",term:req.term,last:3 }
+        Answer { term:req.term,ok:may_vote(survivor,req,2) }
+    }
+}
+
+test "replacement wins before a second paused leader timeout costs the ballot" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, Native, PausedLeader } {
+        std.sys.Fs.make_dir_all("/data/.raft/e4")?
+        std.sys.write_text("/data/.raft/e4/term","2")?
+        let disk=HardState { member:"replacement",term:2,base:3,commit:3,last:4 }
+        let voter=Voter { id:2,hosts:["paused","survivor","replacement"],leader:0,disk }
+        campaign(mut voter)?
+        let ballot=std.json.decode<Rpc>(std.sys.Fs.read_text("/data/ballot")?)?
+        assert ballot.op=="vote" && ballot.term==3 && ballot.index==4
+        assert voter.leader==2
+        assert voter.disk.term==3 && voter.disk.vote==2
+        assert voter.disk.last==5 && voter.disk.commit==3
+        assert log_term(voter.disk,5)?==3
+        assert voter.backend==0
+    }
+}
+
+// The pre-vote responder goes away or reports a newer term. Only a real
+// ballot in the candidate's term can complete the election.
+layer LostSupporter(term: u64): ElectionTransport {
+    fn send(host: str, req: Rpc) -> Answer {
+        if req.op=="preVote" { return Answer { term:2,ok:host=="supporter" } }
+        if host=="supporter" { return Answer { term } }
+        Answer { term:req.term,ok:true }
+    }
+}
+
+test "a lost ballot falls back to the other peer but a higher term stops the campaign" {
+    for term in [0u64,4u64] {
+        provide { std.sys.MemFs, std.sys.Stdio.Null, Native, LostSupporter(term) } {
+            std.sys.Fs.make_dir_all("/data/.raft")?
+            let disk=HardState { member:"candidate",term:2 }
+            let voter=Voter { id:1,hosts:["fallback","candidate","supporter"],disk }
+            campaign(mut voter)?
+            let saved=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+            if term==0 {
+                assert voter.leader==1 && saved.term==3 && saved.vote==1 && saved.last==1
+            } else {
+                assert voter.leader==3 && saved.term==4 && saved.vote==3 && saved.last==0
+            }
+            assert voter.backend==0 && saved.commit==0
+        }
+    }
+}

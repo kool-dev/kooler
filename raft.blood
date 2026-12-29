@@ -366,26 +366,37 @@ fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio,
     true
 }
 
-fn campaign(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
+service ElectionTransport {
+    fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError }
+}
+
+layer PeerElection: ElectionTransport needs { Native, std.sys.Fs, std.sys.Stdio } {
+    fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError } {
+        contact(host,req,"",LogEntry { epoch:0 })?
+    }
+}
+
+fn campaign(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, ElectionTransport }
     fails { std.sys.IoError, std.Malformed } {
     follow(mut voter,voter.disk.term,3)?
     reset_timer(mut voter)?
     let probe = Rpc { op:"preVote", generation:voter.disk.generation.clone(), id:voter.id, term:voter.disk.term+1,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }
-    let eligible = for id in 0..3 {
+    let supporter = for id in 0..3 {
         if id==voter.id { continue }
-        let reply = contact(voter.hosts[id],probe,"",LogEntry { epoch:0 })?
+        let reply = ElectionTransport.send(voter.hosts[id],probe)?
         if reply.term>voter.disk.term { follow(mut voter,reply.term,3)?; return }
-        if reply.ok { break true }
-    } else { false }
-    if !eligible { return }
+        if reply.ok { break id }
+    } else { return }
     follow(mut voter,probe.term,3)?
     voter.disk.vote = voter.id
     persist(voter.disk)?
     reset_timer(mut voter)?
     let ballot = Rpc { op:"vote", generation:voter.disk.generation.clone(), id:voter.id, term:voter.disk.term,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }
-    for id in 0..3 {
-        if id == voter.id { continue }
-        let reply = contact(voter.hosts[id],ballot,"",LogEntry { epoch:0 })?
+    // Ask the responsive voter immediately. Waiting on a failed peer again
+    // can put both survivors in blocking outbound calls at the same time.
+    // In a three-voter group the IDs sum to 3; try the remaining peer last.
+    for id in [supporter,3-voter.id-supporter] {
+        let reply = ElectionTransport.send(voter.hosts[id],ballot)?
         if reply.term > voter.disk.term { follow(mut voter,reply.term,3)?; return }
         if !reply.ok || reply.term!=voter.disk.term { continue }
         voter.leader = voter.id

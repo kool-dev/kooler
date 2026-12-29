@@ -125,6 +125,12 @@ voters over mutual TLS. A successful write requires a majority: the leader
 and at least one follower. Reads also require quorum confirmation, so an
 isolated former leader can't serve a stale copy of the photo.
 
+On `main`, a candidate asks the voter that granted its pre-vote for the
+first binding vote. This avoids a second wait on a paused leader while the
+other voter is ready to answer. If the ballot times out, the candidate
+tries the remaining voter. A higher term ends the campaign. The winner
+must commit an entry in its own term before it starts serving S3 requests.
+
 Every voter stores a full copy. For 100 GiB of live objects, plan for at
 least 100 GiB **on each voter**, plus space for history, staged uploads,
 the Raft log and recovery. Three 100 GiB volumes won't hold 300 GiB of

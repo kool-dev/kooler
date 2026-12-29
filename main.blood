@@ -395,7 +395,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
         if port == 0 || port > 65535 || root().is_empty() { fail std.Malformed { at: 0 } }
         if !args.is_empty() && args[0] != "serve" {
             if args[0]=="cluster" {
-                provide { std.tasks.Tasks = std.tasks.PoolTasks } { return cluster()? }
+                provide { std.tasks.Tasks = std.tasks.PoolTasks, PeerElection } { return cluster()? }
             }
             if args[0]=="cluster-backup" && args.len()==2 { return cluster_backup(args[1])? }
             if args[0]=="cluster-verify" && args.len()==3 {

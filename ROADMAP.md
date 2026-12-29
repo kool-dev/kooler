@@ -193,6 +193,12 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 4. HA and recovery
 
+- [x] Reproduce a 45-second replacement election timeout with controlled
+  election timing. [Blood regressions](election_tests.blood) cover a paused
+  leader, a lost ballot and a higher term. On `main`, the same replay
+  elected the replacement in 6.39 seconds. Twelve local Docker failovers
+  with normal timers took 3.50–5.01 seconds. Each recovered the last
+  acknowledged write. These timings describe local runs only.
 - [x] Exercise minority refusal, failover, rolling restart, lost PVC replacement
   and stale-volume rejection in the [Kubernetes suite](tests/ha_test.py).
 - [x] Restore an encrypted online backup after concurrent writes and failover.
