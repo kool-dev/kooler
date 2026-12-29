@@ -1,0 +1,155 @@
+namespace kooler
+
+fn epoch() -> u64 needs { std.sys.Env } {
+    std.num.parse_u64(std.sys.Env.var("KOOLER_EPOCH") ?? "0") ?? 0
+}
+
+fn barrier(op: str) -> bool needs { Native, std.sys.Env } {
+    let term = epoch()
+    if term == 0 || Native.dial("127.0.0.1",9001,120000)!=1 { return false }
+    defer Native.hangup(1)
+    if Native.frame(1,std.json.encode(Rpc { op: op.clone(),term }))!=1 { return false }
+    let reply = std.json.decode<Answer>(message(1)) ?? Answer { term:0 }
+    reply.ok && reply.term == term
+}
+
+fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if req.id != 3 { return accept_rpc(mut voter,req)? }
+    let no = Answer { term:voter.disk.term }
+    if req.term != voter.disk.term || voter.leader != voter.id || voter.backend<=0 { return no }
+    if req.op == "abort" { follow(mut voter,voter.disk.term,3)?; return no }
+    if req.op == "publish" {
+        if std.sys.Fs.stat("/data/.work/.changes")?.len > 0 {
+            add_local(mut voter.disk,false)?
+        }
+    } else if req.op != "check" { return no }
+    if !majority(mut voter)? {
+        if req.op == "publish" { follow(mut voter,voter.disk.term,3)? }
+        return no
+    }
+    Answer { term:voter.disk.term,ok:true }
+}
+
+fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let now = Native.millis()
+    if voter.leader != voter.id {
+        if now >= voter.deadline { campaign(mut voter)? }
+        return
+    }
+    if voter.backend>0 && Native.alive(voter.backend)!=1 {
+        follow(mut voter,voter.disk.term,3)?
+        reset_timer(mut voter)?
+        return
+    }
+    if now < voter.heartbeat { return }
+    if !majority(mut voter)? {
+        if voter.leader==voter.id && Native.millis()>=voter.deadline {
+            follow(mut voter,voter.disk.term,3)?
+            reset_timer(mut voter)?
+        }
+        return
+    }
+    if voter.backend == 0 {
+        // The previous supervisor and all of its forked workers inherit this
+        // lock. Wait for the last descriptor before reusing the working path.
+        std.sys.Fs.make_dir_all("/data/.work")?
+        let owner = std.sys.Fs.open("/data/.work/.owner",.ReadWriteCreateNoFollow)?
+        defer close_file(move owner)
+        std.sys.Fs.lock(owner,.Exclusive)?
+        materialize(voter.disk,false)?
+        voter.backend = Native.child("member","/data/.work",voter.disk.term)
+        if voter.backend<=0 { fail std.sys.io(.Invalid,"storage process") }
+        std.sys.write_text("/data/.raft/route","127.0.0.1")?
+        std.sys.Stdio.eprintln("Kooler: leader ${voter.disk.member} term ${voter.disk.term} commit ${voter.disk.commit}")
+    }
+}
+
+fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let group = std.sys.Env.var("KOOLER_GROUP") ?? ""
+    let member = std.sys.Env.var("HOSTNAME") ?? ""
+    let hosts = Vec.new<str>()
+    let id = 3u64
+    for i in 0..3 {
+        if member == "$group-$i" { id=i }
+        hosts.push("$group-$i.$group-headless")
+    }
+    if id==3 || group.is_empty() || root()!="/data" || access_key().is_empty() || secret_key().is_empty() {
+        fail std.Malformed { at:0 }
+    }
+    for key in ["KOOLER_PEERS","KOOLER_WRITE_QUORUM","KOOLER_TLS_CERT","KOOLER_TLS_KEY","KOOLER_EPOCH"] {
+        if std.sys.Env.var(key).is_some() { fail std.sys.io(.Invalid,key) }
+    }
+    for path in ["/data/.catalog.sqlite","/data/raft.db","/data/.cluster-lock","/data/.snapshot"] {
+        if std.sys.Fs.exists(path)? { fail std.sys.io(.Invalid,"incompatible storage format") }
+    }
+    let lock = std.sys.Fs.open("/data/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    if !std.sys.Fs.exists("/data/.raft")? {
+        if std.sys.Env.var("KOOLER_BOOTSTRAP")!=.Some("1") { fail std.sys.io(.Invalid,"bootstrap disabled") }
+        for item in std.sys.Fs.list("/data")? {
+            if item.name!=".owner" && item.name!="lost+found" { fail std.sys.io(.Invalid,"expected empty claim") }
+        }
+        std.sys.Fs.make_dir_all("/data/.raft")?
+        persist(HardState { member:member.clone() })?
+        sync_dir("/data")?
+    }
+    let disk = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    if disk.member!=member || disk.base>disk.commit || disk.commit>disk.last ||
+        (disk.last>0 && log_term(disk,disk.last)?==0) { fail std.sys.io(.Invalid,"invalid voter state") }
+    sweep_log(disk)?
+    let voter = Voter { id, hosts, disk }
+    reset_timer(mut voter)?
+    std.sys.write_text("/data/.raft/route","")?
+    let listener = http.listen_on(http.ANY_ADDR,9001)?
+    defer { let _ = try std.sys.Net.close(move listener) }
+    Native.signals()
+    let router = Native.child("gateway","/data",0)
+    if router<=0 { fail std.sys.io(.Invalid,"gateway") }
+    defer Native.reap(router)
+    while Native.stopping()==0 {
+        if Native.alive(router)!=1 { fail std.sys.io(.Invalid,"gateway stopped") }
+        tick(mut voter)?
+        if Native.readable(listener.borrow().raw_fd(),40)<=0 { continue }
+        let .Some(conn) = (try std.sys.Net.accept(listener)).ok() else { continue }
+        defer { let _ = try std.sys.Net.close(move conn) }
+        if Native.incoming(conn.borrow().raw_fd())!=1 { continue }
+        defer Native.hangup(0)
+        let .Some(req) = (try std.json.decode<Rpc>(message(0))).ok() else { continue }
+        let reply = serve_command(mut voter,req)?
+        let _ = Native.frame(0,std.json.encode(reply))
+    }
+    Native.reap(voter.backend)
+}
+
+fn gateway() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed } {
+    let count = std.num.parse_u64(std.sys.Env.var("KOOLER_WORKERS") ?? "4") ?? 0
+    if count==0 || count>128 { fail std.Malformed { at:0 } }
+    let listener = http.listen_on(http.ANY_ADDR,9000)?
+    defer { let _ = try std.sys.Net.close(move listener) }
+    std.sys.Net.set_nonblocking(listener,true)?
+    Native.signals()
+    let slot = Native.workers(count.to_i32(),listener.borrow().raw_fd(),5)
+    if slot<0 { fail std.sys.io(.Invalid,"gateway worker") }
+    if slot==count.to_i32() { return }
+    while Native.stopping()==0 {
+        if Native.readable(listener.borrow().raw_fd(),200)<=0 { continue }
+        let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
+        defer { let _ = try std.sys.Net.close(move peer) }
+        Native.timeouts(peer.borrow().raw_fd())
+        let host = std.sys.Fs.read_text("/data/.raft/route") ?? ""
+        if !host.is_empty() && Native.dial(host,9002,120000)==1 {
+            Native.relay(peer.borrow().raw_fd())
+            Native.hangup(1)
+        } else {
+            let buf = std.bytes.Bytes.new()
+            if (std.sys.Net.recv_upto(peer,mut buf,65536) ?? 0) > 0 {
+                if (try send_reply(peer,error_response(503,"ServiceUnavailable"),false)).is_err() { continue }
+            }
+        }
+    }
+}

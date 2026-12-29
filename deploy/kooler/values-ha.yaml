@@ -1,6 +1,5 @@
 mode: ha
 replicas: 3
-image: kooler:ha
 peerSecret: kooler-peer
 workers: 4
 storage: 100Gi

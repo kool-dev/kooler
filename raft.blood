@@ -1,0 +1,280 @@
+namespace kooler
+
+// Exactly three static voters. No membership changes or lease reads.
+struct Voter {
+    id: u64
+    hosts: Vec<str>
+    disk: HardState
+    leader: u64 = 3
+    next: Vec<u64> = [1,1,1]
+    retry: Vec<u64> = [0,0,0]
+    deadline: u64 = 0
+    heartbeat: u64 = 0
+    backend: i32 = 0
+}
+
+@derive(std.Json)
+struct Rpc {
+    op: str
+    term: u64
+    id: u64 = 3
+    index: u64 = 0
+    previous: u64 = 0
+    epoch: u64 = 0
+    commit: u64 = 0
+    count: u64 = 0
+}
+
+@derive(std.Json, Copy)
+struct Answer {
+    term: u64
+    ok: bool = false
+    want: u64 = 0
+}
+
+fn message(slot: i32) -> str needs { Native } {
+    let buf: [u8;4096] = [0;4096]
+    let n = Native.unframe(slot,mut buf)
+    if n < 1 { return "" }
+    std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
+}
+
+fn reset_timer(mut voter: Voter) needs { Native } fails { std.sys.IoError } {
+    let bytes: [u8;16] = [0;16]
+    if Native.version(mut bytes) != 1 { fail std.sys.io(.Invalid,"election jitter") }
+    voter.deadline = Native.millis()+1700+bytes[0].to_u64()*6
+}
+
+fn follow(mut voter: Voter, term: u64, leader: u64) needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if voter.backend > 0 {
+        Native.reap(voter.backend)
+        voter.backend = 0
+    }
+    if term > voter.disk.term {
+        voter.disk.term = term
+        voter.disk.vote = 3
+        persist(voter.disk)?
+    }
+    if voter.leader != leader {
+        voter.leader = leader
+        std.sys.write_text("/data/.raft/route",if leader < 3 { voter.hosts[leader].clone() } else { "" })?
+    }
+}
+
+fn fresh_log(local_term: u64, local_index: u64, remote_term: u64, remote_index: u64) -> bool {
+    remote_term > local_term || (remote_term == local_term && remote_index >= local_index)
+}
+
+fn may_vote(state: HardState, req: Rpc, last_term: u64) -> bool {
+    req.term == state.term && req.id < 3 && (state.vote == 3 || state.vote == req.id) &&
+        fresh_log(last_term,state.last,req.epoch,req.index)
+}
+
+fn receive_entry(req: Rpc) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    begin_entry()?
+    let entry = LogEntry { epoch: req.epoch }
+    for i in 0..req.count {
+        let .Some(file) = (try std.json.decode<LogFile>(message(0))).ok() else { return false }
+        if !safe_file(file.name) { return false }
+        if !file.removed {
+            let fd = std.sys.Fs.open("/data/.raft/tmp/$i",.ReadWriteCreateNew)?
+            defer close_file(move fd)
+            if Native.pipe_file(0,fd.borrow().raw_fd(),file.size,0)!=1 { return false }
+            std.sys.Fs.sync(fd,.Stable)?
+        }
+        entry.files.push(file.clone())
+    }
+    let prefix = if req.op == "snapshot" { "s" } else { "e" }
+    seal_entry("/data/.raft/$prefix${req.index}",entry)?
+    true
+}
+
+fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let no = Answer { term: voter.disk.term }
+    if req.id >= 3 || req.id == voter.id || req.term < voter.disk.term { return no }
+    // Isolated or paused voters must not continually bump the term of a
+    // healthy majority. Pre-votes never modify the durable vote or timer.
+    if req.op == "preVote" {
+        no.ok = req.term > voter.disk.term && (voter.leader == 3 || Native.millis() >= voter.deadline) &&
+            fresh_log(log_term(voter.disk,voter.disk.last)?,voter.disk.last,req.epoch,req.index)
+        return no
+    }
+    if req.term > voter.disk.term { follow(mut voter,req.term,3)? }
+    no.term = voter.disk.term
+    let yes = Answer { term: voter.disk.term, ok: true }
+    if req.op == "vote" {
+        if !may_vote(voter.disk,req,log_term(voter.disk,voter.disk.last)?) { return no }
+        voter.disk.vote = req.id
+        persist(voter.disk)?
+        reset_timer(mut voter)?
+        return yes
+    }
+    let snapshot = req.op == "snapshot"
+    let beat = req.op == "beat"
+    if !snapshot && !beat && req.op!="append" { return no }
+    if !beat && (req.index==0 || req.epoch==0 || req.epoch>req.term) { return no }
+    if snapshot && req.index>req.commit { return no }
+    follow(mut voter,req.term,req.id)?
+    reset_timer(mut voter)?
+    let prev = if beat || snapshot { req.index } else { req.index-1 }
+    if !snapshot && (prev < voter.disk.base || prev > voter.disk.last || log_term(voter.disk,prev)? != req.previous) {
+        no.want = std.num.max(voter.disk.base+1,std.num.min(prev,voter.disk.last+1))
+        return no
+    }
+    if !beat {
+        let same = req.index >= voter.disk.base && req.index <= voter.disk.last && log_term(voter.disk,req.index)? == req.epoch
+        if !same {
+            if req.index <= voter.disk.commit || req.epoch > req.term || req.epoch == 0 { return no }
+            // Persist truncation before replacing a conflicting suffix. Until
+            // publication, both a partial receive and an orphan are invisible.
+            if req.index <= voter.disk.last {
+                voter.disk.last = req.index-1
+                persist(voter.disk)?
+                sweep_log(voter.disk)?
+            }
+            let ready = Answer { term: voter.disk.term, want: req.index }
+            if Native.frame(0,std.json.encode(ready))!=1 || !receive_entry(req)? { return no }
+            voter.disk.last = req.index
+            if snapshot {
+                voter.disk.base = req.index
+                voter.disk.commit = req.index
+            }
+            persist(voter.disk)?
+            if snapshot { sweep_log(voter.disk)? }
+            reset_timer(mut voter)?
+        }
+    }
+    let upto = std.num.min(req.commit,req.index)
+    if upto > voter.disk.commit {
+        voter.disk.commit = upto
+        persist(voter.disk)?
+        compact(mut voter.disk)?
+    }
+    yes
+}
+
+fn contact(host: str, req: Rpc, dir: str, entry: LogEntry) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let no = Answer { term: 0 }
+    if Native.dial(host,9001,600)!=1 { return no }
+    defer Native.hangup(1)
+    if Native.frame(1,std.json.encode(req))!=1 { return no }
+    let first = std.json.decode<Answer>(message(1)) ?? no
+    if first.term!=req.term || first.ok || first.want!=req.index || dir.is_empty() { return first }
+    for i in 0..entry.files.len() {
+        let file = entry.files[i]
+        if Native.frame(1,std.json.encode(file))!=1 { return no }
+        if !file.removed {
+            let fd = std.sys.Fs.open("$dir/$i",.ReadNonBlockNoFollow)?
+            defer close_file(move fd)
+            if Native.pipe_file(1,fd.borrow().raw_fd(),file.size,1)!=1 { return no }
+        }
+    }
+    std.json.decode<Answer>(message(1)) ?? no
+}
+
+fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    // Bound catch-up per pass so a returning follower cannot monopolize the leader.
+    for _ in 0..8 {
+        let at = voter.next[id]
+        let snapshot = at <= voter.disk.base
+        let beat = at > voter.disk.last
+        let index = if snapshot { voter.disk.base } else { std.num.min(at,voter.disk.last) }
+        let prev = if snapshot { 0u64 } else if beat { index } else { index-1 }
+        let entry = if beat { LogEntry { epoch: 0 } } else { log_entry(voter.disk,index)? }
+        let req = Rpc { op: if snapshot { "snapshot" } else if beat { "beat" } else { "append" },
+            term: voter.disk.term,id: voter.id,index,previous: log_term(voter.disk,prev)?,
+            epoch: entry.epoch,commit: voter.disk.commit,count: entry.files.len() }
+        let dir = if beat { "" } else { log_dir(voter.disk,index) }
+        let reply = contact(voter.hosts[id],req,dir,entry)?
+        if reply.term > voter.disk.term {
+            follow(mut voter,reply.term,3)?
+            reset_timer(mut voter)?
+            return false
+        }
+        if reply.term!=voter.disk.term {
+            voter.retry[id] = Native.millis()+1000
+            return false
+        }
+        if reply.ok {
+            voter.next[id] = index+1
+            if index == voter.disk.last { return true }
+        } else {
+            if reply.want == 0 || reply.want == at || reply.want > voter.disk.last+1 { return false }
+            voter.next[id] = reply.want
+        }
+    }
+    false
+}
+
+fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let votes = 1u64
+    for id in 0..3 {
+        if id == voter.id || voter.retry[id]>Native.millis() { continue }
+        if push_log(mut voter,id)? { votes+=1 }
+        if voter.leader!=voter.id { return false }
+    }
+    voter.heartbeat = Native.millis()+250
+    if votes < 2 { return false }
+    if voter.disk.commit < voter.disk.last {
+        if log_term(voter.disk,voter.disk.last)? != voter.disk.term { return false }
+        voter.disk.commit = voter.disk.last
+        persist(voter.disk)?
+        compact(mut voter.disk)?
+    }
+    reset_timer(mut voter)?
+    true
+}
+
+fn campaign(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    follow(mut voter,voter.disk.term,3)?
+    reset_timer(mut voter)?
+    let probe = Rpc { op:"preVote", id:voter.id, term:voter.disk.term+1,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }
+    let eligible = for id in 0..3 {
+        if id==voter.id { continue }
+        let reply = contact(voter.hosts[id],probe,"",LogEntry { epoch:0 })?
+        if reply.term>voter.disk.term { follow(mut voter,reply.term,3)?; return }
+        if reply.ok { break true }
+    } else { false }
+    if !eligible { return }
+    follow(mut voter,probe.term,3)?
+    voter.disk.vote = voter.id
+    persist(voter.disk)?
+    reset_timer(mut voter)?
+    let ballot = Rpc { op:"vote", id:voter.id, term:voter.disk.term,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }
+    for id in 0..3 {
+        if id == voter.id { continue }
+        let reply = contact(voter.hosts[id],ballot,"",LogEntry { epoch:0 })?
+        if reply.term > voter.disk.term { follow(mut voter,reply.term,3)?; return }
+        if !reply.ok || reply.term!=voter.disk.term { continue }
+        voter.leader = voter.id
+        voter.retry = [0,0,0]
+        voter.next = Vec.filled<u64>(3,voter.disk.last+1)
+        // Commit a current-term entry before activating the S3 engine.
+        add_local(mut voter.disk,true)?
+        return
+    }
+}
+
+test "vote is durable per term and compares the final log term before the index" {
+    let s = HardState { member:"a",term:8,last:10,vote:1 }
+    let request = Rpc { op:"vote",term:8,id:1,index:10,epoch:5 }
+    assert may_vote(s,request,5)
+    request.id = 2
+    assert !may_vote(s,request,5)
+    request.id = 1
+    request.epoch = 4
+    request.index = 100
+    assert !may_vote(s,request,5)
+    request.epoch = 6
+    request.index = 2
+    assert may_vote(s,request,5)
+    request.term = 7
+    assert !may_vote(s,request,5)
+}

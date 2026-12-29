@@ -1,4 +1,4 @@
-.PHONY: build test image image-ha console-test js-test chart-test kubernetes-test ha-test
+.PHONY: build test image console-test js-test chart-test kubernetes-test ha-test
 
 build:
 	blood build --release -o kooler
@@ -31,12 +31,7 @@ image: build
 	python3 tools/rootfs.py
 	docker build -t kooler:local .
 
-image-ha: image
-	CGO_ENABLED=0 go -C ha build -trimpath -ldflags="-s -w" -o ../.docker/rootfs/kooler-ha .
-	docker build -t kooler:ha .
-
-ha-test: image-ha
-	go -C ha test ./...
+ha-test: image
 	uv run --with boto3 python tests/ha_test.py
 
 chart-test:

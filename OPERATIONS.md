@@ -166,7 +166,9 @@ storage engine continues to store full copies on each replica.
 Build and push the image to your private registry. Provide an existing Secret
 containing `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` and any optional settings.
 Follow the [chart installation and recovery guide](deploy/kooler/README.md).
-The experimental `mode: ha` runs three Raft voters with separate claims.
+The experimental `mode: ha` runs three Blood Raft voters with separate claims.
+Chart 0.6.0 changes the experimental HA storage format. Use fresh claims and
+the chart migration procedure for a 0.5.0 HA installation.
 Use its dedicated bootstrap and recovery instructions. Never run standalone
 storage commands on Raft volumes or modify their working directories.
 The remaining instructions in this section cover `mode: single`.

@@ -1,0 +1,216 @@
+// Linux process, socket and OpenSSL bindings for the Blood cluster service.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/tcp.h>
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+uint64_t ko_millis(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts))
+        abort();
+    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int ko_child(const char *arg, size_t n, const char *dir, size_t dn, uint64_t epoch) {
+    pid_t parent = getpid(), pid = fork();
+    if (pid)
+        return pid;
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
+        _exit(1);
+    if (close_range(3, ~0U, 0))
+        _exit(1);
+    char id[32];
+    snprintf(id, sizeof id, "%llu", (unsigned long long)epoch);
+    char *path = strndup(dir, dn), *cmd = strndup(arg, n);
+    if (!path || !cmd || setenv("KOOLER_DATA", path, 1) || setenv("KOOLER_EPOCH", id, 1))
+        _exit(1);
+    execl("/proc/self/exe", "kooler", cmd, (char *)NULL);
+    _exit(1);
+}
+int ko_alive(int pid) {
+    siginfo_t si = {0};
+    return pid > 0 && waitid(P_PID, pid, &si, WNOHANG | WEXITED | WNOWAIT) == 0 && !si.si_pid;
+}
+void ko_reap(int pid) {
+    if (pid <= 0)
+        return;
+    siginfo_t si = {0};
+    if (waitid(P_PID, pid, &si, WNOHANG | WEXITED | WNOWAIT))
+        return;
+    if (!si.si_pid)
+        kill(pid, SIGKILL);
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+    }
+}
+
+static SSL_CTX *ctx;
+static SSL *channels[2];
+static int sockets[2] = {-1, -1};
+int ko_member(void) { return getenv("KOOLER_EPOCH") != NULL; }
+SSL_CTX *ko_peer_context(void) {
+    if (ctx)
+        return ctx;
+    signal(SIGPIPE, SIG_IGN);
+    SSL_CTX *c = SSL_CTX_new(TLS_method());
+    if (!c || !SSL_CTX_set_min_proto_version(c, TLS1_3_VERSION) ||
+        !SSL_CTX_use_certificate_chain_file(c, "/peer/tls.crt") ||
+        !SSL_CTX_use_PrivateKey_file(c, "/peer/tls.key", SSL_FILETYPE_PEM) ||
+        !SSL_CTX_check_private_key(c) || !SSL_CTX_load_verify_locations(c, "/peer/tls.crt", NULL)) {
+        SSL_CTX_free(c);
+        return NULL;
+    }
+    SSL_CTX_set_verify(c, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    SSL_CTX_set_num_tickets(c, 0);
+    ctx = c;
+    return c;
+}
+static void timeout(int fd, int ms) {
+    struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+}
+void ko_hangup(int slot) {
+    if (channels[slot]) {
+        SSL_shutdown(channels[slot]);
+        SSL_free(channels[slot]);
+        channels[slot] = NULL;
+    }
+    if (sockets[slot] >= 0)
+        close(sockets[slot]);
+    sockets[slot] = -1;
+}
+static int handshake(int fd, int outbound, int ms) {
+    SSL_CTX *c = ko_peer_context();
+    SSL *s = c ? SSL_new(c) : NULL;
+    ERR_clear_error();
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &(int){1}, sizeof(int));
+    timeout(fd, ms > 1500 ? 1500 : ms);
+    if (!s || !SSL_set_fd(s, fd) || !SSL_set1_host(s, "kooler-peer") ||
+        (outbound ? SSL_connect(s) : SSL_accept(s)) != 1 ||
+        X509_cmp(SSL_get0_peer_certificate(s), SSL_CTX_get0_certificate(c))) {
+        SSL_free(s);
+        close(fd);
+        return 0;
+    }
+    channels[outbound] = s;
+    sockets[outbound] = fd;
+    timeout(fd, ms);
+    return 1;
+}
+int ko_incoming(int fd) {
+    int copy = dup(fd);
+    return copy >= 0 && handshake(copy, 0, 1500);
+}
+int ko_dial(const char *host, size_t len, int port, int ms) {
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res;
+    char service[16], *name = strndup(host, len);
+    if (!name)
+        return 0;
+    snprintf(service, sizeof service, "%d", port);
+    int rc = getaddrinfo(name, service, &hints, &res);
+    free(name);
+    if (rc)
+        return 0;
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        freeaddrinfo(res);
+        return 0;
+    }
+    timeout(fd, ms > 400 ? 400 : ms);
+    rc = connect(fd, res->ai_addr, res->ai_addrlen);
+    freeaddrinfo(res);
+    if (rc) {
+        close(fd);
+        return 0;
+    }
+    return handshake(fd, 1, ms);
+}
+static int exact(SSL *s, void *buf, size_t n, int writing) {
+    while (n) {
+        size_t amount = 0;
+        ERR_clear_error();
+        if (!(writing ? SSL_write_ex(s, buf, n, &amount) : SSL_read_ex(s, buf, n, &amount)) || !amount)
+            return 0;
+        n -= amount;
+        buf = (char *)buf + amount;
+    }
+    return 1;
+}
+int ko_frame(int slot, const void *data, size_t n) {
+    uint32_t length = htonl(n);
+    return n <= UINT32_MAX && exact(channels[slot], &length, 4, 1) &&
+           exact(channels[slot], (void *)data, n, 1);
+}
+int ko_unframe(int slot, void *data, size_t cap) {
+    uint32_t n;
+    if (!exact(channels[slot], &n, 4, 0))
+        return -1;
+    n = ntohl(n);
+    return n && n <= cap && exact(channels[slot], data, n, 0) ? (int)n : -1;
+}
+int ko_pipe_file(int slot, int fd, uint64_t len, int sending) {
+    unsigned char data[131072];
+    while (len) {
+        size_t n = len < sizeof data ? len : sizeof data;
+        if (!sending && !exact(channels[slot], data, n, 0))
+            return 0;
+        size_t pos = 0;
+        while (pos < n) {
+            ssize_t done = sending ? read(fd, data + pos, n - pos) : write(fd, data + pos, n - pos);
+            if (done < 0 && errno == EINTR)
+                continue;
+            if (done <= 0)
+                return 0;
+            pos += done;
+        }
+        if (sending && !exact(channels[slot], data, n, 1))
+            return 0;
+        len -= n;
+    }
+    return 1;
+}
+
+// Transparent TCP/TLS relay. Never parse or re-encode signed S3 requests.
+void ko_relay(int client) {
+    SSL *s = channels[1];
+    unsigned char buf[65536];
+    struct pollfd p[2] = {{client, POLLIN, 0}, {sockets[1], POLLIN, 0}};
+    for (;;) {
+        int pending = SSL_pending(s);
+        int n = poll(p, 2, pending ? 0 : 120000);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 || (!n && !pending))
+            return;
+        if (pending || p[1].revents) {
+            size_t got;
+            if (!SSL_read_ex(s, buf, sizeof buf, &got))
+                return;
+            size_t sent = 0;
+            while (sent < got) {
+                ssize_t m = send(client, buf + sent, got - sent, MSG_NOSIGNAL);
+                if (m <= 0)
+                    return;
+                sent += m;
+            }
+        }
+        if (p[0].revents) {
+            ssize_t got = read(client, buf, sizeof buf);
+            if (got <= 0 || !exact(s, buf, got, 1))
+                return;
+        }
+    }
+}

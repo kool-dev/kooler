@@ -129,6 +129,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         } else if method == .Delete {
             if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
         } else { return error_response(405, "MethodNotAllowed") }
+        changed(path)?
         return http.Response.no_content()
     }
     let allowed: Vec<str> = ["list-type", "prefix", "delimiter", "encoding-type",
@@ -175,6 +176,11 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         }
         std.sys.write_text("$pending/.created", std.time.format_rfc3339(std.sys.Clock.wall()))?
         std.sys.Fs.rename(pending, dir)?
+        changed("$dir/.created")?
+        if std.sys.Fs.exists("$dir/.object-lock")? {
+            changed("$dir/.object-lock")?
+            changed("$dir/.versioning")?
+        }
         sync_dir(base)?
         return http.Response.empty(200).with_header("Location", "/$bucket")
     }
@@ -228,6 +234,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         }
         let pending = "$base/.staging/deleted-bucket"
         std.sys.Fs.rename(dir, pending)?
+        changed(dir)?
         sync_dir(base)?
         std.sys.Fs.remove_tree(pending)?
         return http.Response.no_content()
@@ -267,6 +274,16 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
         let port = std.num.parse_u64(std.sys.Env.var("KOOLER_PORT") ?? "9000")?
         if port == 0 || port > 65535 || root().is_empty() { fail std.Malformed { at: 0 } }
         if !args.is_empty() && args[0] != "serve" {
+            if args[0]=="cluster" { return cluster()? }
+            if args[0]=="cluster-status" {
+                let state = std.json.decode<HardState>(std.sys.Fs.read_text("${root()}/.raft/state")?)?
+                return std.sys.Stdio.write_out("${std.json.encode(state)}\n")?
+            }
+            if args[0]=="gateway" && Native.member()!=0 { return gateway()? }
+            if args[0]=="member" && epoch()>0 && root()=="/data/.work" { return serve(9002)? }
+            if args[0]!="health" && !args[0].starts_with("--") && std.sys.Fs.exists("${root()}/.raft")? {
+                fail std.sys.io(.Invalid,"cluster volume")
+            }
             if args[0] == "split" && args.len() == 5 { return split_snapshot(args)? }
             if args[0] == "recover" && args.len() == 4 { return join_snapshot(args)? }
             if args[0] == "restore" && args.len() == 2 { check_store_key(args[1], false)? }
@@ -288,7 +305,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), .Rebuild)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.3.0\nUsage: kooler [serve | health | stats | verify | repair | reindex | encrypt | fence | unfence]\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
+            std.sys.Stdio.write_out("kooler 0.3.0\nUsage: kooler [serve | cluster | cluster-status | health | stats | verify | repair | reindex | encrypt | fence | unfence]\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
             if args[0] != "--help" && args[0] != "--version" { fail std.Malformed { at: 0 } }
             return
         }

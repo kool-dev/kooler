@@ -8,7 +8,12 @@
 // One connection per worker. No SSL context crosses a fork.
 static SSL_CTX *context;
 static SSL *session;
+SSL_CTX *ko_peer_context(void);
 int ko_tls_init(void) {
+    if (getenv("KOOLER_EPOCH")) {
+        context=ko_peer_context();
+        return context ? 1 : -1;
+    }
     const char *cert = getenv("KOOLER_TLS_CERT");
     const char *key = getenv("KOOLER_TLS_KEY");
     if (!cert && !key) return 0;

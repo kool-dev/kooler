@@ -181,6 +181,7 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     let result = publish(transfer.stage, object_path(dir, info.key), meta)?
     if result.status != 200 { return result }
     std.sys.Fs.remove_tree(folder)?
+    changed(folder)?
     sync_dir(dir)?
     version_header(xml("<CompleteMultipartUploadResult><Bucket>$bucket</Bucket><Key>${escape(info.key)}</Key><ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>"), result)
 }
@@ -202,6 +203,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         std.sys.Fs.make_dir_all(pending)?
         std.sys.write_text("$pending/info", "$header\n")?
         std.sys.Fs.rename(pending, folder)?
+        changed("$folder/info")?
         sync_dir(dir)?
         let reply = xml("<InitiateMultipartUploadResult>$fields<UploadId>$id</UploadId></InitiateMultipartUploadResult>")
         if Native.encrypted() == 1 { return reply.with_header("x-amz-server-side-encryption", "AES256") }
@@ -224,6 +226,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             if live && meta.completion == std.enc.hex_32(std.crypto.sha256("upload-$id:${transfer.sha256}")) {
                 if std.sys.Fs.exists(folder)? {
                     std.sys.Fs.remove_tree(folder)?
+                    changed(folder)?
                     sync_dir(dir)?
                 }
                 let reply = xml("<CompleteMultipartUploadResult>$fields<ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>")
@@ -253,6 +256,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
     if req.method() == .Get { return list_parts(folder, "$fields<UploadId>$id</UploadId>", q)? }
     if req.method() == .Delete {
         std.sys.Fs.remove_tree(folder)?
+        changed(folder)?
         sync_dir(dir)?
         return http.Response.no_content()
     }

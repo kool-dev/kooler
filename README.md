@@ -10,10 +10,11 @@ before storing important data.
 
 The [Helm chart](deploy/kooler/README.md) supports a lightweight single pod,
 one pod on replicated CSI storage, and an experimental three-voter HA mode.
-HA uses a dedicated PVC per pod, mutual TLS between peers and Raft election
-and commit. The optional Go coordinator runs the Blood S3 engine on the
-elected leader. Standalone installations omit the coordinator and skip
-replication tracking until peers or a sender are configured.
+Both modes use the same Blood executable and Docker image. `kooler cluster`
+runs a fixed three-voter Raft group with a dedicated PVC per pod and mutual
+TLS between peers. `kooler serve` runs standalone and skips replication
+tracking until peers or a sender are configured. **Chart 0.6.0 requires fresh
+HA volumes when migrating from the experimental 0.5.0 HA format.**
 
 ## Run
 
@@ -162,7 +163,7 @@ make test          # Blood tests, AWS CLI v2, boto3 and system tests; needs uv
 make js-test       # AWS SDK v3; needs Node 24+ and npm
 make console-test  # Playwright; needs Chromium on PATH or installed by Playwright
 make image
-make ha-test       # dedicated HA image and disposable four-node kind cluster
+make ha-test       # same image, disposable four-node kind cluster
 python3 tests/docker_test.py
 uv run --with boto3 python tests/load.py --objects 10000
 uv run --with boto3 python tests/large_test.py  # requires 10 GiB free

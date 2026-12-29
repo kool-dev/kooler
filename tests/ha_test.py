@@ -23,6 +23,10 @@ def kube(*args):
     return run("kubectl", *args)
 
 
+def state(pod):
+    return json.loads(kube("exec", pod, "--", "/kooler", "cluster-status"))
+
+
 @contextmanager
 def connect(pod):
     with subprocess.Popen(
@@ -122,8 +126,11 @@ with tempfile.TemporaryDirectory() as tmp:
             "--image",
             "kindest/node:v1.34.0",
         )
-        run("kind", "load", "docker-image", "--name", cluster, "kooler:ha")
+        run("kind", "load", "docker-image", "--name", cluster, "kooler:local")
         kube("create", "secret", "tls", "kooler-peer", f"--cert={crt}", f"--key={key}")
+        encryption = Path(tmp, "key")
+        encryption.write_bytes(os.urandom(32))
+        kube("create", "secret", "generic", "test-sse", f"--from-file=key={encryption}")
         kube(
             "create",
             "secret",
@@ -140,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
             "-f",
             "deploy/kooler/values-ha.yaml",
             "--set",
-            "storage=2Gi,bootstrap=true",
+            "storage=2Gi,bootstrap=true,encryptionSecret=test-sse",
             "--wait",
             "--timeout",
             "150s",
@@ -159,11 +166,41 @@ with tempfile.TemporaryDirectory() as tmp:
             bucket = "ha-test"
             obj = {"Bucket": bucket, "Key": "test/ü +%.txt"}
             s3.create_bucket(Bucket=bucket)
+            # Take a follower offline immediately before the first checkpoint.
+            # It must install the checkpoint to rejoin, because its next log
+            # entry has already been compacted away on both live members.
+            for i in range(121):
+                s3.put_object(Bucket=bucket, Key="checkpoint", Body=str(i).encode())
+            assert state(leader)["base"] == 0
+            with pause(b):
+                for i in range(121, 129):
+                    s3.put_object(Bucket=bucket, Key="checkpoint", Body=str(i).encode())
+                committed = state(leader)
+                assert committed["base"] >= 128
+            ready(clients[b])
+            for _ in range(60):
+                recovered = state(b)
+                if recovered["base"] and recovered["commit"] >= committed["commit"]:
+                    break
+                time.sleep(0.25)
+            else:
+                raise AssertionError(
+                    ("checkpoint recovery failed", recovered, committed)
+                )
+            print("Checkpoint installed on returning voter", b, flush=True)
+            leader = ready(s3)
+            a, b = [pod for pod in clients if pod != leader]
+            s3 = clients[a]
             s3.put_bucket_versioning(
                 Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
             )
             body = os.urandom(1100000)
-            version = s3.put_object(**obj, Body=body)["VersionId"]
+            saved = s3.put_object(
+                **obj, Body=body, Metadata={"first": "value"}, Tagging="color=red"
+            )
+            assert saved["ServerSideEncryption"] == "AES256"
+            version = saved["VersionId"]
+            url = s3.generate_presigned_url("get_object", Params=obj)
             upload = dict(
                 **obj, UploadId=clients[b].create_multipart_upload(**obj)["UploadId"]
             )
@@ -172,7 +209,13 @@ with tempfile.TemporaryDirectory() as tmp:
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                with urllib.request.urlopen(url, timeout=15) as response:
+                    assert response.read() == body
                 assert s3.get_object(**obj)["Body"].read() == body
+                assert (
+                    s3.get_object(Bucket=bucket, Key="checkpoint")["Body"].read()
+                    == b"128"
+                )
                 clients[b].complete_multipart_upload(
                     **upload,
                     MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": etag}]},
@@ -187,6 +230,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 try:
                     clients[new].put_object(**obj, Body=b"minority")
                     raise AssertionError("accepted minority write")
+                except ClientError as exc:
+                    assert exc.response["ResponseMetadata"]["HTTPStatusCode"] == 503
+                try:
+                    clients[new].get_object(**obj)
+                    raise AssertionError("served a minority read")
                 except ClientError as exc:
                     assert exc.response["ResponseMetadata"]["HTTPStatusCode"] == 503
             ready(s3)
@@ -210,6 +258,15 @@ with tempfile.TemporaryDirectory() as tmp:
             ready(s3)
             assert len(s3.list_object_versions(Bucket=bucket)["DeleteMarkers"]) == 1
             assert s3.get_object(**obj, VersionId=version)["Body"].read() == body
+            assert s3.head_object(**obj, VersionId=version)["Metadata"] == {
+                "first": "value"
+            }
+            assert s3.get_object_tagging(**obj, VersionId=version)["TagSet"] == [
+                {"Key": "color", "Value": "red"}
+            ]
+            assert (
+                s3.get_object(Bucket=bucket, Key="checkpoint")["Body"].read() == b"128"
+            )
         print(
             "HA leader failover, multipart recovery, minority refusal and rolling restart passed"
         )

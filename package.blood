@@ -5,7 +5,7 @@ Package {
     toolchain: "0.0.23"
     ffi: Ffi {
         symbols: ["ko_*"]
-        linux: Link { c_sources: ["native.c", "catalog.c", "tls.c", "transport.c", "storage_crypto.c"], libs: ["ssl", "crypto", "sqlite3", "curl"] }
+        linux: Link { c_sources: ["native.c", "catalog.c", "tls.c", "transport.c", "storage_crypto.c", "channel.c"], libs: ["ssl", "crypto", "sqlite3", "curl"] }
     }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

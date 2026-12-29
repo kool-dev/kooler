@@ -69,7 +69,7 @@ render(*replicated, reject=True)
 render(*replicated, "--set", "storageClass=block", version="1.28.0", reject=True)
 ha_args = ["-f", f"{chart}/values-ha.yaml"]
 docs, pvc, containers = render(*ha_args, ha=True)
-assert containers[0]["command"] == ["/kooler-ha"]
+assert containers[0]["args"] == ["cluster"]
 assert docs["StatefulSet"]["template"]["spec"]["affinity"]["podAntiAffinity"]
 for invalid in ["peerSecret=", "replicas=1", "replication=true", "maintenance=true"]:
     render(*ha_args, "--set", invalid, reject=True)

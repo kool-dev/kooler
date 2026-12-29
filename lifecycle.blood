@@ -46,7 +46,7 @@ fn expiry_rules(body: [u8]) -> Vec<Expiry> fails { std.Malformed } {
     rules
 }
 
-fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio }
+fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed } {
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
     let path = "$dir/.lifecycle"
@@ -60,6 +60,7 @@ fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, s
     } else if req.method() == .Delete {
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     } else { return error_response(405, "MethodNotAllowed") }
+    changed(path)?
     sync_dir(dir)?
     http.Response.no_content()
 }

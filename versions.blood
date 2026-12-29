@@ -16,7 +16,7 @@ fn valid_version(id: str) -> bool {
     id == "null" || (id.len() == 32 && (try std.enc.hex_decode_vec(id)).is_ok())
 }
 
-fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs }
+fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, Native }
     fails { std.sys.IoError, std.Malformed } {
     let path = "$dir/.versioning"
     if req.method() == .Get {
@@ -29,6 +29,7 @@ fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs }
     if fields.len() != 2 || (status != "Enabled" && status != "Suspended") { return error_response(400, "MalformedXML") }
     if status == "Suspended" && std.sys.Fs.exists("$dir/.object-lock")? { return error_response(409, "InvalidBucketState") }
     std.sys.write_text(path, status)?
+    changed(path)?
     http.Response.empty(200)
 }
 
@@ -57,6 +58,7 @@ fn remove_version(dir: str, key: str, id: str) -> http.Response needs { std.sys.
     if metadata(target)?.deleted { result = result.with_header("x-amz-delete-marker", "true") }
     if !current {
         std.sys.Fs.remove(target)?
+        changed(target)?
         sync_dir(archive)?
     } else {
         let newest = ""
@@ -66,7 +68,7 @@ fn remove_version(dir: str, key: str, id: str) -> http.Response needs { std.sys.
                 if !entry.name.ends_with(".ver") { continue }
                 let candidate = "$archive/${entry.name}"
                 let prev = metadata(candidate)?
-                if prev.version == id { std.sys.Fs.remove(candidate)?; continue }
+                if prev.version == id { std.sys.Fs.remove(candidate)?; changed(candidate)?; continue }
                 let stamp = std.time.parse_rfc3339(prev.modified)?.ns
                 if stamp > time { newest = candidate.clone(); time = stamp }
             }
@@ -80,6 +82,8 @@ fn remove_version(dir: str, key: str, id: str) -> http.Response needs { std.sys.
             if ok == 0 { return error_response(403, "QuotaExceeded") }
             if ok < 0 { fail std.sys.io(.Invalid, "catalog reservation") }
             std.sys.Fs.rename(newest, path)?
+            changed(newest)?
+            changed(path)?
             sync_dir(dir)?
             sync_dir(archive)?
             let header = if prev.deleted { "" } else { std.json.encode(prev) }

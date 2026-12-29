@@ -116,8 +116,7 @@ spec:
           image: {{ $.Values.image | quote }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
           {{- if $ha }}
-          command: ["/kooler-ha"]
-          args: []
+          args: ["cluster"]
           {{- else }}
           args: [{{ $mode | quote }}]
           {{- end }}

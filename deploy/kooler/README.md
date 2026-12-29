@@ -65,8 +65,8 @@ CSI replication. Restart the StatefulSet after changing Secret values.
 
 Use Kubernetes 1.32+ with three schedulable Linux nodes and a StorageClass
 providing durable independent filesystems, preferably with `WaitForFirstConsumer`.
-Build `make image-ha` with Go 1.25+ and publish **`kooler:ha`**. Set `HA_IMAGE`
-to its private immutable reference. Provision the namespace and credentials
+Build and publish the same `make image` artifact used by single-node mode.
+Set `IMAGE` to its private immutable reference. Provision the namespace and credentials
 as above. Create a unique self-signed peer identity per cluster. All three
 voters must share this Secret. Protect the private key like a root credential.
 
@@ -84,7 +84,7 @@ voters must share this Secret. Protect the private key like a root credential.
 
 # Fresh empty PVCs only. Run both steps before sending traffic.
 helm install storage deploy/kooler -n storage -f deploy/kooler/values-ha.yaml \
-  --set-string image="$HA_IMAGE" --set bootstrap=true --wait --timeout 15m
+  --set-string image="$IMAGE" --set bootstrap=true --wait --timeout 15m
 helm upgrade storage deploy/kooler -n storage --reuse-values \
   --set bootstrap=false --wait --timeout 15m
 ```
@@ -97,6 +97,15 @@ continue. Permanent loss of a PVC requires operator recovery; automated
 membership replacement and rebalancing are unsupported. Never recreate an
 empty voter under a lost member's identity.
 
+**Migrating from chart 0.5.0 HA:** The native Blood implementation uses a
+different log format. It refuses the old `raft.db` volumes. Keep the old
+release and its original image available, deploy a new release with fresh
+PVCs and a distinct peer Secret, quiesce writes, and migrate through S3.
+Check object digests, metadata, bucket settings and any required history
+before switching traffic. A simple current-object copy omits old versions
+and pending uploads. Retain independent backups of the original volumes.
+Standalone volume formats are unchanged.
+
 The headless Service publishes peer DNS names before readiness. Allow pod
 traffic on TCP 9001 (Raft) and 9002 (forwarding) only between voters.
 Both use mutual TLS. Plan coordinated certificate replacement before expiry;
@@ -106,27 +115,48 @@ preserving Host and the signed request URI. `GET /.kooler/ready` requires
 leader quorum and a successful staging check. It reports `X-Kooler-Leader`
 and `X-Kooler-Term`. Two pods must remain available during voluntary eviction.
 
-The coordinator verifies leadership for reads. It serializes mutations,
-scans the working tree for changed files and replicates those files in
-512 KiB log chunks. A final majority-committed entry publishes each change.
+`kooler cluster` uses Blood for elections, voting, log matching, majority
+commit, checkpoint installation and request routing. Linux and OpenSSL
+bindings handle process supervision, sockets, TLS and bounded file transfers.
+The same executable runs the gateway workers and the elected storage engine.
+The gateway resolves the leader for each new S3 request; HA closes client
+connections after each response. Standalone connections support keep-alive.
+
+The leader verifies a majority for reads. It serializes mutations, journals
+changed paths and streams their stored bytes directly to peers after local
+staging. A successful mutation response requires a durable majority.
 Interrupted transfers or a `503` may leave the client uncertain whether a
 commit succeeded. Check the object before retrying. Bucket settings, versions,
 delete markers and pending multipart uploads participate in replication.
 
-**Capacity and limitations:** Each member holds a complete store, durable
-Raft log and up to two retained snapshots. Budget additional space for
-in-flight snapshots, staged transactions and a leader working copy. Usable
-capacity is substantially below the size of one claim. Election recovery
-copies the committed tree and rebuilds the index. Large writes block other
-S3 operations; every mutation scans the tree. Test representative sizes
-and recovery times before relying on this mode. It is intended for evaluation.
+Each voter compacts its committed log every 128 entries. A returning
+voter that has missed the retained log receives a full checkpoint. Inspect
+the durable state of a voter with:
 
-The HA image uses a Go coordinator and the Blood server. It requires the same
+```sh
+kubectl -n storage exec storage-0 -- /kooler cluster-status
+```
+
+`base` is the checkpoint index, `last` the last local log index and `commit`
+the highest locally known committed index. Compare voters after writes settle.
+The command reads local disk; it does not establish quorum.
+
+**Capacity and limitations:** Use a filesystem with durable flushes, hard
+links and atomic rename. Each PVC holds a full copy. The leader pins immutable
+payload files with hard links and copies mutable control files. Allow space
+for staged transfers, overwritten generations retained until compaction and
+incoming checkpoints. Election recovery rebuilds the working tree and SQLite
+index. Checkpoint and recovery memory depend on the number of stored paths.
+Sequential peer transfer and compaction can delay heartbeats, block requests
+and cause elections under heavy load. This implementation is experimental.
+
+HA requires the same
 credentials and optional encryption key on every voter. It does not support
 standalone user files, lifecycle execution, the maintenance and mirror
 sidecars, direct server TLS or online cluster backup. Omit `KOOLER_PEERS`,
 `KOOLER_WRITE_QUORUM`, `KOOLER_TLS_CERT` and `KOOLER_TLS_KEY`. Keep independent
-backups. Do not run the standalone CLI against `/data` or `/data/runtime`.
+backups. Do not run standalone storage commands against `/data`, `/data/.work`
+or `/data/.raft`.
 
 ## Single-server recovery and upgrades
 
@@ -151,10 +181,11 @@ do not protect against accidental deletion of data inside the volume.
 
 ## Tests
 
-`make ha-test` builds the HA image and runs a separate kind cluster with
-three workers. It pauses the leader during a multipart upload, completes
-the upload after election, verifies minority writes fail and checks version
-history after a rolling Helm upgrade.
+`make ha-test` builds the standard image and runs a disposable kind cluster
+with three workers. It checks encrypted checkpoint catch-up, pauses the leader
+during a multipart upload, verifies a presigned URL after election, completes
+the upload, checks minority read and write refusal, then verifies version
+history, metadata and tags after a rolling Helm upgrade.
 
 `make chart-test` requires Helm, kubeconform and uv. `make kubernetes-test`
 also requires Docker, kind, kubectl and the build toolchain. It creates a

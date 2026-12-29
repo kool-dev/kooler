@@ -159,6 +159,7 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
     let current = path.ends_with(".obj")
     if current && Native.reserve(leaf(dir), meta.key, meta.size) != 1 { fail std.sys.io(.Invalid, path) }
     std.sys.Fs.rename(transfer.stage, path)?
+    changed(path)?
     sync_dir(std.path.parent(path) ?? dir.clone())?
     if current && Native.record(leaf(dir), meta.key, header, meta.size, 0) != 1 { fail std.sys.io(.Invalid, path) }
     http.Response.empty(if method == .Delete { 204 } else { 200 })

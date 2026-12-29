@@ -1,6 +1,18 @@
 namespace kooler
 
 shareable extern service Native {
+    fn millis() -> u64 = "ko_millis"
+    fn child(arg: [u8], dir: [u8], epoch: u64) -> i32 = "ko_child"
+    fn alive(pid: i32) -> i32 = "ko_alive"
+    fn reap(pid: i32) = "ko_reap"
+    fn member() -> i32 = "ko_member"
+    fn dial(host: [u8], port: i32, timeout: i32) -> i32 = "ko_dial"
+    fn incoming(fd: i32) -> i32 = "ko_incoming"
+    fn hangup(slot: i32) = "ko_hangup"
+    fn frame(slot: i32, data: [u8]) -> i32 = "ko_frame"
+    fn unframe(slot: i32, mut data: [u8]) -> i32 = "ko_unframe"
+    fn pipe_file(slot: i32, fd: i32, length: u64, sending: i32) -> i32 = "ko_pipe_file"
+    fn relay(fd: i32) = "ko_relay"
     fn crypto_init(mut id: [u8]) -> i32 = "ko_crypto_init"
     fn encrypted() -> i32 = "ko_encrypted"
     fn stage_begin(fd: i32) -> i32 = "ko_stage_begin"
@@ -130,17 +142,20 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
                 let archive = history(folder, meta.key)
                 std.sys.Fs.make_dir_all(archive)?
                 if Native.link(path, "$archive/${previous.version}.ver") != 1 { fail std.sys.io(.Invalid, path) }
+                changed("$archive/${previous.version}.ver")?
                 sync_dir(archive)?
                 sync_dir(folder)?
             }
         }
     }
     std.sys.Fs.rename(stage, path)?
+    changed(path)?
     sync_dir(folder)?
     if versioned && meta.version == "null" {
         let archive = history(folder, meta.key)
         if std.sys.Fs.exists("$archive/null.ver")? {
             std.sys.Fs.remove("$archive/null.ver")?
+            changed("$archive/null.ver")?
             sync_dir(archive)?
         }
     }
@@ -164,6 +179,7 @@ fn erase(dir: str, key: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails {
     let bucket = leaf(dir)
     if Native.reserve(bucket, key, 0) != 1 { fail std.sys.io(.Invalid, "catalog reservation") }
     std.sys.Fs.remove(path)?
+    changed(path)?
     sync_dir(dir)?
     if Native.record(bucket, key, "", 0, 0) != 1 { fail std.sys.io(.Invalid, "catalog delete") }
 }

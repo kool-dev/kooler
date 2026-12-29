@@ -76,7 +76,7 @@ fn bucket_rules(data: str, bucket: str, access: str) -> Vec<Statement> needs { N
                     if value != "true" && value != "false" { fail std.Malformed { at: 0 } }
                     value == "true"
                 } else { fail std.Malformed { at: 0 } }
-            if secure != (Native.tls_active() == 1) { continue }
+            if secure != (Native.tls_active() == 1 && Native.member() == 0) { continue }
         }
         if users.contains(access) || users.contains("*") {
             result.push(Statement { Effect: effect.clone(), Resource: resources, Action: actions })
@@ -102,6 +102,7 @@ fn policy_api(req: http.Request, dir: str, bucket: str) -> http.Response
     } else if req.method() == .Delete {
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     } else { return error_response(405, "MethodNotAllowed") }
+    changed(path)?
     sync_dir(dir)?
     http.Response.no_content()
 }

@@ -3,8 +3,11 @@ namespace kooler
 fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let base = root()
-    if std.sys.Fs.exists("$base/raft.db")? || std.sys.Fs.exists("$base/.cluster-lock")? {
-        fail std.sys.io(.Invalid, "cluster volume requires kooler-ha")
+    if Native.member()!=0 && (port!=9002 || base!="/data/.work" || epoch()==0) {
+        fail std.sys.io(.Invalid, "reserved cluster environment")
+    }
+    if std.sys.Fs.exists("$base/raft.db")? || std.sys.Fs.exists("$base/.cluster-lock")? || std.sys.Fs.exists("$base/.raft")? {
+        fail std.sys.io(.Invalid, "cluster volume")
     }
     let owner = std.sys.Fs.open("$base/.owner", .ReadWriteCreateNoFollow)?
     defer close_file(move owner)
@@ -35,7 +38,7 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     defer { let _ = try std.sys.Net.close(move listener) }
     std.sys.Net.set_nonblocking(listener, true)?
     Native.signals()
-    let scheme = if std.sys.Env.var("KOOLER_TLS_CERT").is_some() { "https" } else { "http" }
+    let scheme = if Native.member()!=0 || std.sys.Env.var("KOOLER_TLS_CERT").is_some() { "https" } else { "http" }
     std.sys.Stdio.eprintln("Kooler: $scheme://$bind:$port (SigV4), data: $base")
     let id = Native.workers(workers.to_i32(), listener.borrow().raw_fd(), grace.to_i32())
     if id < 0 { fail std.sys.io(.Invalid, "worker failed") }
@@ -303,13 +306,16 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         let code = if status == 413 { "EntityTooLarge" } else if status == 507 { "InsufficientStorage" } else if status == 500 { "InternalError" } else { "BadDigest" }
         return send_reply(peer, error_response(status, code), head_only)?
     }
-    keep = head.keep_alive && !last && Native.stopping() == 0
+    // A forwarded socket belongs to one elected term. Re-resolve the route
+    // for each request so a paused former leader cannot pin a client's pool.
+    keep = head.keep_alive && !last && Native.stopping() == 0 && Native.member()==0
     if keep && conn.rx.len() > conn.at { pending.push_bytes(conn.rx.view_range(conn.at, conn.rx.len())) }
     let lock = std.sys.Fs.open("${root()}/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     // Global, bucket, object in that order. Cross-bucket copies and namespace
     // changes take the global lock alone to avoid inverted lock ordering.
-    let exclusive = req.header("x-amz-copy-source").is_some() ||
+    let cluster_write = Native.member()!=0 && head.method!=.Get && !head_only && head.method!=.Options
+    let exclusive = cluster_write || req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete))
     std.sys.Fs.lock(lock, if exclusive { .Exclusive } else { .Shared })?
     let bucket_hash = std.enc.hex_32(std.crypto.sha256(bucket))
@@ -320,7 +326,23 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let key_lock = std.sys.Fs.open("${root()}/.locks/k${key_hash[0..4]}", .ReadWriteCreateNoFollow)?
     defer close_file(move key_lock)
     std.sys.Fs.lock(key_lock, if head.method == .Get || head_only { .Shared } else { .Exclusive })?
+    let journal = "/data/.work/.changes"
+    if Native.member()!=0 {
+        if std.sys.Fs.exists(journal)? || !barrier("check") {
+            return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
+        }
+        if cluster_write {
+            std.sys.write_text(journal,"")?
+        }
+    }
     let reply = handle(req, params, mut transfer)
+    if cluster_write {
+        if reply.status>=500 || !barrier("publish") {
+            let _ = barrier("abort")
+            return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
+        }
+        std.sys.Fs.remove(journal)?
+    }
     audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
     if transfer.download.is_empty() {
         std.sys.Fs.lock(key_lock, .Unlock)?
