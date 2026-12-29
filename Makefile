@@ -1,0 +1,21 @@
+.PHONY: build test image console-test js-test
+build:
+	blood build --release -o kooler
+
+test: build
+	blood check
+	blood test
+	blood lint
+	uv run --with boto3 python tests/s3.py
+	uv run --with boto3 python tests/system_test.py
+
+console-test: build
+	uv run --with boto3 --with playwright python tests/console_test.py
+
+js-test: build
+	npm ci --ignore-scripts --prefix tests/js
+	uv run --with boto3 python tests/js_test.py
+
+image: build
+	python3 tools/rootfs.py
+	docker build -t kooler:local .

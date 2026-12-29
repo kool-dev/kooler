@@ -1,0 +1,198 @@
+namespace kooler
+
+fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
+    fails { std.sys.IoError } {
+    let base = root()
+    let owner = std.sys.Fs.open("$base/.owner", .ReadWriteCreateNoFollow)?
+    defer close_file(move owner)
+    std.sys.Fs.lock(owner, .ExclusiveNonBlocking)?
+    std.sys.Fs.make_dir_all("$base/.staging")?
+    std.sys.Fs.remove_tree("$base/.staging/deleted-bucket")?
+    std.sys.Fs.remove_tree("$base/.staging/new-bucket")?
+    std.sys.Fs.remove_tree("$base/.staging/new-upload")?
+    for entry in std.sys.Fs.list("$base/.staging")? {
+        if entry.kind == .File && entry.name.ends_with(".partial") { discard("$base/.staging/${entry.name}") }
+    }
+    let bind = std.sys.Env.var("KOOLER_BIND") ?? "127.0.0.1"
+    if bind != "0.0.0.0" && bind != "127.0.0.1" { fail std.sys.io(.Invalid, bind) }
+    let listener = http.listen_on(if bind == "0.0.0.0" { http.ANY_ADDR } else { http.LOOPBACK }, port)?
+    defer { let _ = try std.sys.Net.close(move listener) }
+    std.sys.Net.set_nonblocking(listener, true)?
+    Native.signals()
+    std.sys.Stdio.eprintln("Kooler: http://$bind:$port (SigV4), data: $base")
+    let id = Native.workers()
+    if id < 0 { fail std.sys.io(.Invalid, "worker failed") }
+    if id < 8 { worker(listener, id.to_u64()) }
+}
+
+fn worker(listener: std.os.Fd, id: u64)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native } {
+    let stage = "${root()}/.staging/$id.partial"
+    while Native.stopping() == 0 {
+        if Native.readable(listener.borrow().raw_fd(), 200) <= 0 { continue }
+        let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
+        Native.timeouts(peer.borrow().raw_fd())
+        defer { let _ = try std.sys.Net.close(move peer) }
+        let _ = Native.count(0, 1)
+        let result = try exchange(peer, stage)
+        if result.is_err() {
+            let _ = Native.count(4, 1)
+            std.sys.Stdio.eprintln("Kooler: connection or storage I/O failed")
+        }
+        if std.sys.Fs.exists(stage) ?? true { discard(stage) }
+        let _ = Native.count(1, 1)
+    }
+}
+
+fn send_reply(peer: std.os.Fd, move reply: http.Response, head_only: bool)
+    needs { std.sys.Net, std.sys.Clock, Native } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    if reply.status >= 400 { let _ = Native.count(if reply.status >= 500 { 3 } else { 2 }, 1) }
+    http.write_response(mut tx, move reply, http.date_header(std.sys.Clock.wall()), true,
+        if head_only { .HeadOnly } else { .Full })
+    std.sys.Net.send(peer, tx.view_of())?
+}
+
+fn receive(peer: std.os.Fd, mut rx: std.bytes.Bytes) -> bool needs { std.sys.Net, Native } fails { std.sys.IoError } {
+    if Native.readable(peer.borrow().raw_fd(), 15000) <= 0 { return false }
+    std.sys.Net.recv_upto(peer, mut rx, 131072)? > 0
+}
+
+fn crc_text(crc: u32) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_be(crc)
+    std.enc.base64_str(bytes.view_of(), .Standard)
+}
+
+fn matches_checksum(req: http.Request, params: Map<str, str>, name: str, actual: str) -> bool {
+    if req.header(name) is .Some(value) { if actual != value { return false } }
+    if params.lookup(name) is .Some(value) { if actual != value { return false } }
+    true
+}
+
+fn verified(req: http.Request, params: Map<str, str>, transfer: Transfer) -> bool {
+    if req.header("x-amz-content-sha256") is .Some(hash) {
+        if hash != "UNSIGNED-PAYLOAD" && hash != transfer.sha256 { return false }
+    }
+    if req.header("content-md5") is .Some(md5) {
+        if md5 != std.enc.base64_str(std.enc.hex_decode_vec(transfer.md5) ?? [], .Standard) { return false }
+    }
+    let sha256 = std.enc.base64_str(std.enc.hex_decode_vec(transfer.sha256) ?? [], .Standard)
+    matches_checksum(req, params, "x-amz-checksum-sha256", sha256) &&
+        matches_checksum(req, params, "x-amz-checksum-sha1", transfer.sha1) &&
+        matches_checksum(req, params, "x-amz-checksum-crc32", crc_text(transfer.crc)) &&
+        matches_checksum(req, params, "x-amz-checksum-crc32c", crc_text(transfer.crc_c))
+}
+
+fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end: u64,
+    params: Map<str, str>, mut transfer: Transfer, out: Option<std.os.Fd>) -> u16
+    needs { std.sys.Net, std.sys.Fs, Native } fails { std.sys.IoError } {
+    let config = http.Config { max_body: if out.is_some() { 4294967295 } else { 4194304 } }
+    if conn.begin_body_stream(config, req.head, end, 0) is .Refused { status } { return status }
+    if req.head.expect_continue { std.sys.Net.send(peer, "HTTP/1.1 100 Continue\r\n\r\n")? }
+    let sha = std.crypto.Sha256.new()
+    let want_sha1 = req.header("x-amz-checksum-sha1").is_some() || params.contains("x-amz-checksum-sha1")
+    let sha1 = std.crypto.Sha1.new()
+    let buf = std.bytes.Bytes.with_capacity(131072)
+    while true {
+        buf.clear()
+        match conn.take_body_chunk(config, mut buf, 0) {
+            .NeedMore => { if !receive(peer, mut conn.rx)? { return 400 } },
+            .Complete => break,
+            .Refused { status } => return status,
+            .Data { added, complete } => {
+                transfer.size += added
+                sha.update(buf.view_of())
+                if want_sha1 { sha1.update(buf.view_of()) }
+                transfer.crc = std.hash.crc32_from(transfer.crc, buf.view_of())
+                transfer.crc_c = std.hash.crc32c_from(transfer.crc_c, buf.view_of())
+                if out is .Some(file) { std.sys.Fs.write_all(file, buf.view_of())? }
+                else { req.rx.push_bytes(buf.view_of()) }
+                if complete { break }
+            },
+        }
+    }
+    transfer.sha256 = std.enc.hex_32(sha.finish())
+    if want_sha1 { transfer.sha1 = std.enc.base64_str(sha1.finish(), .Standard) }
+    if out is .Some(file) {
+        transfer.md5 = file_md5(file, 16384, transfer.size)?
+    } else {
+        req.body_span.len = transfer.size.to_u32()
+        transfer.md5 = std.enc.hex_str(std.crypto.md5(req.body_bytes()))
+    }
+    let _ = Native.count(5, transfer.size)
+    if verified(req, params, transfer) { 200 } else { 400 }
+}
+
+fn exchange(peer: std.os.Fd, stage: str)
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
+    fails { std.sys.IoError } {
+    let conn = http.Conn.open(http.Config {}, 0)
+    let scan = 0u64
+    let end = 0u64
+    while end == 0 {
+        if conn.rx.len() >= 65536 { return send_reply(peer, error_response(431, "InvalidRequest"), false)? }
+        if !receive(peer, mut conn.rx)? { return }
+        end = http.scan_head(conn.rx.view_of(), mut scan) ?? 0
+    }
+    let .Some(head) = (try http.parse_head(conn.rx.view_of(), end)).ok() else {
+        return send_reply(peer, error_response(400, "InvalidRequest"), false)?
+    }
+    let rx = std.bytes.Bytes.new()
+    rx.push_bytes(conn.rx.view_range(0, end))
+    let req = http.Request { head, rx, body_span: std.bytes.Span { off: end.to_u32(), len: 0 } }
+    let head_only = head.method == .Head
+    let path = std.text.from_utf8_slice(req.path()) ?? ""
+    if head.method == .Get && path.starts_with("/.kooler/") {
+        return send_reply(peer, admin(req, path, stage), false)?
+    }
+    let .Some(query) = (try std.text.from_utf8_slice(req.query())).ok() else {
+        return send_reply(peer, error_response(400, "InvalidArgument"), head_only)?
+    }
+    let .Some(params) = (try parse_query(query)).ok() else {
+        return send_reply(peer, error_response(400, "InvalidArgument"), head_only)?
+    }
+    let preflight = head.method == .Options && !(req.header("origin") ?? "").is_empty() &&
+        req.header("origin") == std.sys.Env.var("KOOLER_CORS_ORIGIN")
+    if preflight {
+        let transfer = Transfer { stage: stage.clone() }
+        return send_reply(peer, handle(req, params, mut transfer), false)?
+    }
+    if !authorized(req, params) {
+        return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
+    }
+    let transfer = Transfer { stage: stage.clone() }
+    let stream = head.method == .Put && req.header("x-amz-copy-source").is_none()
+    let out: Option<std.os.Fd> = if stream {
+        let .Some(file) = (try new_stage(stage)).ok() else {
+            return send_reply(peer, error_response(500, "InternalError"), head_only)?
+        }
+        .Some(move file)
+    } else { .None }
+    defer { match move out { .Some(file) => close_file(move file), .None => () } }
+    let status = receive_body(peer, mut conn, mut req, end, params, mut transfer, out) ?? 500
+    if status != 200 {
+        let code = if status == 413 { "EntityTooLarge" } else if status == 500 { "InternalError" } else { "BadDigest" }
+        return send_reply(peer, error_response(status, code), head_only)?
+    }
+    let lock = std.sys.Fs.open("${root()}/.lock", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, if head.method == .Get || head_only { .Shared } else { .Exclusive })?
+    let reply = handle(req, params, mut transfer)
+    if transfer.download.is_empty() {
+        std.sys.Fs.lock(lock, .Unlock)?
+        return send_reply(peer, move reply, head_only)?
+    }
+    // Pin this generation before allowing a rename or delete.
+    let file = std.sys.Fs.open(transfer.download, .ReadNonBlockNoFollow)?
+    defer close_file(move file)
+    std.sys.Fs.lock(lock, .Unlock)?
+    send_reply(peer, move reply, true)?
+    let sent = 0u64
+    while sent < transfer.length {
+        let n = std.sys.Net.sendfile(peer, file, transfer.offset+sent, std.num.min(1048576, transfer.length-sent))?
+        if n == 0 { break }
+        sent += n
+    }
+    let _ = Native.count(6, sent)
+}

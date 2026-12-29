@@ -1,0 +1,47 @@
+namespace kooler
+
+test "bucket paths and opaque keys" {
+    assert valid_bucket("foo-1.bar")
+    assert !valid_bucket("..")
+    assert !valid_bucket("../bad")
+    assert !valid_bucket("A..b")
+    assert object_path("dir", "../x").split("/").len() == 2
+    assert object_path("dir", "a/../x") != object_path("dir", "x")
+}
+
+test "range ends are inclusive and suffixes clamp" {
+    assert byte_range("bytes=1-2", 3) == .Some((1, 3))
+    assert byte_range("bytes=-9", 3) == .Some((0, 3))
+    assert byte_range("bytes=2-", 3) == .Some((2, 3))
+    assert byte_range("bytes=1-0", 3).is_none()
+    assert byte_range("bytes=3-", 3).is_none()
+    assert byte_range("bytes=-1", 0).is_none()
+}
+
+test "SigV4 expiration, clock skew and maximum lifetime" {
+    let now = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
+    assert valid_time("20260101T000000Z", now, 60)
+    assert !valid_time("20251231T235858Z", now, 60)
+    assert !valid_time("20260101T003000Z", now, 60)
+    assert !valid_time("20260101T000000Z", now, 604801)
+    assert !valid_time("20260101T000000Z", now, 0)
+}
+
+test "canonical query sorts and encodes once" {
+    let q = parse_query("prefix=a%20b%2Fc%2B&uploads&X-Amz-Signature=abc&delimiter=%2F")?
+    assert canonical_query(q) == "delimiter=%2F&prefix=a%20b%2Fc%2B&uploads="
+    assert (try parse_query("x=1&x=2")).is_err()
+}
+
+test "malformed XML cannot trigger a partial delete" {
+    assert (try records("<Delete><Object><Key>a</Key></Object>", "Delete", "Object")).is_err()
+    let (rows, quiet) = records("<Delete><Object><Key>a&amp;b</Key></Object></Delete>", "Delete", "Object")?
+    assert !quiet
+    assert rows[0].get("Key")? == "a&b"
+}
+
+test "v0.1 metadata remains readable" {
+    let old = r#"{"key":"a","size":1,"etag":"e","media":"text/plain","modified":"2026-01-01T00:00:00Z","headers":{}}"#
+    let meta = std.json.decode<Metadata>(old)?
+    assert meta.sha256.is_empty()
+}

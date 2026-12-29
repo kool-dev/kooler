@@ -1,0 +1,19 @@
+Package {
+    name: "kooler"
+    version: "0.2.0"
+    entry: "kooler.main"
+    toolchain: "0.0.23"
+    ffi: Ffi {
+        symbols: ["ko_*"]
+        linux: Link { c_sources: ["native.c"], libs: ["crypto"] }
+    }
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "xml", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

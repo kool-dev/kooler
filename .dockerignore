@@ -1,0 +1,7 @@
+**
+!.docker/
+!.docker/rootfs/
+!.docker/rootfs/**
+!console/
+!console/**
+!kooler

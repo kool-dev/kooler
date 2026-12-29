@@ -1,0 +1,107 @@
+namespace kooler
+
+fn access_key() -> str needs { std.sys.Env } { std.sys.Env.var("KOOLER_ACCESS_KEY") ?? "" }
+fn secret_key() -> str needs { std.sys.Env } { std.sys.Env.var("KOOLER_SECRET_KEY") ?? "" }
+
+fn valid_time(date: str, now: std.time.Timestamp, ttl: u64) -> bool {
+    if date.len() != 16 || date.byte(8) != 84 || date.byte(15) != 90 { return false }
+    for i in 0..16 {
+        if i != 8 && i != 15 && (date.byte(i) < 48 || date.byte(i) > 57) { return false }
+    }
+    let iso = "${date[0..4]}-${date[4..6]}-${date[6..11]}:${date[11..13]}:${date[13..15]}Z"
+    let .Some(start) = (try std.time.parse_rfc3339(iso)).ok() else { return false }
+    let age = std.time.between(start, now).ns
+    ttl > 0 && ttl <= 604800 && age >= -900000000000 && age <= ttl.to_i64() * 1000000000
+}
+
+fn canonical_query(q: Map<str, str>) -> str {
+    let pairs = Vec.new<str>()
+    for name in q.keys_view() {
+        if name == "X-Amz-Signature" { continue }
+        let value = q.get(name) ?? ""
+        pairs.push("${encode(name)}=${encode(value)}")
+    }
+    pairs.sort()
+    std.text.join(pairs, "&")
+}
+
+fn authorized(req: http.Request, q: Map<str, str>) -> bool needs { std.sys.Clock, std.sys.Env } {
+    let presigned = q.contains("X-Amz-Signature")
+    let credential = ""
+    let signed = ""
+    let signature = ""
+    let date = ""
+    let payload = "UNSIGNED-PAYLOAD"
+    let ttl = 900u64
+    if presigned {
+        if req.header("authorization").is_some() || q.lookup("X-Amz-Algorithm") != .Some("AWS4-HMAC-SHA256") { return false }
+        credential = q.get("X-Amz-Credential") ?? ""
+        signed = q.get("X-Amz-SignedHeaders") ?? ""
+        signature = q.get("X-Amz-Signature") ?? ""
+        date = q.get("X-Amz-Date") ?? ""
+        ttl = std.num.parse_u64(q.get("X-Amz-Expires") ?? "") ?? 0
+    } else {
+        let auth = req.header("authorization") ?? ""
+        let prefix = "AWS4-HMAC-SHA256 "
+        if !auth.starts_with(prefix) { return false }
+        for part in auth[prefix.len()..auth.len()].clone().split(",") {
+            let pair = part.trim().split("=")
+            if pair.len() != 2 { return false }
+            if pair[0] == "Credential" { credential = pair[1].clone() }
+            if pair[0] == "SignedHeaders" { signed = pair[1].clone() }
+            if pair[0] == "Signature" { signature = pair[1].clone() }
+        }
+        date = req.header("x-amz-date") ?? ""
+        payload = req.header("x-amz-content-sha256") ?? ""
+        // Authenticate the declared digest before receiving a potentially large
+        // body. The transport compares the incremental hash before dispatch.
+        if payload != "UNSIGNED-PAYLOAD" && payload.len() != 64 { return false }
+    }
+    if !valid_time(date, std.sys.Clock.wall(), ttl) { return false }
+    let parts = credential.split("/")
+    if parts.len() != 5 || parts[0] != access_key() || parts[1] != date[0..8] ||
+        parts[2].is_empty() || parts[3] != "s3" || parts[4] != "aws4_request" { return false }
+    let names = signed.split(";")
+    if !names.contains("host") || (!presigned && !names.contains("x-amz-date")) { return false }
+    let incoming = header_names(req)
+    if incoming.is_empty() { return false }
+    for name in incoming {
+        if name.starts_with("x-amz-") && name != "x-amz-content-sha256" && !names.contains(name) { return false }
+    }
+    let headers = ""
+    for name in names {
+        let .Some(value) = req.header(name) else { return false }
+        let words = Vec.new<str>()
+        for word in value.replace("\t", " ").split(" ") {
+            if !word.is_empty() { words.push(word.clone()) }
+        }
+        headers.push("$name:${std.text.join(words, " ")}\n")
+    }
+    let path = std.text.from_utf8_slice(req.path()) ?? ""
+    let method = match req.method() {
+        .Get => "GET", .Head => "HEAD", .Put => "PUT", .Delete => "DELETE",
+        .Post => "POST", _ => return false,
+    }
+    let canonical = "$method\n$path\n${canonical_query(q)}\n$headers\n$signed\n$payload"
+    let scope = "${parts[1]}/${parts[2]}/s3/aws4_request"
+    let to_sign = "AWS4-HMAC-SHA256\n$date\n$scope\n${std.enc.hex_32(std.crypto.sha256(canonical))}"
+    let day = std.crypto.hmac_sha256("AWS4${secret_key()}", parts[1])
+    let regional = std.crypto.hmac_sha256(day, parts[2])
+    let s3 = std.crypto.hmac_sha256(regional, "s3")
+    let key = std.crypto.hmac_sha256(s3, "aws4_request")
+    let .Some(tag) = (try std.enc.hex_decode_vec(signature)).ok() else { return false }
+    std.crypto.hmac_sha256_verify(key, to_sign, tag)
+}
+
+fn header_names(req: http.Request) -> Vec<str> {
+    let span = req.head.headers
+    let start = span.off.to_u64()
+    let text = std.text.from_utf8_slice(req.rx.view_range(start, start + span.len.to_u64())) ?? ""
+    let names = Vec.new<str>()
+    for line in text.lines() {
+        if (try line.find(":")).ok() is .Some(i) {
+            names.push(std.text.ascii_lower_str(line[0..i].clone()))
+        }
+    }
+    names
+}

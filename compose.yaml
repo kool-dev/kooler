@@ -1,0 +1,18 @@
+services:
+  kooler:
+    image: kooler:local
+    environment:
+      KOOLER_ACCESS_KEY: ${KOOLER_ACCESS_KEY:?set KOOLER_ACCESS_KEY}
+      KOOLER_SECRET_KEY: ${KOOLER_SECRET_KEY:?set KOOLER_SECRET_KEY}
+      KOOLER_METRICS_TOKEN: ${KOOLER_METRICS_TOKEN:-}
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - objects:/data
+    restart: unless-stopped
+    stop_grace_period: 35s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+volumes:
+  objects:

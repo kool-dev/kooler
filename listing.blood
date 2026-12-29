@@ -1,0 +1,78 @@
+namespace kooler
+
+fn escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn encode(s: str) -> str {
+    let out = ""
+    std.enc.push_percent_bytes(mut out, s, .Component)
+    out
+}
+
+fn display_key(s: str, encoded: bool) -> str {
+    if encoded { encode(s).replace("%2F", "/") } else { escape(s) }
+}
+
+fn buckets(base: str) -> http.Response needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out = "<ListAllMyBucketsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Buckets>"
+    for entry in std.sys.Fs.list(base)? {
+        if entry.kind != .Dir || !valid_bucket(entry.name) { continue }
+        let path = "$base/${entry.name}/.created"
+        if !std.sys.Fs.exists(path)? { continue }
+        let created = std.sys.Fs.read_text(path)?
+        out.push("<Bucket><Name>${entry.name}</Name><CreationDate>$created</CreationDate></Bucket>")
+    }
+    out.push("</Buckets></ListAllMyBucketsResult>")
+    xml(out)
+}
+
+fn listing(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let prefix = q.get("prefix") ?? ""
+    let delimiter = q.get("delimiter") ?? ""
+    let encoded = q.lookup("encoding-type") == .Some("url")
+    let v2 = q.lookup("list-type") == .Some("2")
+    let after = if v2 { q.get("start-after") ?? "" } else { q.get("marker") ?? "" }
+    if q.lookup("continuation-token") is .Some(token) {
+        after = std.text.from_utf8(std.enc.base64_decode_vec(token, .UrlNoPad)?)?
+    }
+    let max = std.num.parse_u64(q.get("max-keys") ?? "1000") ?? 1001
+    if max > 1000 { return error_response(400, "InvalidArgument") }
+    let entries = Map.new<str, str>()
+    for item in std.sys.Fs.list(dir)? {
+        if !item.name.ends_with(".obj") { continue }
+        let meta = metadata("$dir/${item.name}")?
+        if !meta.key.starts_with(prefix) { continue }
+        if !delimiter.is_empty() {
+            if (try meta.key.find_from(delimiter, prefix.len())).ok() is .Some(i) {
+                let group = meta.key[0..i+delimiter.len()].clone()
+                if group > after {
+                    entries.insert(group.clone(), "<CommonPrefixes><Prefix>${display_key(group, encoded)}</Prefix></CommonPrefixes>")
+                }
+                continue
+            }
+        }
+        if meta.key <= after { continue }
+        let key = display_key(meta.key, encoded)
+        entries.insert(meta.key.clone(), "<Contents><Key>$key</Key><LastModified>${meta.modified}</LastModified><ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>STANDARD</StorageClass></Contents>")
+    }
+    let names = Vec.new<str>()
+    for name in entries.keys_view() { names.push(name.clone()) }
+    names.sort()
+    let count = std.num.min(max, names.len())
+    let more = count > 0 && count < names.len()
+    let out = "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>$bucket</Name><Prefix>${display_key(prefix, encoded)}</Prefix><MaxKeys>$max</MaxKeys><IsTruncated>$more</IsTruncated>"
+    if encoded { out.push("<EncodingType>url</EncodingType>") }
+    if !delimiter.is_empty() { out.push("<Delimiter>${display_key(delimiter, encoded)}</Delimiter>") }
+    if v2 { out.push("<KeyCount>$count</KeyCount>") }
+    if more {
+        let last = names[count-1]
+        if v2 {
+            out.push("<NextContinuationToken>${std.enc.base64_str(last, .UrlNoPad)}</NextContinuationToken>")
+        } else { out.push("<NextMarker>${display_key(last, encoded)}</NextMarker>") }
+    }
+    for i in 0..count { out.push(entries.get(names[i]) ?? "") }
+    out.push("</ListBucketResult>")
+    xml(out)
+}

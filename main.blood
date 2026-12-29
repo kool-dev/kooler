@@ -1,0 +1,183 @@
+namespace kooler
+
+fn root() -> str needs { std.sys.Env } {
+    std.sys.Env.var("KOOLER_DATA") ?? "./data"
+}
+
+fn request_path(req: http.Request) -> str needs { std.sys.Env } fails { std.Malformed } {
+    let path = std.text.from_utf8(std.enc.percent_decode_bytes(req.path())?)?
+    let domain = std.sys.Env.var("KOOLER_DOMAIN") ?? ""
+    if domain.is_empty() { return path }
+    let host = std.text.ascii_lower_str(req.header("host") ?? "").split(":")
+    if !host.is_empty() && host[0].ends_with(".$domain") {
+        let bucket = host[0][0..host[0].len()-domain.len()-1].clone()
+        if !valid_bucket(bucket) { fail std.Malformed { at: 0 } }
+        return "/$bucket$path"
+    }
+    path
+}
+
+fn xml(body: str) -> http.Response {
+    http.Response.text(200, body.clone()).with_content_type("application/xml")
+}
+
+fn error_response(status: u16, code: str) -> http.Response {
+    http.Response.text(status, "<Error><Code>$code</Code><Message>$code</Message></Error>")
+        .with_content_type("application/xml")
+}
+
+fn valid_bucket(name: str) -> bool {
+    if name.len() < 3 || name.len() > 63 || name.contains("..") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { continue }
+        if (c != 45 && c != 46) || i == 0 || i + 1 == name.len() { return false }
+    }
+    true
+}
+
+fn parse_query(raw: str) -> Map<str, str> fails { std.Malformed } {
+    let params = Map.new<str, str>()
+    for pair in raw.split("&") {
+        if pair.is_empty() { continue }
+        let i = pair.find("=") ?? pair.len()
+        let name = ""
+        let value = ""
+        std.enc.push_percent_decode_form(mut name, pair[0..i])?
+        if i < pair.len() { std.enc.push_percent_decode_form(mut value, pair[i+1..pair.len()])? }
+        if params.contains(name) { fail std.Malformed { at: 0 } }
+        params.insert(move name, move value)
+    }
+    params
+}
+
+fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = request_path(req)?
+    let method = req.method()
+    if req.header("x-amz-server-side-encryption").is_some() ||
+        req.header("x-amz-server-side-encryption-customer-algorithm").is_some() ||
+        req.header("x-amz-tagging").is_some() { return error_response(501, "NotImplemented") }
+    if path == "/" && method == .Get { return buckets(base)? }
+    if !path.starts_with("/") { return error_response(400, "InvalidURI") }
+    let end = path.find_from("/", 1) ?? path.len()
+    let bucket = path[1..end].clone()
+    if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
+    let dir = "$base/$bucket"
+    let has_key = end + 1 < path.len()
+    let allowed: Vec<str> = ["list-type", "prefix", "delimiter", "encoding-type",
+            "max-keys", "continuation-token", "start-after", "marker", "location"]
+    for name in params.keys_view() {
+        if name == "x-id" || name.starts_with("X-Amz-") { continue }
+        if params.contains("X-Amz-Signature") && (name == "x-amz-checksum-mode" ||
+            name == "x-amz-sdk-checksum-algorithm" || name == "x-amz-checksum-crc32" ||
+            name == "x-amz-checksum-crc32c" || name == "x-amz-checksum-sha256" || name == "x-amz-checksum-sha1") { continue }
+        if has_key && method == .Get && name.starts_with("response-") { continue }
+        if name == "uploads" || name == "uploadId" || name == "partNumber" || name == "delete" { continue }
+        if method == .Get && params.contains("uploadId") && (name == "max-parts" || name == "part-number-marker") { continue }
+        if method == .Get && params.contains("uploads") && (name == "max-uploads" || name == "key-marker" || name == "upload-id-marker") { continue }
+        if !has_key && method == .Get && allowed.contains(name) { continue }
+        return error_response(501, "NotImplemented")
+    }
+    let multi = params.contains("uploads") || params.contains("uploadId") || params.contains("partNumber")
+    if !has_key && method == .Put && !multi && !params.contains("delete") {
+        if std.sys.Fs.exists(dir)? { return error_response(409, "BucketAlreadyOwnedByYou") }
+        let pending = "$base/.staging/new-bucket"
+        std.sys.Fs.make_dir_all(pending)?
+        std.sys.write_text("$pending/.created", std.time.format_rfc3339(std.sys.Clock.wall()))?
+        std.sys.Fs.rename(pending, dir)?
+        sync_dir(base)?
+        return http.Response.empty(200).with_header("Location", "/$bucket")
+    }
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
+    if params.contains("delete") {
+        if has_key || method != .Post { return error_response(400, "InvalidRequest") }
+        return delete_many(req, dir)?
+    }
+    if has_key {
+        let key = path[end+1..path.len()].clone()
+        if key.len() > 1024 { return error_response(400, "KeyTooLongError") }
+        for c in key.chars() {
+            if c < 32 || c == 65534 || c == 65535 { return error_response(400, "InvalidObjectName") }
+        }
+        if multi { return multipart(req, dir, bucket, key, params, transfer)? }
+        let response = object(req, base, dir, key, mut transfer)?
+        if method == .Get && (response.status == 200 || response.status == 206) {
+            let overrides: Vec<str> = ["content-disposition", "content-language", "content-encoding", "cache-control", "expires"]
+            for header in overrides {
+                if params.lookup("response-$header") is .Some(value) {
+                    response = response.with_header(header, value)
+                }
+            }
+            if params.lookup("response-content-type") is .Some(media) {
+                response = response.with_content_type(media)
+            }
+        }
+        return response
+    }
+    if multi {
+        if method == .Get && params.contains("uploads") { return list_uploads(dir, bucket, params)? }
+        return error_response(400, "InvalidRequest")
+    }
+    if method == .Head { return http.Response.empty(200).with_header("x-amz-bucket-region", "us-east-1") }
+    if method == .Get {
+        if params.contains("location") { return xml("<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>") }
+        return listing(dir, bucket, params)?
+    }
+    if method == .Delete {
+        if std.sys.Fs.list(dir)?.len() != 1 { return error_response(409, "BucketNotEmpty") }
+        let pending = "$base/.staging/deleted-bucket"
+        std.sys.Fs.rename(dir, pending)?
+        sync_dir(base)?
+        std.sys.Fs.remove_tree(pending)?
+        return http.Response.no_content()
+    }
+    error_response(405, "MethodNotAllowed")
+}
+
+fn handle(req: http.Request, params: Map<str, str>, mut transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random, Native } {
+        let origin = std.sys.Env.var("KOOLER_CORS_ORIGIN") ?? ""
+        let cors = !origin.is_empty() && (req.header("origin") ?? "") == origin
+        if cors && req.method() == .Options {
+            return http.Response.no_content().with_header("Access-Control-Allow-Origin", origin)
+                .with_header("Access-Control-Allow-Methods", "GET, HEAD, PUT, POST, DELETE")
+                .with_header("Access-Control-Allow-Headers", req.header("access-control-request-headers") ?? "*")
+                .with_header("Vary", "Origin, Access-Control-Request-Headers")
+        }
+        let response = try { dispatch(req, root(), params, mut transfer)? } catch {
+            std.Malformed { .. } => error_response(400, "InvalidArgument"),
+            std.json.Bad { .. } => error_response(500, "InternalError"),
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Kooler: filesystem operation failed")
+                error_response(500, "InternalError")
+            },
+        }
+        if cors {
+            return response.with_header("Access-Control-Allow-Origin", origin).with_header("Vary", "Origin")
+                .with_header("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges")
+        }
+        response
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad } {
+    provide { std.sys.Host, Native } {
+        Native.private_files()
+        let args = std.os.args()
+        let port = std.num.parse_u64(std.sys.Env.var("KOOLER_PORT") ?? "9000")?
+        if port == 0 || port > 65535 || root().is_empty() { fail std.Malformed { at: 0 } }
+        if !args.is_empty() && args[0] != "serve" {
+            if args[0] == "health" { return probe(port.to_u16())? }
+            if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
+            std.sys.Stdio.write_out("kooler 0.2.0\nUsage: kooler [serve | health | stats | verify | --help | --version]\n")?
+            if args[0] != "--help" && args[0] != "--version" { fail std.Malformed { at: 0 } }
+            return
+        }
+        if access_key().is_empty() || secret_key().is_empty() {
+            std.sys.Stdio.eprintln("Set KOOLER_ACCESS_KEY and KOOLER_SECRET_KEY")
+            fail std.Malformed { at: 0 }
+        }
+        std.sys.Fs.make_dir_all(root())?
+        serve(port.to_u16())?
+    }
+}

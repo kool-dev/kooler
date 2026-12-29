@@ -1,0 +1,218 @@
+namespace kooler
+
+// Only accept the expected two-level S3 request envelopes. Parse the entire
+// document before applying any deletes or publishing an upload.
+fn records(body: [u8], envelope: str, item: str) -> (Vec<Map<str, str>>, bool) fails { std.Malformed } {
+    if body.len() > 4194304 { fail std.Malformed { at: 0 } }
+    let scanner = xml.Scanner.new()
+    scanner.push(body)
+    scanner.finish()
+    let rows = Vec.new<Map<str, str>>()
+    let fields = Map.new<str, str>()
+    let stack = Vec.new<str>()
+    let value = ""
+    let done = false
+    let quiet = false
+    while true {
+        let step = (try scanner.next()).ok()
+        let .Some(next) = step else { fail std.Malformed { at: 0 } }
+        if next is .Eof { break }
+        let .Token { token } = next else { fail std.Malformed { at: 0 } }
+        let buf = scanner.buffer()
+        if token.kind == .Pi || token.kind == .Comment { continue }
+        if token.kind == .Text || token.kind == .Cdata {
+            let text = if token.kind == .Text { xml.decode(token.content(buf)) }
+                else { std.text.from_utf8_slice(token.content(buf))? }
+            if stack.len() == 3 { value.push(text) }
+            else if stack.len() == 2 && stack[1] == "Quiet" { quiet = text.trim() == "true" }
+            else if !text.trim().is_empty() { fail std.Malformed { at: 0 } }
+            continue
+        }
+        let name = std.text.from_utf8_slice(token.local(buf))?
+        if token.kind == .StartTag {
+            if done || stack.len() >= 3 || (stack.is_empty() && name != envelope) ||
+                (stack.len() == 1 && name != item && !(envelope == "Delete" && name == "Quiet")) {
+                fail std.Malformed { at: 0 }
+            }
+            stack.push(name.clone())
+            value = ""
+        } else if token.kind == .EndTag {
+            if stack.is_empty() || stack[stack.len()-1] != name { fail std.Malformed { at: 0 } }
+            if stack.len() == 3 {
+                if fields.contains(name) { fail std.Malformed { at: 0 } }
+                fields.insert(name.clone(), value.clone())
+            }
+            if stack.len() == 2 && name == item {
+                rows.push(move fields)
+                fields = Map.new<str, str>()
+            }
+            if stack.len() == 1 { done = true }
+            let _ = stack.pop() ?? ""
+        } else { fail std.Malformed { at: 0 } }
+    }
+    if !done || rows.is_empty() { fail std.Malformed { at: 0 } }
+    (rows, quiet)
+}
+
+fn delete_many(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some((rows, quiet)) = (try records(req.body_bytes(), "Delete", "Object")).ok()
+        else { return error_response(400, "MalformedXML") }
+    if rows.len() > 1000 { return error_response(400, "MalformedXML") }
+    for row in rows {
+        if !row.contains("Key") || row.contains("VersionId") { return error_response(400, "InvalidRequest") }
+    }
+    let out = "<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+    for row in rows {
+        let key = row.get("Key") ?? ""
+        let path = object_path(dir, key)
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        if !quiet { out.push("<Deleted><Key>${escape(key)}</Key></Deleted>") }
+    }
+    sync_dir(dir)?
+    out.push("</DeleteResult>")
+    xml(out)
+}
+
+fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let limit = std.num.parse_u64(q.get("max-uploads") ?? "1000") ?? 1001
+    if limit > 1000 { return error_response(400, "InvalidArgument") }
+    let marker = q.get("key-marker") ?? ""
+    let marker_id = q.get("upload-id-marker") ?? ""
+    let uploads = Map.new<str, str>()
+    let keys = Vec.new<str>()
+    let encoded = q.lookup("encoding-type") == .Some("url")
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind != .Dir || !entry.name.starts_with("upload-") { continue }
+        let id = entry.name[7..entry.name.len()].clone()
+        let info = metadata("$dir/${entry.name}/info")?
+        if !info.key.starts_with(q.get("prefix") ?? "") { continue }
+        if info.key < marker || (info.key == marker && (marker_id.is_empty() || id <= marker_id)) { continue }
+        // Object keys exclude control characters. Sort by key, then upload ID.
+        let order = "${info.key}\n$id"
+        keys.push(order.clone())
+        uploads.insert(move order, "<Upload><Key>${display_key(info.key, encoded)}</Key><UploadId>$id</UploadId><Initiated>${info.modified}</Initiated><StorageClass>STANDARD</StorageClass></Upload>")
+    }
+    keys.sort()
+    let count = std.num.min(limit, keys.len())
+    let more = count > 0 && count < keys.len()
+    let out = "<ListMultipartUploadsResult><Bucket>$bucket</Bucket><MaxUploads>$limit</MaxUploads><IsTruncated>$more</IsTruncated>"
+    if encoded { out.push("<EncodingType>url</EncodingType>") }
+    if more {
+        let pair = keys[count-1].split("\n")
+        out.push("<NextKeyMarker>${display_key(pair[0], encoded)}</NextKeyMarker><NextUploadIdMarker>${pair[1]}</NextUploadIdMarker>")
+    }
+    for i in 0..count { out.push(uploads.get(keys[i]) ?? "") }
+    out.push("</ListMultipartUploadsResult>")
+    xml(out)
+}
+
+fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let numbers = Vec.new<u64>()
+    let limit = std.num.parse_u64(q.get("max-parts") ?? "1000") ?? 1001
+    let marker = std.num.parse_u64(q.get("part-number-marker") ?? "0") ?? 10001
+    if limit > 1000 || marker > 10000 { return error_response(400, "InvalidArgument") }
+    for entry in std.sys.Fs.list(folder)? {
+        let n = std.num.parse_u64(entry.name) ?? 0
+        if n > marker { numbers.push(n) }
+    }
+    numbers.sort()
+    let count = std.num.min(limit, numbers.len())
+    let more = count > 0 && count < numbers.len()
+    let out = "<ListPartsResult>$fields<PartNumberMarker>$marker</PartNumberMarker><MaxParts>$limit</MaxParts><IsTruncated>$more</IsTruncated>"
+    if more { out.push("<NextPartNumberMarker>${numbers[count-1]}</NextPartNumberMarker>") }
+    for i in 0..count {
+        let n = numbers[i]
+        let part = metadata("$folder/$n")?
+        out.push("<Part><PartNumber>$n</PartNumber><ETag>${escape(part.etag)}</ETag><Size>${part.size}</Size><LastModified>${part.modified}</LastModified></Part>")
+    }
+    out.push("</ListPartsResult>")
+    xml(out)
+}
+
+fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let .Some((rows, _)) = (try records(req.body_bytes(), "CompleteMultipartUpload", "Part")).ok()
+        else { return error_response(400, "MalformedXML") }
+    let numbers = Vec.new<u64>()
+    let digests = std.bytes.Bytes.new()
+    let total = 0u64
+    let last = 0u64
+    let small = false
+    for row in rows {
+        let n = std.num.parse_u64(row.get("PartNumber") ?? "") ?? 0
+        if n == 0 || n > 10000 || !std.sys.Fs.exists("$folder/$n")? { return error_response(400, "InvalidPart") }
+        if n <= last { return error_response(400, "InvalidPartOrder") }
+        let meta = metadata("$folder/$n")?
+        let tag = row.get("ETag") ?? ""
+        let digest = meta.etag.replace("\"", "")
+        if tag != meta.etag && tag != digest { return error_response(400, "InvalidPart") }
+        if numbers.len()+1 < rows.len() && meta.size < 5242880 { small = true }
+        if meta.size > 5497558138880 - total { return error_response(400, "EntityTooLarge") }
+        total += meta.size
+        digests.push_bytes(std.enc.hex_decode_vec(digest)?)
+        numbers.push(n)
+        last = n
+    }
+    if small { return error_response(400, "EntityTooSmall") }
+    let body = new_stage(transfer.stage)?
+    defer close_file(move body)
+    for n in numbers {
+        let path = "$folder/$n"
+        let part = metadata(path)?
+        let length = std.sys.Fs.stat(path)?.len
+        if length < part.size { return error_response(500, "InternalError") }
+        append_range(path, body, length-part.size, part.size, part.sha256)?
+    }
+    let etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${numbers.len()}\""
+    let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
+        modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
+        sha256: file_sha256(body, 16384, total)? }
+    let result = publish(transfer.stage, object_path(dir, info.key), meta)?
+    if result.status != 200 { return result }
+    std.sys.Fs.remove_tree(folder)?
+    xml("<CompleteMultipartUploadResult><Bucket>$bucket</Bucket><Key>${escape(info.key)}</Key><ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>")
+}
+
+fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str>, transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let fields = "<Bucket>$bucket</Bucket><Key>${escape(key)}</Key>"
+    if req.method() == .Post && q.contains("uploads") {
+        let .Some(bytes) = (try std.sys.Random.bytes(24)).ok() else { return error_response(500, "InternalError") }
+        let id = std.enc.hex_str(bytes)
+        let folder = "$dir/upload-$id"
+        let info = Metadata { key: key.clone(), size: 0, etag: "", media: req.header("content-type") ?? "application/octet-stream",
+            modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: stored_headers(req) }
+        let header = std.json.encode(info)
+        if header.len() >= 16384 { return error_response(400, "MetadataTooLarge") }
+        let pending = "${std.path.parent(dir) ?? "."}/.staging/new-upload"
+        std.sys.Fs.make_dir_all(pending)?
+        std.sys.write_text("$pending/info", "$header\n")?
+        std.sys.Fs.rename(pending, folder)?
+        sync_dir(dir)?
+        return xml("<InitiateMultipartUploadResult>$fields<UploadId>$id</UploadId></InitiateMultipartUploadResult>")
+    }
+    let id = q.get("uploadId") ?? ""
+    if id.len() != 48 || (try std.enc.hex_decode_vec(id)).is_err() { return error_response(404, "NoSuchUpload") }
+    let folder = "$dir/upload-$id"
+    if !std.sys.Fs.exists("$folder/info")? { return error_response(404, "NoSuchUpload") }
+    let info = metadata("$folder/info")?
+    if info.key != key { return error_response(404, "NoSuchUpload") }
+    if req.method() == .Put {
+        let n = std.num.parse_u64(q.get("partNumber") ?? "") ?? 0
+        if n == 0 || n > 10000 { return error_response(400, "InvalidArgument") }
+        if req.header("x-amz-copy-source").is_some() {
+            return copy_object(req, std.path.parent(dir) ?? ".", "$folder/$n", key, transfer, true)?
+        }
+        return put_object(req, "$folder/$n", key, transfer)?
+    }
+    if req.method() == .Get { return list_parts(folder, "$fields<UploadId>$id</UploadId>", q)? }
+    if req.method() == .Delete {
+        std.sys.Fs.remove_tree(folder)?
+        sync_dir(dir)?
+        return http.Response.no_content()
+    }
+    if req.method() == .Post { return complete(req, dir, folder, info, bucket, transfer)? }
+    error_response(405, "MethodNotAllowed")
+}

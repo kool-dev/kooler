@@ -1,0 +1,28 @@
+name: S3 conformance
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Blood
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood"
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: make test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: make js-test
+      - run: uv run --with playwright playwright install --with-deps chromium
+      - run: uv run --with boto3 --with playwright python tests/console_test.py
+      - run: make image
+      - run: python3 tests/docker_test.py

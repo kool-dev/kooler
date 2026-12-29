@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Kooler · Storage console</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <strong><svg width="27" height="30" viewBox="0 0 27 30" aria-hidden="true"><path fill="#4de1c0" d="M1 2h6v26H1zM10 13 19 2h7L15 15l11 13h-8L10 18z"/></svg>Kooler</strong>
+    <span class="label">Storage console</span>
+    <span id="host"></span><button id="logout" hidden>Sign out</button>
+  </header>
+  <main>
+    <form id="login">
+      <div class="overline">S3 compatible storage</div>
+      <h1>Connect to Kooler</h1>
+      <p>Use the access keys for this server. Your browser signs requests locally.</p>
+      <label>Access key<input id="access" autocomplete="off" required></label>
+      <label>Secret key<input type="password" id="secret" autocomplete="off" required></label>
+      <button class="primary">Connect</button>
+    </form>
+    <section id="workspace" hidden>
+      <nav><button id="home">Buckets</button><span id="crumb"></span></nav>
+      <div class="title">
+        <h1 id="title"></h1>
+        <button id="refresh">Refresh</button>
+        <button id="create" class="primary">+ New bucket</button>
+        <button id="upload" class="primary" hidden>↑ Upload file</button>
+        <input type="file" id="file" hidden>
+      </div>
+      <div class="panel">
+        <div class="toolbar"><input id="filter" type="search" placeholder="Filter by name" aria-label="Filter by name"><span id="count"></span></div>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Name</th><th id="date">Created</th><th id="size">Size</th><th>Actions</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="empty" hidden>No items to display.</p>
+        <button id="more" hidden>Load more</button>
+      </div>
+      <div id="metrics"></div>
+    </section>
+    <output role="status"></output>
+  </main>
+  <dialog>
+    <form id="new">
+      <h2>New bucket</h2>
+      <label>Bucket name<input id="bucket" required minlength="3" maxlength="63" pattern="[a-z0-9.\-]+"></label>
+      <p>Use lowercase letters, digits, periods and hyphens.</p>
+      <div class="title"><button id="cancel" type="button">Cancel</button><button class="primary">Create bucket</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

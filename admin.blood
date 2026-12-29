@@ -1,0 +1,106 @@
+namespace kooler
+
+fn file_sha256(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hash = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(262144)
+    let read = 0u64
+    while read < size {
+        buf.clear()
+        let n = std.sys.Fs.read_at(fd, start+read, std.num.min(size-read, 262144), mut buf)?
+        if n == 0 { fail std.sys.io(.UnexpectedEof, "digest") }
+        hash.update(buf.view_of())
+        read += n
+    }
+    std.enc.hex_32(hash.finish())
+}
+
+fn inspect_store(verify: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base = root()
+    let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .Shared)?
+    let objects = 0u64
+    let bytes = 0u64
+    let buckets = 0u64
+    for dir in std.sys.Fs.list(base)? {
+        if dir.kind != .Dir || !valid_bucket(dir.name) { continue }
+        let folder = "$base/${dir.name}"
+        if !std.sys.Fs.exists("$folder/.created")? { fail std.sys.io(.Invalid, folder) }
+        buckets += 1
+        for entry in std.sys.Fs.list(folder)? {
+            if !entry.name.ends_with(".obj") { continue }
+            let path = "$folder/${entry.name}"
+            let meta = metadata(path)?
+            objects += 1
+            bytes += meta.size
+            if !verify { continue }
+            let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+            defer close_file(move fd)
+            let len = std.sys.Fs.size(fd)?
+            if len < meta.size || object_path(folder, meta.key) != path { fail std.sys.io(.Invalid, path) }
+            let ok = if !meta.sha256.is_empty() {
+                file_sha256(fd, len-meta.size, meta.size)? == meta.sha256
+            } else {
+                "\"${file_md5(fd, len-meta.size, meta.size)?}\"" == meta.etag
+            }
+            if !ok {
+                std.sys.Stdio.eprintln("Failed integrity check: $path")
+                fail std.sys.io(.Invalid, path)
+            }
+        }
+    }
+    std.sys.Stdio.write_out("buckets=$buckets objects=$objects bytes=$bytes verified=$verify\n")?
+}
+
+fn probe(port: u16) needs { std.sys.Net, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let peer = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
+    defer { let _ = try std.sys.Net.close(move peer) }
+    Native.timeouts(peer.borrow().raw_fd())
+    std.sys.Net.send(peer, "GET /.kooler/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+    let buf = std.bytes.Bytes.new()
+    while buf.len() < 12 && std.sys.Net.recv_upto(peer, mut buf, 1024)? > 0 {}
+    if !(buf.to_str() ?? "").starts_with("HTTP/1.1 200") { fail std.sys.io(.Invalid, "readiness") }
+    std.sys.Stdio.write_out("ready\n")?
+}
+
+fn metrics() -> http.Response needs { Native } {
+    let names: Vec<str> = ["connections", "closed", "http_4xx", "http_5xx", "io_errors", "received_bytes", "sent_object_bytes"]
+    let text = ""
+    for i in 0..names.len() {
+        let metric = "kooler_${names[i]}_total"
+        text.push("# TYPE $metric counter\n$metric ${Native.count(i, 0)}\n")
+    }
+    http.Response.ok(move text).with_content_type("text/plain; version=0.0.4")
+}
+
+fn admin(req: http.Request, path: str, stage: str) -> http.Response
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if path == "/.kooler/health" { return http.Response.ok("ok\n") }
+    if path == "/.kooler/ready" {
+        if Native.stopping() != 0 || (try std.sys.write_text(stage, "ready")).is_err() {
+            return http.Response.text(503, "unavailable\n")
+        }
+        return http.Response.ok("ready\n")
+    }
+    if path == "/.kooler/metrics" {
+        let token = std.sys.Env.var("KOOLER_METRICS_TOKEN") ?? ""
+        let bearer = req.header("authorization") ?? ""
+        if (!token.is_empty() && std.crypto.ct_eq(bearer, "Bearer $token")) ||
+            (req.query().is_empty() && authorized(req, Map.new<str, str>())) { return metrics() }
+        return error_response(403, "AccessDenied")
+    }
+    let ui = std.sys.Env.var("KOOLER_UI") ?? "./console"
+    let asset = match path {
+        "/.kooler/" => "index.html",
+        "/.kooler/app.js" => "app.js",
+        "/.kooler/style.css" => "style.css",
+        _ => return error_response(404, "NotFound"),
+    }
+    let mime = if asset == "index.html" { "text/html; charset=utf-8" }
+        else if asset == "app.js" { "text/javascript" } else { "text/css" }
+    let .Some(data) = (try std.sys.Fs.read("$ui/$asset")).ok() else { return error_response(404, "NotFound") }
+    http.Response.bytes(200, move data).with_content_type(mime)
+        .with_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        .with_header("X-Content-Type-Options", "nosniff").with_header("Cache-Control", "no-store")
+}

@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/kooler
+/data/
+/.docker/
+__pycache__/
+.env
+.ruff_cache/
+node_modules/

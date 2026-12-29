@@ -1,0 +1,175 @@
+namespace kooler
+
+@derive(std.Json)
+struct Metadata {
+    key: str
+    size: u64
+    etag: str
+    media: str
+    modified: str
+    headers: Map<str, str>
+    sha256: str = ""
+}
+
+fn stored_headers(req: http.Request) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for name in header_names(req) {
+        if name.starts_with("x-amz-meta-") || name == "cache-control" ||
+            name == "content-disposition" || name == "content-language" || name == "content-encoding" || name == "expires" {
+            out.insert(name.clone(), req.header(name) ?? "")
+        }
+    }
+    out
+}
+
+fn object_path(dir: str, key: str) -> str {
+    "$dir/${std.enc.hex_32(std.crypto.sha256(key))}.obj"
+}
+
+// One JSON line and the raw body share an atomic rename. Listing only reads the header.
+fn metadata(path: str) -> Metadata needs { std.sys.Fs }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let buf = std.bytes.Bytes.new()
+    let read = try std.sys.Fs.read_at(fd, 0, 16384, mut buf)
+    let size = try std.sys.Fs.size(fd)
+    std.sys.Fs.close(move fd)?
+    let n = read?
+    let i = 0u64
+    while i < n && buf.view_of()[i] != 10 { i += 1 }
+    if i == n { fail std.Malformed { at: i } }
+    let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf.view_range(0, i))?)?
+    let length = size?
+    if length < meta.size || (length-meta.size != 16384 && length-meta.size != i+1) {
+        fail std.sys.io(.Invalid, path)
+    }
+    meta
+}
+
+fn put_object(req: http.Request, path: str, key: str, transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if req.header("x-amz-copy-source").is_some() || req.header("content-encoding") == .Some("aws-chunked") {
+        return error_response(501, "NotImplemented")
+    }
+    let meta = Metadata {
+        key: key.clone(), size: transfer.size, etag: "\"${transfer.md5}\"",
+        media: req.header("content-type") ?? "application/octet-stream",
+        modified: std.time.format_rfc3339(std.sys.Clock.wall()),
+        headers: stored_headers(req),
+        sha256: transfer.sha256.clone(),
+    }
+    let result = publish(transfer.stage, path, meta)?
+    for name in ["x-amz-checksum-crc32", "x-amz-checksum-crc32c", "x-amz-checksum-sha256", "x-amz-checksum-sha1"] {
+        if req.header(name) is .Some(value) { result = result.with_header(name, value) }
+    }
+    result
+}
+
+fn byte_range(spec: str, size: u64) -> Option<(u64, u64)> {
+    if !spec.starts_with("bytes=") || size == 0 { return .None }
+    let parts = spec[6..spec.len()].clone().split("-")
+    if parts.len() != 2 { return .None }
+    if parts[0].is_empty() {
+        let suffix = std.num.parse_u64(parts[1]) ?? 0
+        if suffix == 0 { return .None }
+        return .Some((size - std.num.min(size, suffix), size))
+    }
+    let start = std.num.parse_u64(parts[0]) ?? size
+    if start >= size { return .None }
+    if parts[1].is_empty() { return .Some((start, size)) }
+    let .Some(last) = (try std.num.parse_u64(parts[1])).ok() else { return .None }
+    if last < start { return .None }
+    .Some((start, std.num.min(size - 1, last) + 1))
+}
+
+fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Transfer, part: bool) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source = req.header("x-amz-copy-source") ?? ""
+    if source.contains("?") { return error_response(501, "NotImplemented") }
+    let raw = std.text.from_utf8(std.enc.percent_decode_bytes(source)?)?
+    let start = if raw.starts_with("/") { 1u64 } else { 0u64 }
+    let end = raw.find_from("/", start) ?? raw.len()
+    let bucket = raw[start..end].clone()
+    if !valid_bucket(bucket) || end == raw.len() { return error_response(400, "InvalidArgument") }
+    let src = object_path("$base/$bucket", raw[end+1..raw.len()].clone())
+    if !std.sys.Fs.exists(src)? { return error_response(404, "NoSuchKey") }
+    let meta = metadata(src)?
+    let length = std.sys.Fs.stat(src)?.len
+    if length < meta.size { return error_response(500, "InternalError") }
+    if req.header("x-amz-copy-source-if-match") is .Some(expected) {
+        if meta.etag != expected { return error_response(412, "PreconditionFailed") }
+    }
+    let (start_at, end_at) = if req.header("x-amz-copy-source-range") is .Some(spec) {
+        let .Some(bounds) = byte_range(spec, meta.size) else { return error_response(416, "InvalidRange") }
+        bounds
+    } else { (0u64, meta.size) }
+    let file = new_stage(transfer.stage)?
+    defer close_file(move file)
+    let expected = if start_at == 0 && end_at == meta.size { meta.sha256.clone() } else { "" }
+    append_range(src, file, length-meta.size+start_at, end_at-start_at, expected)?
+    meta.size = end_at-start_at
+    meta.sha256 = file_sha256(file, 16384, meta.size)?
+    meta.key = key.clone()
+    meta.etag = "\"${file_md5(file, 16384, meta.size)?}\""
+    meta.modified = std.time.format_rfc3339(std.sys.Clock.wall())
+    if req.header("x-amz-metadata-directive") == .Some("REPLACE") {
+        meta.headers = stored_headers(req)
+        meta.media = req.header("content-type") ?? "application/octet-stream"
+    }
+    let saved = publish(transfer.stage, dest, meta)?
+    if saved.status != 200 { return saved }
+    let tag = if part { "CopyPartResult" } else { "CopyObjectResult" }
+    xml("<$tag><ETag>${escape(meta.etag)}</ETag><LastModified>${meta.modified}</LastModified></$tag>")
+}
+
+fn object(req: http.Request, base: str, dir: str, key: str, mut transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = object_path(dir, key)
+    let method = req.method()
+    let exists = std.sys.Fs.exists(path)?
+    if req.header("if-match") is .Some(expected) {
+        if !exists || (expected != "*" && metadata(path)?.etag != expected) { return error_response(412, "PreconditionFailed") }
+    }
+    if req.header("if-none-match") is .Some(excluded) {
+        if exists && (excluded == "*" || metadata(path)?.etag == excluded) {
+            if method == .Get || method == .Head { return http.Response.empty(304) }
+            return error_response(412, "PreconditionFailed")
+        }
+    }
+    if method == .Put {
+        if req.header("x-amz-copy-source").is_some() { return copy_object(req, base, path, key, transfer, false)? }
+        return put_object(req, path, key, transfer)?
+    }
+    if method == .Delete {
+        if exists { std.sys.Fs.remove(path)?; sync_dir(dir)? }
+        return http.Response.no_content()
+    }
+    if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
+    if !exists { return error_response(404, "NoSuchKey") }
+    let meta = metadata(path)?
+    let date = std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
+    let length = std.sys.Fs.stat(path)?.len
+    if meta.key != key || length < meta.size { return error_response(500, "InternalError") }
+    let offset = length - meta.size
+    let range = req.header("range")
+    let (a, b) = if range is .Some(spec) {
+        let .Some(bounds) = byte_range(spec, meta.size) else { return error_response(416, "InvalidRange") }
+        bounds
+    } else { (0u64, meta.size) }
+    let status = if range.is_some() { 206u16 } else { 200u16 }
+    if method == .Get {
+        transfer.download = path.clone()
+        transfer.offset = offset+a
+        transfer.length = b-a
+    }
+    let response = http.Response { status, content_type: meta.media.clone(), headers: "", body: .SizedEmpty(b-a) }
+    if !meta.sha256.is_empty() { response = response.with_header("x-kooler-sha256", meta.sha256) }
+    response = response.with_header("Content-Security-Policy", "sandbox; default-src 'none'")
+        .with_header("X-Content-Type-Options", "nosniff")
+    if range.is_some() { response = response.with_header("Content-Range", "bytes $a-${b-1}/${meta.size}") }
+    for name in meta.headers.keys_view() {
+        response = response.with_header(name, meta.headers.get(name) ?? "")
+    }
+    response.with_content_type(meta.media).with_header("ETag", meta.etag)
+        .with_header("Accept-Ranges", "bytes").with_header("Last-Modified", date[6..35].clone())
+}

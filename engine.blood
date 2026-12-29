@@ -1,0 +1,94 @@
+namespace kooler
+
+shareable extern service Native {
+    fn private_files() = "ko_private_files"
+    fn md5(fd: i32, offset: u64, size: u64, mut result: [u8]) -> i32 = "ko_md5"
+    fn signals() = "ko_signals"
+    fn workers() -> i32 = "ko_workers"
+    fn timeouts(fd: i32) = "ko_timeouts"
+    fn stopping() -> i32 = "ko_stopping"
+    fn readable(fd: i32, ms: i32) -> i32 = "ko_readable"
+    fn count(index: u64, add: u64) -> u64 = "ko_count"
+}
+
+struct Transfer {
+    stage: str
+    size: u64 = 0
+    md5: str = ""
+    sha1: str = ""
+    sha256: str = ""
+    crc: u32 = 0
+    crc_c: u32 = 0
+    download: str = ""
+    offset: u64 = 0
+    length: u64 = 0
+}
+
+fn close_file(move fd: std.os.Fd) needs { std.sys.Fs, std.sys.Stdio } {
+    if (try std.sys.Fs.close(move fd)).is_err() {
+        std.sys.Stdio.eprintln("Kooler: file close failed")
+    }
+}
+
+fn discard(path: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound {
+                std.sys.Stdio.eprintln("Kooler: staging cleanup failed")
+            }
+        },
+    }
+}
+
+fn sync_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = std.sys.Fs.open(path, .Read)?
+    defer close_file(move dir)
+    std.sys.Fs.sync(dir, .Stable)?
+}
+
+fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native } fails { std.sys.IoError } {
+    let digest: [u8; 16] = [0; 16]
+    if Native.md5(fd.borrow().raw_fd(), start, size, mut digest) != 1 {
+        fail std.sys.io(.Invalid, "digest")
+    }
+    std.enc.hex_str(digest)
+}
+
+// Keep the existing JSON-line format. Reserve the first 16 KiB for metadata;
+// legacy objects still locate their payload by subtracting size from file length.
+fn publish(stage: str, path: str, meta: Metadata) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let header = std.json.encode(meta)
+    if header.len() >= 16384 { return error_response(400, "MetadataTooLarge") }
+    let file = std.sys.Fs.open(stage, .ReadWriteNoFollow)?
+    defer close_file(move file)
+    if std.sys.Fs.size(file)? != 16384 + meta.size { return error_response(500, "InternalError") }
+    let _ = std.sys.Fs.write_at(file, 0, "$header\n")?
+    std.sys.Fs.sync(file, .Stable)?
+    std.sys.Fs.rename(stage, path)?
+    sync_dir(std.path.parent(path) ?? ".")?
+    http.Response.empty(200).with_header("ETag", meta.etag)
+}
+
+fn append_range(src: str, dest: std.os.Fd, start: u64, length: u64, expected: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
+    defer close_file(move input)
+    let block = std.bytes.Bytes.with_capacity(262144)
+    let sent = 0u64
+    let digest = std.crypto.Sha256.new()
+    while sent < length {
+        block.clear()
+        let n = std.sys.Fs.read_at(input, start+sent, std.num.min(262144, length-sent), mut block)?
+        if n == 0 { fail std.sys.io(.Invalid, src) }
+        if !expected.is_empty() { digest.update(block.view_of()) }
+        std.sys.Fs.write_all(dest, block.view_of())?
+        sent += n
+    }
+    if !expected.is_empty() && std.enc.hex_32(digest.finish()) != expected { fail std.sys.io(.Invalid, src) }
+}
+
+fn new_stage(path: str) -> std.os.Fd from {} needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+    errdefer close_file(move file)
+    std.sys.Fs.write_all(file, std.text.repeat(" ", 16384))?
+    file
+}
