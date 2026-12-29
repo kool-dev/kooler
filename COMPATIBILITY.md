@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -20,7 +20,7 @@ before switching to a newer build.
 | --- | --- | --- |
 | CreateBucket | Partial | Local namespace, idempotent for an existing owned bucket. No regional placement. |
 | HeadBucket | Core | Reports `us-east-1`. |
-| ListBuckets | Partial | Lists all local buckets without pagination or region filters. |
+| ListBuckets | Core | Lexicographic order, prefix, `MaxBuckets` (1–10,000) and continuation tokens. Only `us-east-1` is served. |
 | GetBucketLocation | Core | Empty location constraint for `us-east-1`. |
 | DeleteBucket | Core | Requires an empty bucket. Discards pending uploads. |
 | ListObjects | Core | Prefix, delimiter, marker and URL encoding. |

@@ -11,7 +11,6 @@ from s3 import server
 
 with tempfile.TemporaryDirectory() as tmp, server(tmp) as (client, url):
     bucket = "client-test"
-    client.create_bucket(Bucket=bucket)
     env = dict(
         os.environ,
         AWS_ACCESS_KEY_ID="local",
@@ -20,7 +19,13 @@ with tempfile.TemporaryDirectory() as tmp, server(tmp) as (client, url):
         AWS_DEFAULT_REGION="us-east-1",
         AWS_EC2_METADATA_DISABLED="true",
     )
-    for name in sys.argv[1:]:
+    # Ceph's ListBuckets pagination case starts with an empty account.
+    clients = sys.argv[1:]
+    prepared = False
+    for name in sorted(clients, key=lambda item: item != "ceph"):
+        if name != "ceph" and not prepared:
+            client.create_bucket(Bucket=bucket)
+            prepared = True
         if name == "php":
             subprocess.run(["php", "tests/php/test.php", url], check=True, env=env)
         elif name == "go":

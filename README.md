@@ -271,6 +271,11 @@ deletes in `0.9.0`.**
 - Objects: put, get, head, copy, delete, bulk delete, single byte ranges,
   ETags, conditional reads by date, `If-Match` and `If-None-Match` on ordinary object requests, user
   metadata, common content headers and signed download response overrides.
+- On `main`, `ListBuckets` accepts `Prefix`, `MaxBuckets`, `ContinuationToken`
+  and `BucketRegion` (`us-east-1`). With any of these parameters, the default
+  page size is 10,000. Without them the response includes all buckets. Keep
+  the same prefix when resuming. Rotating `KOOLER_SECRET_KEY` invalidates
+  outstanding bucket tokens. Each page scans the bucket directory.
 - Listings: ListObjects and ListObjectsV2 with prefix, delimiter, URL encoding,
   markers and continuation tokens. SQLite indexes current keys. Version and
   multipart upload listings scan the filesystem and support prefix, delimiter,
@@ -358,7 +363,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 276 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 277 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

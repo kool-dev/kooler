@@ -1,3 +1,4 @@
+list_buckets_paginated
 bucket_list_empty
 bucket_list_distinct
 bucket_list_many

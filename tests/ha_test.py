@@ -21,6 +21,7 @@ from pathlib import Path
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
+from buckets_test import first_page, resume
 from cors_test import RULES, missing, preflight
 
 
@@ -927,10 +928,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 **obj, UploadId=clients[b].create_multipart_upload(**obj)["UploadId"]
             )
             etag = s3.upload_part(**upload, PartNumber=1, Body=b"after")["ETag"]
+            bucket_token = first_page(s3)
             print("Pausing leader", leader, flush=True)
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                resume(clients[b], bucket_token)
+                print(
+                    "Signed ListBuckets pagination across leader change passed",
+                    flush=True,
+                )
                 assert s3.get_bucket_cors(Bucket=bucket)["CORSRules"] == RULES
                 preflight(s3, bucket)
                 with urllib.request.urlopen(url, timeout=15) as response:
