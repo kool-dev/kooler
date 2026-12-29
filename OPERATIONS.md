@@ -135,6 +135,34 @@ as plaintext secrets.
 including failed signatures and rejected bodies. Final transfer outcomes are
 outside these events.
 
+### Bucket access logs
+
+On `main`, create a separate destination bucket without Object Lock. Give
+the configuring principal `s3:PutBucketLogging` on the source and
+`s3:PutObject` on the destination prefix. Reading the setting requires
+`s3:GetBucketLogging`. For example, with the AWS CLI pointed at Kooler:
+
+```sh
+aws s3 mb s3://access-logs
+aws s3api put-bucket-logging --bucket example --bucket-logging-status \
+  '{"LoggingEnabled":{"TargetBucket":"access-logs","TargetPrefix":"example/"}}'
+aws s3 ls s3://example/
+aws s3 ls s3://access-logs/example/
+aws s3api put-bucket-logging --bucket example --bucket-logging-status '{}'
+```
+
+Each dispatched request writes one object synchronously under an exclusive
+lock. In HA this requires a separate Raft commit. Budget for extra latency,
+storage and object count. Delivery is best effort with no retry. Check stderr
+for failures. Kooler rechecks the configuring principal's write access and
+the destination creation time. Configure logging again after recreating the
+destination.
+
+Restrict access to logs: they include encoded key names, hashed principal,
+request ID and response status. They omit query strings, headers, early
+authentication and body failures, preflight, logging configuration calls
+and final transfer outcomes. Use `KOOLER_AUDIT` for early denials.
+
 ### Bucket ownership
 
 On `main`, new buckets default to `BucketOwnerEnforced`. Omit the ACL on

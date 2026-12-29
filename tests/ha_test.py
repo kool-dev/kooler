@@ -20,6 +20,7 @@ from pathlib import Path
 
 import boto3
 import bucket_encryption_test as defaults
+import logging_test as logs
 import ownership_test as ownership
 import public_access_test as access_block
 from botocore.config import Config
@@ -408,6 +409,7 @@ def lifecycle_failover():
             missing(s3, bucket)
             access_block.absent(s3, bucket)
             ownership.missing(s3, bucket)
+            assert "LoggingEnabled" not in s3.get_bucket_logging(Bucket=logs.SOURCE)
             defaults.check(s3, bucket, defaults.DEFAULT)
             preflight(s3, bucket, 403)
             assert markers(s3) == after
@@ -598,6 +600,8 @@ def online_backup():
     with connect(follower) as s3:
         ready(s3)
         s3.create_bucket(Bucket="empty-bucket", ObjectOwnership=ownership.WRITER)
+        logs.configure(s3)
+        saved_log = logs.read(s3)
         defaults.configure(s3, "empty-bucket")
         access_block.configure(s3, "empty-bucket")
         s3.put_bucket_cors(
@@ -751,6 +755,15 @@ def online_backup():
     with connect("recovery-0") as s3:
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
+        assert (
+            s3.get_bucket_logging(Bucket=logs.SOURCE)["LoggingEnabled"] == logs.CONFIG
+        )
+        logs.record(s3, saved_log, "GET.OBJECT", 200, encrypted=True)
+        logs.record(s3, logs.read(s3), "GET.OBJECT", 200, encrypted=True)
+        print(
+            "Restored logging settings, encrypted records and new delivery passed",
+            flush=True,
+        )
         defaults.check(s3, "empty-bucket")
         defaults.blocked(s3, "empty-bucket")
         print("Restored bucket encryption rule and SSE-C blocking passed", flush=True)
@@ -952,10 +965,14 @@ with tempfile.TemporaryDirectory() as tmp:
             etag = s3.upload_part(**upload, PartNumber=1, Body=b"after")["ETag"]
             bucket_token = first_page(s3)
             access_block.install_private_policy(s3, bucket)
+            first_log = logs.start(s3)
             print("Pausing leader", leader, flush=True)
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                logs.record(clients[b], first_log, "PUT.OBJECT", 200, encrypted=True)
+                second_log = logs.read(s3)
+                logs.record(clients[b], second_log, "GET.OBJECT", 200, encrypted=True)
                 defaults.check(clients[b], bucket)
                 defaults.blocked(s3, bucket)
                 ownership.enforced(clients[b], bucket)
@@ -998,6 +1015,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 == body
             )
             with pause(*(p for p in clients if p != new)):
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].put_bucket_logging,
+                    Bucket=logs.SOURCE,
+                    BucketLoggingStatus={},
+                )
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1066,6 +1090,16 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             access_block.enforced(s3, bucket)
             ownership.enforced(s3, bucket)
+            assert (
+                s3.get_bucket_logging(Bucket=logs.SOURCE)["LoggingEnabled"]
+                == logs.CONFIG
+            )
+            logs.record(s3, second_log, "GET.OBJECT", 200, encrypted=True)
+            logs.disable(s3)
+            print(
+                "HA access logs: leader loss, minority refusal, restart and disable passed",
+                flush=True,
+            )
             defaults.check(s3, bucket)
             s3.delete_bucket_encryption(Bucket=bucket)
             defaults.check(s3, bucket, defaults.DEFAULT)

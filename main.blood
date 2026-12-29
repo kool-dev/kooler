@@ -82,7 +82,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     }
     let controls = 0u64
     for name in ["policy", "policyStatus", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
-        "delete", "lifecycle", "cors", "encryption", "uploads", "uploadId", "location", "acl", "attributes"] {
+        "delete", "lifecycle", "cors", "encryption", "logging", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
     if controls > 1 || (params.contains("versionId") && controls > 0 && !params.contains("tagging") &&
@@ -133,6 +133,10 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         if has_key && !params.contains("acl") && value=="private" && ownership_mode(dir)?=="BucketOwnerEnforced" {
             return error_response(400,"AccessControlListNotSupported")
         }
+    }
+    if params.contains("logging") {
+        if has_key { return error_response(400,"InvalidRequest") }
+        return bucket_logging(req,bucket,transfer.access)?
     }
     if params.contains("ownershipControls") {
         if has_key { return error_response(400,"InvalidRequest") }
@@ -302,7 +306,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     }
     if method == .Delete {
         let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",
-            ".policy",".cors",".public-access",".ownership",".encryption"]
+            ".policy",".cors",".public-access",".ownership",".encryption",".logging"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
             if !settings.contains(entry.name) {

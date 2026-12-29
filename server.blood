@@ -101,12 +101,17 @@ fn send_bytes(peer: std.os.Fd, data: [u8]) needs { std.sys.Net, Native } fails {
     if Native.tls_send(data) == 0 { fail std.sys.io(.BrokenPipe, "TLS") }
 }
 
-priv fn send_reply(peer: std.os.Fd, move reply: http.Response, head_only: bool, keep: bool = false)
+fn request_id() -> str needs { Native } {
+    let bytes: [u8;16] = [0;16]
+    if Native.version(mut bytes)==1 { return std.enc.hex_str(bytes) }
+    ""
+}
+
+priv fn send_reply(peer: std.os.Fd, move reply: http.Response, head_only: bool, keep: bool = false, logged_id: str = "")
     needs { std.sys.Net, std.sys.Clock, Native } fails { std.sys.IoError } {
     let tx = std.bytes.Bytes.new()
-    let bytes: [u8;16] = [0;16]
-    if Native.version(mut bytes)==1 {
-        let id = std.enc.hex_str(bytes)
+    let id = if logged_id.is_empty() { request_id() } else { logged_id.clone() }
+    if !id.is_empty() {
         if reply.status>=400 && reply.content_type=="application/xml" {
             if reply.body is .Text(text) {
                 reply.body = .Text(text.replace("</Error>","<RequestId>$id</RequestId></Error>"))
@@ -383,6 +388,14 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         (!object_request && (head.method == .Put || head.method == .Delete))
     let waiting = if profile { Native.millis() } else { 0u64 }
     std.sys.Fs.lock(lock, if exclusive { .Exclusive } else { .Shared })?
+    // Logging writes a second bucket. Acquire the cross-bucket lock before
+    // any narrower locks, then recheck the settings during delivery.
+    let logging = !preflight && !params.contains("logging") && valid_bucket(bucket) &&
+        std.sys.Fs.exists("${root()}/$bucket/.logging")?
+    if logging && !exclusive {
+        std.sys.Fs.lock(lock,.Unlock)?
+        std.sys.Fs.lock(lock,.Exclusive)?
+    }
     let acquired = if profile { Native.millis() } else { 0u64 }
     let bucket_hash = std.enc.hex_32(std.crypto.sha256(bucket))
     let key_hash = std.enc.hex_32(std.crypto.sha256(target))
@@ -412,6 +425,14 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.remove(journal)?
     }
     audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
+    let id = if logging { request_id() } else { "" }
+    if !id.is_empty() {
+        let event = LogEvent { bucket:bucket.clone(), id:id.clone(), stamp:std.time.format_rfc3339(std.sys.Clock.wall()) }
+        let line = access_record(req,event,target,ctx.access,reply,transfer.length)
+        if !(deliver_log(event,line,"$stage.log.partial",reserve) ?? false) {
+            std.sys.Stdio.eprintln("Kooler: access log delivery failed for $bucket request $id")
+        }
+    }
     if transfer.download.is_empty() {
         std.sys.Fs.lock(key_lock, .Unlock)?
         std.sys.Fs.lock(bucket_lock, .Unlock)?
@@ -419,7 +440,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         if profile && reply.status==200 {
             std.sys.Stdio.eprintln("ha_ms put bytes=${transfer.size} stage=${waiting-started} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${Native.millis()-handled}")
         }
-        return send_reply(peer, move reply, head_only, keep)?
+        return send_reply(peer, move reply, head_only, keep, id)?
     }
     // Pin this generation before allowing a rename or delete.
     let file = std.sys.Fs.open(transfer.download, .ReadNonBlockNoFollow)?
@@ -427,7 +448,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     std.sys.Fs.lock(key_lock, .Unlock)?
     std.sys.Fs.lock(bucket_lock, .Unlock)?
     std.sys.Fs.lock(lock, .Unlock)?
-    send_reply(peer, move reply, true, keep)?
+    send_reply(peer, move reply, true, keep, id)?
     let sent = 0u64
     let buf = std.bytes.Bytes.new()
     while sent < transfer.length {

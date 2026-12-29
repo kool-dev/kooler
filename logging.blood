@@ -1,0 +1,191 @@
+namespace kooler
+
+@derive(std.Json)
+struct LogDestination {
+    bucket: str = ""
+    prefix: str = ""
+    format: str = ""
+    installer: str = ""
+    created: str = ""
+}
+
+fn parse_logging(body: [u8]) -> LogDestination fails { std.Malformed } {
+    let dest = LogDestination {}
+    let seen = Set.new<str>()
+    for field in elements(body,"BucketLoggingStatus")? {
+        if !seen.insert(field.name.clone()) { fail std.Malformed { at:0 } }
+        if field.name=="BucketLoggingStatus/LoggingEnabled/TargetBucket" {
+            dest.bucket = field.value.clone()
+        } else if field.name=="BucketLoggingStatus/LoggingEnabled/TargetPrefix" {
+            dest.prefix = field.value.clone()
+        } else if field.name=="BucketLoggingStatus/LoggingEnabled/TargetObjectKeyFormat/PartitionedPrefix/PartitionDateSource" {
+            if field.value!="EventTime" && field.value!="DeliveryTime" { fail std.Malformed { at:0 } }
+            dest.format = field.value.clone()
+        } else {
+            if !field.value.trim().is_empty() { fail std.Malformed { at:0 } }
+            match field.name {
+                "BucketLoggingStatus" => (),
+                "BucketLoggingStatus/LoggingEnabled" => {
+                    if !valid_bucket(dest.bucket) || !seen.contains("BucketLoggingStatus/LoggingEnabled/TargetPrefix") {
+                        fail std.Malformed { at:0 }
+                    }
+                },
+                "BucketLoggingStatus/LoggingEnabled/TargetObjectKeyFormat/SimplePrefix" => {
+                    if !dest.format.is_empty() { fail std.Malformed { at:0 } }
+                    dest.format = "SimplePrefix"
+                },
+                "BucketLoggingStatus/LoggingEnabled/TargetObjectKeyFormat/PartitionedPrefix" => {
+                    if dest.format!="EventTime" && dest.format!="DeliveryTime" { fail std.Malformed { at:0 } }
+                },
+                "BucketLoggingStatus/LoggingEnabled/TargetObjectKeyFormat" => {
+                    if dest.format.is_empty() || (seen.contains("BucketLoggingStatus/LoggingEnabled/TargetObjectKeyFormat/SimplePrefix") &&
+                        seen.contains("BucketLoggingStatus/LoggingEnabled/TargetObjectKeyFormat/PartitionedPrefix")) {
+                        fail std.Malformed { at:0 }
+                    }
+                },
+                _ => fail std.Malformed { at:0 },
+            }
+        }
+    }
+    for c in dest.prefix.chars() { if c<32 || c==65534 || c==65535 { fail std.Malformed { at:0 } } }
+    dest
+}
+
+fn logging_xml(dest: LogDestination) -> http.Response {
+    let out = "<BucketLoggingStatus xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+    if !dest.bucket.is_empty() {
+        out.push("<LoggingEnabled><TargetBucket>${escape(dest.bucket)}</TargetBucket><TargetPrefix>${escape(dest.prefix)}</TargetPrefix>")
+        if dest.format=="SimplePrefix" {
+            out.push("<TargetObjectKeyFormat><SimplePrefix/></TargetObjectKeyFormat>")
+        } else if !dest.format.is_empty() {
+            out.push("<TargetObjectKeyFormat><PartitionedPrefix><PartitionDateSource>${escape(dest.format)}</PartitionDateSource></PartitionedPrefix></TargetObjectKeyFormat>")
+        }
+        out.push("</LoggingEnabled>")
+    }
+    out.push("</BucketLoggingStatus>")
+    xml(out)
+}
+
+fn log_key(dest: LogDestination, bucket: str, stamp: str, id: str) -> str needs { std.sys.Env } {
+    let prefix = dest.prefix.clone()
+    let time = stamp[11..19].clone().replace(":","-")
+    if dest.format=="EventTime" || dest.format=="DeliveryTime" {
+        let owner = std.sys.Env.var("KOOLER_OWNER_ID") ?? canonical_owner()
+        prefix.push("${encode(owner)}/us-east-1/$bucket/${stamp[0..4]}/${stamp[5..7]}/${stamp[8..10]}/")
+        if dest.format=="EventTime" { time="00-00-00" }
+    }
+    "$prefix${stamp[0..10]}-$time-$id"
+}
+
+fn can_deliver(dest: LogDestination, key: str) -> bool needs { std.sys.Env, std.sys.Clock, std.sys.Fs, Native } {
+    key.len()<=1024 && permits(effective_rules(dest.installer,dest.bucket) ?? [],
+        "s3:PutObject","arn:aws:s3:::${dest.bucket}/$key")
+}
+
+fn bucket_logging(req: http.Request, bucket: str, access: str) -> http.Response
+    needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir = "${root()}/$bucket"
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path = "$dir/.logging"
+    if req.method()==.Get {
+        if !std.sys.Fs.exists(path)? { return logging_xml(LogDestination {}) }
+        return logging_xml(std.json.decode<LogDestination>(std.sys.Fs.read_text(path)?)?)
+    }
+    if req.method()!=.Put { return error_response(405,"MethodNotAllowed") }
+    let .Some(dest) = (try parse_logging(req.body_bytes())).ok() else { return error_response(400,"MalformedXML") }
+    if dest.bucket.is_empty() {
+        if std.sys.Fs.exists(path)? {
+            std.sys.Fs.remove(path)?
+            changed(path)?
+            sync_dir(dir)?
+        }
+    } else {
+        let target = "${root()}/${dest.bucket}"
+        if dest.bucket==bucket || !std.sys.Fs.exists("$target/.created")? || std.sys.Fs.exists("$target/.object-lock")? {
+            return error_response(400,"InvalidTargetBucketForLogging")
+        }
+        dest.installer = access.clone()
+        dest.created = std.sys.Fs.read_text("$target/.created")?
+        let key = log_key(dest,bucket,std.time.format_rfc3339(std.sys.Clock.wall()),std.text.repeat("0",32))
+        if key.len()>1024 { return error_response(400,"InvalidArgument") }
+        if !can_deliver(dest,key) { return error_response(403,"AccessDenied") }
+        raft_write(dir,".logging",std.json.encode(dest))?
+        changed(path)?
+    }
+    http.Response.empty(200)
+}
+
+// Format a single S3 access record. Never copy credentials, request headers
+// or a presigned query string to another bucket.
+struct LogEvent {
+    bucket: str
+    id: str
+    stamp: str
+}
+
+fn access_record(req: http.Request, event: LogEvent, target: str, principal: str,
+    reply: http.Response, length: u64) -> str {
+    let bucket = event.bucket
+    let stamp = event.stamp
+    let method = match req.method() {
+        .Get=>"GET", .Head=>"HEAD", .Put=>"PUT", .Delete=>"DELETE", .Post=>"POST", _=>"-",
+    }
+    let object = target.starts_with("/$bucket/") && target.len()>bucket.len()+2
+    let key = if object { encode(target[bucket.len()+2..target.len()]) } else { "-" }
+    let resource = if object { "OBJECT" } else { "BUCKET" }
+    let path = if object { "/$bucket/$key" } else { "/$bucket" }
+    let requester = if principal.is_empty() { "-" } else { std.enc.hex_32(std.crypto.sha256(principal)) }
+    let months: Vec<str> = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+    let month = (std.num.parse_u64(stamp[5..7]) ?? 1)-1
+    let date = "${stamp[8..10]}/${months[month]}/${stamp[0..4]}:${stamp[11..19]} +0000"
+    let code = "-"
+    if reply.status>=400 && reply.body is .Text(text) {
+        if text.starts_with("<Error><Code>") {
+            if (try text.find("</Code>")).ok() is .Some(stop) {
+                if stop>13 { code=text[13..stop].clone() }
+            }
+        }
+    }
+    let bytes = if req.method()==.Get && object && reply.status<300 { "$length" } else { "-" }
+    let auth = if principal.is_empty() { "-" } else { "SigV4" }
+    "${canonical_owner()} $bucket [$date] - $requester ${event.id} REST.$method.$resource $key \"$method $path HTTP/1.1\" ${reply.status} $code $bytes - - - \"-\" \"-\" - - $auth - - - - - - -\n"
+}
+
+// Caller holds the global exclusive lock. Publish directly to avoid
+// recursive logging and never overwrite an existing object.
+fn deliver_log(event: LogEvent, line: str, stage: str, reserve: u64) -> bool
+    needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base = root()
+    let bucket = event.bucket
+    if std.sys.Fs.exists("$base/.fenced")? || !std.sys.Fs.exists("$base/$bucket/.logging")? { return true }
+    let dest = std.json.decode<LogDestination>(std.sys.Fs.read_text("$base/$bucket/.logging")?)?
+    if !valid_bucket(dest.bucket) || dest.bucket==bucket { return false }
+    let dir = "$base/${dest.bucket}"
+    let key = log_key(dest,bucket,event.stamp,event.id)
+    let path = object_path(dir,key)
+    if !can_deliver(dest,key) || std.sys.Fs.exists(path)? || std.sys.Fs.exists("$dir/.object-lock")? ||
+        std.sys.Fs.read_text("$dir/.created")?!=dest.created { return false }
+    defer discard(stage)
+    let file = new_stage(stage)?
+    defer close_file(move file)
+    if reserve>0 {
+        let free = Native.free(file.borrow().raw_fd())
+        if free<reserve || free-reserve<line.len()+32 { return false }
+    }
+    write_payload(file,line)?
+    finish_payload(file)?
+    let meta = Metadata { key, size:line.len(), media:"text/plain", headers:Map.new<str,str>(),
+        modified:event.stamp.clone(), sha256:std.enc.hex_32(std.crypto.sha256(line)), etag:"\"${std.enc.hex_str(std.crypto.md5(line))}\"" }
+    let journal = "/data/.work/.changes"
+    let cluster = Native.member()!=0
+    if cluster { std.sys.write_text(journal,"")? }
+    errdefer { if cluster { let _ = barrier("abort") } }
+    let result = publish(stage,path,meta)?
+    if cluster {
+        if result.status>=500 || !barrier("publish") { fail std.sys.io(.Invalid,journal) }
+        std.sys.Fs.remove(journal)?
+    }
+    result.status==200
+}

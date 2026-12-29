@@ -116,7 +116,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketDefaultStorageClass | No | Storage classes |
 | GetBucketIntelligentTieringConfiguration | No | Tiering |
 | GetBucketInventoryConfiguration | No | Inventory |
-| GetBucketLogging | No | Bucket logging |
+| GetBucketLogging | Core | Reads the destination, prefix and key format. |
 | GetBucketMetadataConfiguration | No | Metadata tables |
 | GetBucketMetadataTableConfiguration | No | Metadata tables |
 | GetBucketMetricsConfiguration | No | Metrics |
@@ -139,7 +139,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketDefaultStorageClass | No | Storage classes |
 | PutBucketIntelligentTieringConfiguration | No | Tiering |
 | PutBucketInventoryConfiguration | No | Inventory |
-| PutBucketLogging | No | Use `KOOLER_AUDIT` for local events |
+| PutBucketLogging | Partial | [Access logs](OPERATIONS.md#bucket-access-logs) with simple or partitioned prefixes. No target ACL grants. |
 | PutBucketMetricsConfiguration | No | Prometheus endpoint available separately |
 | PutBucketNotification | No | Events |
 | PutBucketNotificationConfiguration | No | Events |

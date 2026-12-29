@@ -15,7 +15,10 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
 
-- [x] Confirm anonymous pull of `ghcr.io/kool-dev/kooler:0.8.0` and private source repository.
+- [x] Confirm anonymous pull of `ghcr.io/kool-dev/kooler:0.8.0`.
+- [x] Publish the source and [Helm repository](https://kool-dev.github.io/kooler/).
+  Pulled 0.8.0 and 0.9.0 anonymously after [publication](https://github.com/kool-dev/kooler/actions/runs/52588253638)
+  and rendered one and three replicas with matching images.
 - [x] Align package, CLI and Helm versions at `0.9.0`. Run `make chart-test`,
   package the chart and verify the [annotated tag](https://github.com/kool-dev/kooler/tree/v0.9.0)
   resolves to `accbe6a` on GitHub.
@@ -27,6 +30,9 @@ tag identifies a build; production readiness requires the checks below.
 - [x] Confirm [release conformance CI](https://github.com/kool-dev/kooler/actions/runs/52559084545).
 
 ## 2. S3 compatibility
+
+- [x] Verify [access log delivery](tests/logging_test.py), permission revocation,
+  HA failover and recovery of encrypted records at commit 261.
 
 - [x] Pass 283 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
   and 18 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
