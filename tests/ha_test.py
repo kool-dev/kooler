@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
+import bucket_encryption_test as defaults
 import ownership_test as ownership
 import public_access_test as access_block
 from botocore.config import Config
@@ -407,6 +408,7 @@ def lifecycle_failover():
             missing(s3, bucket)
             access_block.absent(s3, bucket)
             ownership.missing(s3, bucket)
+            defaults.check(s3, bucket, defaults.DEFAULT)
             preflight(s3, bucket, 403)
             assert markers(s3) == after
             assert not s3.list_objects_v2(Bucket=plain)["KeyCount"]
@@ -596,6 +598,7 @@ def online_backup():
     with connect(follower) as s3:
         ready(s3)
         s3.create_bucket(Bucket="empty-bucket", ObjectOwnership=ownership.WRITER)
+        defaults.configure(s3, "empty-bucket")
         access_block.configure(s3, "empty-bucket")
         s3.put_bucket_cors(
             Bucket="empty-bucket", CORSConfiguration={"CORSRules": RULES}
@@ -748,6 +751,9 @@ def online_backup():
     with connect("recovery-0") as s3:
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
+        defaults.check(s3, "empty-bucket")
+        defaults.blocked(s3, "empty-bucket")
+        print("Restored bucket encryption rule and SSE-C blocking passed", flush=True)
         ownership.check(s3, "empty-bucket", ownership.WRITER)
         print("Restored ObjectWriter bucket ownership passed", flush=True)
         access_block.enforced(s3, "empty-bucket")
@@ -898,6 +904,7 @@ with tempfile.TemporaryDirectory() as tmp:
             bucket = "ha-test"
             obj = {"Bucket": bucket, "Key": "test/ü +%.txt"}
             s3.create_bucket(Bucket=bucket, ObjectOwnership=ownership.PREFERRED)
+            defaults.configure(s3, bucket)
             access_block.configure(s3, bucket)
             s3.put_bucket_cors(Bucket=bucket, CORSConfiguration={"CORSRules": RULES})
             preflight(clients[b], bucket)
@@ -924,6 +931,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 )
             print("Checkpoint installed on returning voter", b, flush=True)
             ownership.check(clients[b], bucket, ownership.PREFERRED)
+            defaults.check(clients[b], bucket)
             ownership.configure(s3, bucket, ownership.ENFORCED)
             leader = ready(s3)
             a, b = [pod for pod in clients if pod != leader]
@@ -948,6 +956,8 @@ with tempfile.TemporaryDirectory() as tmp:
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                defaults.check(clients[b], bucket)
+                defaults.blocked(s3, bucket)
                 ownership.enforced(clients[b], bucket)
                 access_block.private_status(clients[b], bucket)
                 access_block.deny_status(s3, bucket)
@@ -988,6 +998,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 == body
             )
             with pause(*(p for p in clients if p != new)):
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].delete_bucket_encryption,
+                    Bucket=bucket,
+                )
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1050,6 +1066,19 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             access_block.enforced(s3, bucket)
             ownership.enforced(s3, bucket)
+            defaults.check(s3, bucket)
+            s3.delete_bucket_encryption(Bucket=bucket)
+            defaults.check(s3, bucket, defaults.DEFAULT)
+            assert (
+                s3.put_object(
+                    Bucket=bucket, Key="after-encryption-reset", Body=b"still encrypted"
+                )["ServerSideEncryption"]
+                == "AES256"
+            )
+            print(
+                "HA bucket encryption: failover, minority refusal, restart and encrypted fallback passed",
+                flush=True,
+            )
             s3.delete_bucket_ownership_controls(Bucket=bucket)
             ownership.missing(s3, bucket)
             print(

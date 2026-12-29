@@ -9,7 +9,9 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
+import bucket_encryption_test as defaults
 from botocore.exceptions import ClientError, ResponseStreamingError
+from public_access_test import expect
 from s3 import bucket, obj, server
 
 
@@ -49,6 +51,20 @@ with tempfile.TemporaryDirectory() as tmp:
     alternate = {"KOOLER_SSE_KEY_FILE": str(other)}
     with server(str(root)) as (client, _):
         client.create_bucket(Bucket=bucket)
+        expect(
+            404,
+            "ServerSideEncryptionConfigurationNotFoundError",
+            client.get_bucket_encryption,
+            Bucket=bucket,
+        )
+        expect(
+            501,
+            "NotImplemented",
+            client.put_bucket_encryption,
+            Bucket=bucket,
+            ServerSideEncryptionConfiguration={"Rules": [defaults.DEFAULT]},
+        )
+        assert not (root / bucket / ".encryption").exists()
         client.put_object(Bucket=bucket, Key="legacy", Body=b"legacy")
         migration = {"Bucket": bucket, "Key": "migration"}
         upload = dict(
@@ -68,12 +84,24 @@ with tempfile.TemporaryDirectory() as tmp:
     path = object_file(root, obj["Key"])
     with server(str(root), **settings) as (client, _):
         command(root, "encrypt", success=False, **settings)
-        rules = client.get_bucket_encryption(Bucket=bucket)[
-            "ServerSideEncryptionConfiguration"
-        ]["Rules"]
-        assert (
-            rules[0]["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] == "AES256"
-        )
+        defaults.check(client, bucket, defaults.DEFAULT)
+        defaults.configure(client, bucket, defaults.DEFAULT)
+        defaults.check(client, bucket, defaults.DEFAULT)
+        unblocked = {
+            **defaults.DEFAULT,
+            "BlockedEncryptionTypes": {"EncryptionType": ["NONE"]},
+        }
+        defaults.configure(client, bucket, unblocked)
+        defaults.check(client, bucket, unblocked)
+        defaults.blocked(client, bucket, 501)
+        defaults.configure(client, bucket)
+        defaults.rejected(client, bucket)
+        defaults.blocked(client, bucket)
+        client.create_bucket(Bucket="other-bucket")
+        defaults.check(client, "other-bucket", defaults.DEFAULT)
+        defaults.blocked(client, "other-bucket", 501)
+        defaults.configure(client, "other-bucket")
+        client.delete_bucket(Bucket="other-bucket")
         assert (
             client.get_object(Bucket=bucket, Key="legacy")["Body"].read() == b"legacy"
         )
@@ -100,7 +128,8 @@ with tempfile.TemporaryDirectory() as tmp:
             for partial in (root / ".staging").glob("*.partial"):
                 assert data[:32] not in partial.read_bytes()
         assert client.get_object(**obj)["Body"].read() == data
-        client.put_object(**obj, Body=data)
+        assert client.put_object(**obj, Body=data)["ServerSideEncryption"] == "AES256"
+        assert data[:32] not in path.read_bytes()
         assert old[16384:] != path.read_bytes()[16384:]
         assert data[:32] not in old
         client.put_bucket_versioning(
@@ -113,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
             **obj, Tagging={"TagSet": [{"Key": "tag", "Value": "a"}]}
         )
         assert client.get_object(**obj)["Body"].read() == data
-        start = client.create_multipart_upload(**obj, ServerSideEncryption="AES256")
+        start = client.create_multipart_upload(**obj)
         assert start["ServerSideEncryption"] == "AES256"
         upload = dict(**obj, UploadId=start["UploadId"])
         body = os.urandom(5242881)
@@ -164,11 +193,32 @@ with tempfile.TemporaryDirectory() as tmp:
             )
     command(root, "serve", success=False)
     command(root, "serve", success=False, **alternate)
+    marker = restored / ".sse-key-id"
+    saved_marker = marker.read_bytes()
+    marker.unlink()
+    command(restored, "serve", success=False)
+    command(restored, "serve", success=False, **alternate)
+    marker.write_bytes(saved_marker)
     command(restored, "verify", success=False, **alternate)
     command(restored, "verify", **settings)
     command(restored, "encrypt", **settings)
     command(restored, "encrypt", **settings)
     with server(str(restored), **settings) as (client, _):
+        defaults.check(client, bucket)
+        defaults.blocked(client, bucket)
+        client.delete_bucket_encryption(Bucket=bucket)
+        client.delete_bucket_encryption(Bucket=bucket)
+        defaults.check(client, bucket, defaults.DEFAULT)
+        defaults.blocked(client, bucket, 501)
+        assert (
+            client.put_object(
+                Bucket=bucket, Key="after-delete", Body=b"kept encrypted"
+            )["ServerSideEncryption"]
+            == "AES256"
+        )
+        print(
+            "Bucket encryption default, SSE-C blocking, key checks, restore and encrypted fallback passed"
+        )
         legacy = client.get_object(Bucket=bucket, Key="legacy")
         assert legacy["ServerSideEncryption"] == "AES256"
         assert legacy["Body"].read() == b"legacy"
@@ -181,6 +231,7 @@ with tempfile.TemporaryDirectory() as tmp:
     flip(path, 16400)
     command(root, "verify", success=False, **settings)
     with server(str(root), **settings) as (client, _):
+        defaults.check(client, bucket)
         try:
             client.get_object(**obj)["Body"].read()
             raise AssertionError("corrupted ciphertext was returned")

@@ -70,7 +70,8 @@ export KOOLER_SSE_KEY_FILE=/run/secrets/kooler-sse
 Keep a durable recovery copy in your secret manager before using the key.
 Mount the same 32 raw bytes for every process using this directory, including
 backup, restore and replication. In Helm, set `encryptionSecret` to a Secret
-whose `key` entry contains these bytes. Each replica may use its own key.
+whose `key` entry contains these bytes. All Raft voters need the same key.
+Independent standalone S3 mirrors may use their own keys.
 Always use HTTPS for replication: the sender decrypts and the destination
 applies its own storage configuration. Require encryption on each node.
 
@@ -97,6 +98,29 @@ master key to derive a per-file key. OpenSSL AES-256-GCM authenticates
 separate reserved nonce authenticates the metadata. A corrupt record aborts
 the read; clients must check that the entire response arrived. This format
 still requires independent security review.
+
+### Bucket encryption defaults
+
+On `main`, configure the storage key above before using `PutBucketEncryption`.
+This example sets the AES256 rule and denies uploads that request customer
+keys. It uses an AWS CLI version with `BlockedEncryptionTypes` support.
+
+```sh
+aws --endpoint-url http://localhost:9000 s3api put-bucket-encryption \
+  --bucket photos --server-side-encryption-configuration \
+  '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"},"BlockedEncryptionTypes":{"EncryptionType":["SSE-C"]}}]}'
+aws --endpoint-url http://localhost:9000 s3api get-bucket-encryption --bucket photos
+```
+
+GET requires `s3:GetEncryptionConfiguration`. PUT and DELETE require
+`s3:PutEncryptionConfiguration`. Raft replicates the rule and backups
+include it. A rule change affects new writes only. Deleting the rule
+restores the server-wide AES256 default, including for future uploads.
+
+Without a storage key, GET returns `404 ServerSideEncryptionConfigurationNotFoundError`
+and PUT returns `501 NotImplemented`. KMS and S3 Bucket Keys are unsupported.
+Blocking SSE-C returns `403 AccessDenied` on customer-key uploads. Setting
+the block to `NONE` leaves SSE-C unsupported (`501`).
 
 ## Access and maintenance
 

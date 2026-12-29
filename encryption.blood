@@ -11,9 +11,18 @@ fn check_store_key(base: str, initialize: bool) needs { std.sys.Fs, std.sys.Stdi
             std.sys.Stdio.eprintln("Kooler: missing or incorrect storage encryption key")
             fail std.sys.io(.Invalid, marker)
         }
-    } else if initialize && status == 1 {
-        std.sys.write_text(marker, std.enc.hex_str(id))?
-        sync_dir(base)?
+    } else if initialize {
+        // A restored bucket rule must never silently fall back to plaintext
+        // or be rebound to a different key if the store marker was lost.
+        for entry in std.sys.Fs.list(base)? {
+            if entry.kind==.Dir && valid_bucket(entry.name) && std.sys.Fs.exists("$base/${entry.name}/.encryption")? {
+                fail std.sys.io(.Invalid,marker)
+            }
+        }
+        if status==1 {
+            std.sys.write_text(marker, std.enc.hex_str(id))?
+            sync_dir(base)?
+        }
     }
 }
 

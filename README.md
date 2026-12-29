@@ -317,6 +317,8 @@ deletes in `0.9.0`.**
   Range reads omit the whole-object checksum. Objects completed before this
   feature retain their original metadata.
 - Server-side encryption with a locally managed key and `AES256` responses.
+  On `main`, [bucket encryption rules](OPERATIONS.md#bucket-encryption-defaults)
+  can block SSE-C uploads. Deleting a rule keeps the storage key active.
   Bucket policies for authenticated principals support explicit denies, exact or
   trailing-wildcard resources, and secure transport conditions.
   No KMS, SSE-C, general IAM, anonymous access or live erasure coding.

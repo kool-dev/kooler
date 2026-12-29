@@ -31,6 +31,10 @@ tag identifies a build; production readiness requires the checks below.
 - [x] Pass 283 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
   and 18 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
+- [x] [Configure AES256 bucket defaults](tests/encryption_test.py). Verify
+  encrypted staging, rejection of unsupported rules and SSE-C blocking.
+  [HA tests](tests/ha_test.py) cover leader loss, minority refusal,
+  encrypted writes after rule deletion and restoration at commit 253.
 - [x] [Test bucket ownership controls](tests/ownership_test.py) and ACL
   enforcement. Added Ceph's ownership deletion case. Two Ceph cases
   require `private` object ACLs on new buckets; their response header and

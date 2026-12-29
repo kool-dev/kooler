@@ -1,5 +1,8 @@
+import os
 import tempfile
+from pathlib import Path
 
+import bucket_encryption_test as defaults
 import requests
 from s3 import bucket, server
 
@@ -55,4 +58,30 @@ with tempfile.TemporaryDirectory() as data, server(data) as (client, _):
         client.get_object(Bucket=bucket, Key="uploads/photo")["Body"].read() == b"12345"
     )
     assert client.list_objects_v2(Bucket=bucket)["KeyCount"] == 1
-print("Presigned POST passed")
+with tempfile.TemporaryDirectory() as tmp:
+    key = Path(tmp, "key")
+    key.write_bytes(os.urandom(32))
+    with server(str(Path(tmp, "store")), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
+        client.create_bucket(Bucket=bucket)
+        defaults.configure(client, bucket)
+        for fields, status in [
+            ({}, 204),
+            ({"x-amz-server-side-encryption-customer-algorithm": "AES256"}, 403),
+        ]:
+            signed = client.generate_presigned_post(
+                bucket, "photo", Fields=fields, Conditions=[fields] if fields else []
+            )
+            response = requests.post(
+                signed["url"],
+                data=signed["fields"],
+                files={"file": ("photo", b"post")},
+                timeout=5,
+            )
+            assert response.status_code == status, response.text
+            if status == 204:
+                assert response.headers["x-amz-server-side-encryption"] == "AES256"
+        assert (
+            client.head_object(Bucket=bucket, Key="photo")["ServerSideEncryption"]
+            == "AES256"
+        )
+print("Presigned POST and default encryption passed")

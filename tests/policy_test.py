@@ -44,6 +44,22 @@ with tempfile.TemporaryDirectory() as data:
         denied(lambda: app.get_object(**open_obj))
         denied(lambda: app.get_bucket_cors(Bucket="other-bucket"))
         denied(lambda: app.get_public_access_block(Bucket="other-bucket"))
+        denied(lambda: app.get_bucket_encryption(Bucket="other-bucket"))
+        denied(lambda: app.delete_bucket_encryption(Bucket="other-bucket"))
+        denied(
+            lambda: app.put_bucket_encryption(
+                Bucket="other-bucket",
+                ServerSideEncryptionConfiguration={
+                    "Rules": [
+                        {
+                            "ApplyServerSideEncryptionByDefault": {
+                                "SSEAlgorithm": "AES256"
+                            }
+                        }
+                    ]
+                },
+            )
+        )
         denied(lambda: app.get_bucket_ownership_controls(Bucket="other-bucket"))
         denied(lambda: app.delete_bucket_ownership_controls(Bucket="other-bucket"))
         denied(
@@ -91,6 +107,19 @@ with tempfile.TemporaryDirectory() as data:
             "Condition": {"Bool": {"aws:SecureTransport": "false"}},
         }
         policy = {"Version": "2012-10-17", "Statement": [allow, deny, secure]}
+        read_encryption = {
+            **allow,
+            "Action": "s3:GetEncryptionConfiguration",
+            "Resource": arn,
+        }
+        admin.put_bucket_policy(
+            Bucket=bucket, Policy=json.dumps({**policy, "Statement": [read_encryption]})
+        )
+        denied(
+            lambda: app.get_bucket_encryption(Bucket=bucket),
+            "ServerSideEncryptionConfigurationNotFoundError",
+        )
+        denied(lambda: app.delete_bucket_encryption(Bucket=bucket))
         denied(lambda: app.get_bucket_policy_status(Bucket=bucket))
         status_grant = {**allow, "Action": "s3:GetBucketPolicyStatus", "Resource": arn}
         admin.put_bucket_policy(

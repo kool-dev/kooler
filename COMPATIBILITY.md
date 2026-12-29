@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -46,9 +46,9 @@ before switching to a newer build.
 | GetPublicAccessBlock | Core | Returns all four bucket settings or `NoSuchPublicAccessBlockConfiguration`. |
 | PutPublicAccessBlock | Partial | Replaces all four flags. Public ACLs and wildcard grants remain unavailable even if blocking is disabled. See [enforcement](OPERATIONS.md#bucket-public-access-block). |
 | DeletePublicAccessBlock | Core | Idempotent. Leaves the bucket private. |
-| GetBucketEncryption | Partial | Reports server-wide local AES256 encryption when configured. |
-| PutBucketEncryption | No | Configure `KOOLER_SSE_KEY_FILE` outside S3. |
-| DeleteBucketEncryption | No | No per-bucket encryption switch. |
+| GetBucketEncryption | Core | Reports the bucket rule, inherited AES256 default or `ServerSideEncryptionConfigurationNotFoundError`. |
+| PutBucketEncryption | Partial | One [AES256 rule](OPERATIONS.md#bucket-encryption-defaults) with a configured storage key. Supports blocking SSE-C. No KMS or S3 Bucket Keys. |
+| DeleteBucketEncryption | Core | Idempotently restores the installation default. Encrypted stores continue encrypting new objects. |
 
 ## Objects and multipart uploads
 

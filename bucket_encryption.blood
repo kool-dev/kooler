@@ -1,0 +1,98 @@
+namespace kooler
+
+struct EncryptionRule {
+    algorithm: str = ""
+    bucket_key: str = ""
+    blocked: str = ""
+    kms: bool = false
+}
+
+fn encryption_rule(body: [u8]) -> EncryptionRule fails { std.Malformed } {
+    let rule = EncryptionRule {}
+    let seen = Set.new<str>()
+    for field in elements(body,"ServerSideEncryptionConfiguration")? {
+        if !seen.insert(field.name.clone()) { fail std.Malformed { at:0 } }
+        let value = field.value.trim()
+        if field.name=="ServerSideEncryptionConfiguration/Rule/ApplyServerSideEncryptionByDefault/SSEAlgorithm" {
+            rule.algorithm = value.clone()
+        } else if field.name=="ServerSideEncryptionConfiguration/Rule/ApplyServerSideEncryptionByDefault/KMSMasterKeyID" {
+            rule.kms = true
+        } else if field.name=="ServerSideEncryptionConfiguration/Rule/BucketKeyEnabled" {
+            if value!="false" && value!="true" { fail std.Malformed { at:0 } }
+            rule.bucket_key = value.clone()
+        } else if field.name=="ServerSideEncryptionConfiguration/Rule/BlockedEncryptionTypes/EncryptionType" {
+            if value!="SSE-C" && value!="NONE" { fail std.Malformed { at:0 } }
+            rule.blocked = value.clone()
+        } else if field.name=="ServerSideEncryptionConfiguration/Rule/BlockedEncryptionTypes" {
+            if !value.is_empty() || rule.blocked.is_empty() { fail std.Malformed { at:0 } }
+        } else if !value.is_empty() || (field.name!="ServerSideEncryptionConfiguration" &&
+            field.name!="ServerSideEncryptionConfiguration/Rule" &&
+            field.name!="ServerSideEncryptionConfiguration/Rule/ApplyServerSideEncryptionByDefault") {
+            fail std.Malformed { at:0 }
+        }
+    }
+    if rule.algorithm.is_empty() { fail std.Malformed { at:0 } }
+    rule
+}
+
+fn encryption_xml(rule: EncryptionRule) -> str {
+    let out = "<ServerSideEncryptionConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault>"
+    if rule.bucket_key=="false" { out.push("<BucketKeyEnabled>false</BucketKeyEnabled>") }
+    if !rule.blocked.is_empty() {
+        out.push("<BlockedEncryptionTypes><EncryptionType>${rule.blocked}</EncryptionType></BlockedEncryptionTypes>")
+    }
+    out.push("</Rule></ServerSideEncryptionConfiguration>")
+    out
+}
+
+fn stored_encryption(dir: str) -> EncryptionRule needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed } {
+    let path = "$dir/.encryption"
+    if !std.sys.Fs.exists(path)? { return EncryptionRule { algorithm:"AES256" } }
+    let rule = encryption_rule(std.sys.Fs.read_text(path)?)?
+    if Native.encrypted()!=1 || rule.algorithm!="AES256" || rule.kms || rule.bucket_key=="true" {
+        fail std.sys.io(.Invalid,path)
+    }
+    rule
+}
+
+fn bucket_encryption(req: http.Request, dir: str) -> http.Response
+    needs { std.sys.Fs, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path = "$dir/.encryption"
+    if req.method()==.Get {
+        if Native.encrypted()!=1 { return error_response(404,"ServerSideEncryptionConfigurationNotFoundError") }
+        return xml(encryption_xml(stored_encryption(dir)?))
+    }
+    if req.method()==.Put {
+        let .Some(rule) = (try encryption_rule(req.body_bytes())).ok() else { return error_response(400,"MalformedXML") }
+        if rule.algorithm!="AES256" || rule.kms || rule.bucket_key=="true" || Native.encrypted()!=1 {
+            return error_response(501,"NotImplemented")
+        }
+        raft_write(dir,".encryption",encryption_xml(rule))?
+        changed(path)?
+        return http.Response.empty(200)
+    }
+    if req.method()!=.Delete { return error_response(405,"MethodNotAllowed") }
+    if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+        changed(path)?
+        sync_dir(dir)?
+    }
+    http.Response.no_content()
+}
+
+// The storage key already encrypts every stage and publication. Only
+// requests for customer keys need a rule lookup on the object write path.
+fn encryption_rejection(dir: str, name: str, writing: bool) -> http.Response
+    needs { Native, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if writing && name.starts_with("x-amz-server-side-encryption-customer-") &&
+        stored_encryption(dir)?.blocked=="SSE-C" {
+        return error_response(403,"AccessDenied")
+    }
+    error_response(501,"NotImplemented")
+}
+
+test "bucket encryption requires one complete rule" {
+    assert (try encryption_rule("<ServerSideEncryptionConfiguration><Rule/></ServerSideEncryptionConfiguration>")).is_err()
+    assert (try encryption_rule("<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule><Rule/></ServerSideEncryptionConfiguration>")).is_err()
+}

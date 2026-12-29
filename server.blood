@@ -334,6 +334,22 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         audit_request(req, bucket, target, ctx.access, 403, 0, 0)
         return send_reply(peer, error_response(403, "AccessDenied"), head_only)?
     }
+    let headers = header_names(req)
+    // Never stage plaintext for a request that explicitly requires SSE.
+    if stream && Native.encrypted()!=1 {
+        for name in headers {
+            if name.starts_with("x-amz-server-side-encryption") {
+                audit_request(req,bucket,target,ctx.access,501,0,0)
+                return send_reply(peer,error_response(501,"NotImplemented"),false)?
+            }
+        }
+        for name in params.keys_view() {
+            if name.starts_with("x-amz-server-side-encryption") {
+                audit_request(req,bucket,target,ctx.access,501,0,0)
+                return send_reply(peer,error_response(501,"NotImplemented"),false)?
+            }
+        }
+    }
     let out: Option<std.os.Fd> = if stream {
         let .Some(file) = (try new_stage(stage)).ok() else {
             return send_reply(peer, error_response(500, "InternalError"), head_only)?
@@ -386,7 +402,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         }
     }
     let checked = if profile { Native.millis() } else { 0u64 }
-    let reply = handle(req, bucket, params, mut transfer)
+    let reply = handle(req, bucket, headers, params, mut transfer)
     let handled = if profile { Native.millis() } else { 0u64 }
     if cluster_write {
         if reply.status>=500 || !barrier("publish") {
