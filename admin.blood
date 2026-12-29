@@ -19,7 +19,7 @@ fn inspect_store(verify: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, N
     let base = root()
     let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
-    std.sys.Fs.lock(lock, .Shared)?
+    std.sys.Fs.lock(lock, .Exclusive)?
     let objects = 0u64
     let bytes = 0u64
     let buckets = 0u64
@@ -57,9 +57,11 @@ fn probe(port: u16) needs { std.sys.Net, std.sys.Stdio, Native } fails { std.sys
     let peer = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
     defer { let _ = try std.sys.Net.close(move peer) }
     Native.timeouts(peer.borrow().raw_fd())
-    std.sys.Net.send(peer, "GET /.kooler/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+    defer Native.tls_close()
+    if Native.tls_probe(peer.borrow().raw_fd()) < 0 { fail std.sys.io(.Invalid, "TLS readiness") }
+    send_bytes(peer, "GET /.kooler/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
     let buf = std.bytes.Bytes.new()
-    while buf.len() < 12 && std.sys.Net.recv_upto(peer, mut buf, 1024)? > 0 {}
+    while buf.len() < 12 && receive(peer, mut buf)? {}
     if !(buf.to_str() ?? "").starts_with("HTTP/1.1 200") { fail std.sys.io(.Invalid, "readiness") }
     std.sys.Stdio.write_out("ready\n")?
 }
@@ -67,6 +69,7 @@ fn probe(port: u16) needs { std.sys.Net, std.sys.Stdio, Native } fails { std.sys
 fn metrics() -> http.Response needs { Native } {
     let names: Vec<str> = ["connections", "closed", "http_4xx", "http_5xx", "io_errors", "received_bytes", "sent_object_bytes"]
     let text = ""
+    text.push("# TYPE kooler_replication_pending gauge\nkooler_replication_pending ${Native.backlog()}\n")
     for i in 0..names.len() {
         let metric = "kooler_${names[i]}_total"
         text.push("# TYPE $metric counter\n$metric ${Native.count(i, 0)}\n")

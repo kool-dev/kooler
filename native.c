@@ -66,13 +66,14 @@ int ko_readable(int fd, int ms) {
 static _Atomic uint64_t *counters;
 // Start before any threads. The parent alone owns supervision; each child
 // inherits the listening socket and the data-directory ownership lock.
-int ko_workers(void) {
+int ko_workers(int count) {
+    if (count < 1 || count > 128) return -1;
     counters = mmap(NULL, 8 * sizeof *counters, PROT_READ | PROT_WRITE,
                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (counters == MAP_FAILED) return -1;
-    pid_t children[8] = {0}, parent = getpid();
+    pid_t children[128] = {0}, parent = getpid();
     int failed = 0;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < count; i++) {
         pid_t pid = fork();
         if (pid < 0) { failed = 1; break; }
         if (!pid) {
@@ -85,16 +86,16 @@ int ko_workers(void) {
     while (!stopping && !failed) {
         pid_t dead = waitpid(-1, NULL, WNOHANG);
         if (dead > 0) {
-            for (int i = 0; i < 8; i++) if (children[i] == dead) children[i] = 0;
+            for (int i = 0; i < count; i++) if (children[i] == dead) children[i] = 0;
             failed = !stopping;
             break;
         }
         usleep(50000);
     }
-    for (int i = 0; i < 8; i++) if (children[i]) kill(children[i], SIGTERM);
-    for (int i = 0; i < 8; i++) if (children[i])
+    for (int i = 0; i < count; i++) if (children[i]) kill(children[i], SIGTERM);
+    for (int i = 0; i < count; i++) if (children[i])
         while (waitpid(children[i], NULL, 0) < 0 && errno == EINTR) {}
-    return failed ? -1 : 8;
+    return failed ? -1 : count;
 }
 void ko_timeouts(int fd) {
     struct timeval timeout = { .tv_sec = 15 };

@@ -43,10 +43,12 @@ def server(directory, *, processes=None, **extra):
                     break
             except OSError:
                 time.sleep(0.02)
-        url = f"http://127.0.0.1:{port}"
+        tls = extra.get("KOOLER_TLS_CERT")
+        url = f"{'https' if tls else 'http'}://127.0.0.1:{port}"
         client = boto3.client(
             "s3",
             endpoint_url=url,
+            verify=tls or True,
             region_name="us-east-1",
             aws_access_key_id="local",
             aws_secret_access_key="test-secret",

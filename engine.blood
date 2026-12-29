@@ -1,11 +1,35 @@
 namespace kooler
 
 shareable extern service Native {
+    fn seed(id: [u8]) -> i32 = "ko_seed"
+    fn changes(after: u64, mut out: [u8]) -> i32 = "ko_changes"
+    fn ack(seq: u64) -> i32 = "ko_ack"
+    fn ack_key(b: [u8], k: [u8]) -> i32 = "ko_ack_key"
+    fn backlog() -> i64 = "ko_backlog"
+    fn transfer(method: [u8], url: [u8], auth: [u8], headers: [u8], fd: i32, start: u64, len: u64) -> i32 = "ko_transfer"
+    fn tls_init() -> i32 = "ko_tls_init"
+    fn tls_accept(fd: i32) -> i32 = "ko_tls_accept"
+    fn tls_probe(fd: i32) -> i32 = "ko_tls_probe"
+    fn tls_active() -> i32 = "ko_tls_active"
+    fn tls_close() = "ko_tls_close"
+    fn tls_pending() -> i32 = "ko_tls_pending"
+    fn tls_recv(mut bytes: [u8]) -> i32 = "ko_tls_recv"
+    fn tls_send(bytes: [u8]) -> i32 = "ko_tls_send"
+    fn catalog(path: [u8], quota: u64, setup: i32) -> i32 = "ko_catalog"
+    fn catalog_close() = "ko_catalog_close"
+    fn rebuild(start: i32) -> i32 = "ko_rebuild"
+    fn reserve(bucket: [u8], key: [u8], bytes: u64) -> i32 = "ko_reserve"
+    fn record(bucket: [u8], key: [u8], meta: [u8], bytes: u64, rebuilding: i32) -> i32 = "ko_record"
+    fn scan(bucket: [u8], prefix: [u8], after: [u8]) -> i32 = "ko_scan"
+    fn skip(bucket: [u8], prefix: [u8]) -> i32 = "ko_skip"
+    fn next(mut out: [u8]) -> i32 = "ko_next"
+    fn end_scan() = "ko_end_scan"
+    fn free(fd: i32) -> u64 = "ko_free"
     fn private_files() = "ko_private_files"
     fn crc64(previous: u64, bytes: [u8]) -> u64 = "ko_crc64"
     fn md5(fd: i32, offset: u64, size: u64, mut result: [u8]) -> i32 = "ko_md5"
     fn signals() = "ko_signals"
-    fn workers() -> i32 = "ko_workers"
+    fn workers(count: i32) -> i32 = "ko_workers"
     fn timeouts(fd: i32) = "ko_timeouts"
     fn stopping() -> i32 = "ko_stopping"
     fn readable(fd: i32, ms: i32) -> i32 = "ko_readable"
@@ -60,7 +84,7 @@ fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native } fails 
 
 // Keep the existing JSON-line format. Reserve the first 16 KiB for metadata;
 // legacy objects still locate their payload by subtracting size from file length.
-fn publish(stage: str, path: str, meta: Metadata) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn publish(stage: str, path: str, meta: Metadata) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let header = std.json.encode(meta)
     if header.len() >= 16384 { return error_response(400, "MetadataTooLarge") }
     let file = std.sys.Fs.open(stage, .ReadWriteNoFollow)?
@@ -68,9 +92,59 @@ fn publish(stage: str, path: str, meta: Metadata) -> http.Response needs { std.s
     if std.sys.Fs.size(file)? != 16384 + meta.size { return error_response(500, "InternalError") }
     let _ = std.sys.Fs.write_at(file, 0, "$header\n")?
     std.sys.Fs.sync(file, .Stable)?
+    let folder = std.path.parent(path) ?? "."
+    let bucket = leaf(folder)
+    if path.ends_with(".obj") {
+        let ok = Native.reserve(bucket, meta.key, meta.size)
+        if ok == 0 { return error_response(403, "QuotaExceeded") }
+        if ok < 0 { fail std.sys.io(.Invalid, "catalog reservation") }
+    }
     std.sys.Fs.rename(stage, path)?
-    sync_dir(std.path.parent(path) ?? ".")?
+    sync_dir(folder)?
+    if path.ends_with(".obj") && Native.record(bucket, meta.key, header, meta.size, 0) != 1 {
+        fail std.sys.io(.Invalid, "catalog update")
+    }
     http.Response.empty(200).with_header("ETag", meta.etag)
+}
+
+fn leaf(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len()-1].clone()
+}
+
+fn erase(dir: str, key: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let path = object_path(dir, key)
+    if !std.sys.Fs.exists(path)? { return }
+    let bucket = leaf(dir)
+    if Native.reserve(bucket, key, 0) != 1 { fail std.sys.io(.Invalid, "catalog reservation") }
+    std.sys.Fs.remove(path)?
+    sync_dir(dir)?
+    if Native.record(bucket, key, "", 0, 0) != 1 { fail std.sys.io(.Invalid, "catalog delete") }
+}
+
+fn prepare_catalog(base: str, force: bool) needs { std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let status = Native.catalog("$base/.catalog.sqlite", 0, 1)
+    defer Native.catalog_close()
+    if status < 0 { fail std.sys.io(.Invalid, "open catalog") }
+    if status == 0 && !force { return }
+    if Native.rebuild(1) != 1 { fail std.sys.io(.Invalid, "start rebuild") }
+    for dir in std.sys.Fs.list(base)? {
+        if dir.kind != .Dir || !valid_bucket(dir.name) { continue }
+        let folder = "$base/${dir.name}"
+        if !std.sys.Fs.exists("$folder/.created")? { continue }
+        for item in std.sys.Fs.list(folder)? {
+            if !item.name.ends_with(".obj") { continue }
+            let path = "$folder/${item.name}"
+            let meta = metadata(path)?
+            if object_path(folder, meta.key) != path ||
+                Native.record(dir.name, meta.key, std.json.encode(meta), meta.size, 1) != 1 {
+                fail std.sys.io(.Invalid, path)
+            }
+        }
+    }
+    if Native.rebuild(0) != 1 { fail std.sys.io(.Invalid, "commit rebuild") }
+    std.sys.Stdio.eprintln("Kooler: catalog rebuilt")
 }
 
 fn append_range(src: str, dest: std.os.Fd, start: u64, length: u64, expected: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {

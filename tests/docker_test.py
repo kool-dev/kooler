@@ -31,6 +31,8 @@ cmd = [
 proc = subprocess.Popen(cmd, env=env, stderr=subprocess.PIPE, text=True)
 try:
     line = proc.stderr.readline()
+    if "catalog rebuilt" in line:
+        line = proc.stderr.readline()
     assert "Kooler: http" in line, line
     subprocess.run(["docker", "exec", name, "/kooler", "health"], check=True)
     endpoint = subprocess.check_output(

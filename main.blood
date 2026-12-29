@@ -100,8 +100,14 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         for c in key.chars() {
             if c < 32 || c == 65534 || c == 65535 { return error_response(400, "InvalidObjectName") }
         }
-        if multi { return multipart(req, dir, bucket, key, params, transfer)? }
-        let response = object(req, base, dir, key, mut transfer)?
+        let response = if multi { multipart(req, dir, bucket, key, params, transfer)? }
+            else { object(req, base, dir, key, mut transfer)? }
+        let committed = if multi { method == .Post && params.contains("uploadId") && !params.contains("uploads") }
+            else { method == .Put || method == .Delete }
+        if committed && response.status < 300 && !acknowledge(bucket, key)? {
+            return error_response(503, "ServiceUnavailable")
+        }
+        if multi { return response }
         if method == .Get && (response.status == 200 || response.status == 206) {
             let overrides: Vec<str> = ["content-disposition", "content-language", "content-encoding", "cache-control", "expires"]
             for header in overrides {
@@ -122,7 +128,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if method == .Head { return http.Response.empty(200).with_header("x-amz-bucket-region", "us-east-1") }
     if method == .Get {
         if params.contains("location") { return xml("<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>") }
-        return listing(dir, bucket, params)?
+        return listing(bucket, params)?
     }
     if method == .Delete {
         if std.sys.Fs.list(dir)?.len() != 1 { return error_response(409, "BucketNotEmpty") }
@@ -167,7 +173,15 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
         let port = std.num.parse_u64(std.sys.Env.var("KOOLER_PORT") ?? "9000")?
         if port == 0 || port > 65535 || root().is_empty() { fail std.Malformed { at: 0 } }
         if !args.is_empty() && args[0] != "serve" {
+            if args[0] == "replicate" { return replicate(args.len() > 1 && args[1] == "--once")? }
+            if args[0].starts_with("user-") { return manage_users(args)? }
             if args[0] == "health" { return probe(port.to_u16())? }
+            if args[0] == "reindex" {
+                let owner = std.sys.Fs.open("${root()}/.owner", .ReadWriteCreateNoFollow)?
+                defer close_file(move owner)
+                std.sys.Fs.lock(owner, .ExclusiveNonBlocking)?
+                return prepare_catalog(root(), true)?
+            }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
             std.sys.Stdio.write_out("kooler 0.2.0\nUsage: kooler [serve | health | stats | verify | --help | --version]\n")?
             if args[0] != "--help" && args[0] != "--version" { fail std.Malformed { at: 0 } }

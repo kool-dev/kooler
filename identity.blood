@@ -1,0 +1,149 @@
+namespace kooler
+
+// A deliberately small IAM policy grammar: arrays of exact names or single
+// trailing wildcards. Unrecognized actions are never granted implicitly.
+@derive(std.Json)
+struct Statement {
+    Effect: str
+    Action: Vec<str>
+    Resource: Vec<str>
+}
+
+@derive(std.Json)
+struct Identity {
+    access: str
+    secret: str
+    token: str = ""
+    expires: i64 = 0
+    Statement: Vec<Statement>
+}
+
+fn matches(pattern: str, value: str) -> bool {
+    if pattern.ends_with("*") { return value.starts_with(pattern[0..pattern.len()-1]) }
+    pattern == value
+}
+
+fn permits(statements: Vec<Statement>, action: str, resource: str) -> bool {
+    if action.is_empty() { return false }
+    let allow = false
+    for rule in statements {
+        let act = false
+        let target = false
+        for pattern in rule.Action { if matches(pattern, action) { act = true } }
+        for pattern in rule.Resource { if matches(pattern, resource) { target = true } }
+        if act && target {
+            if rule.Effect != "Allow" { return false }
+            allow = true
+        }
+    }
+    allow
+}
+
+fn allowed_request(user: Identity, req: http.Request, q: Map<str, str>) -> bool needs { std.sys.Env } {
+    let path = request_path(req) ?? ""
+    if path == "/" { return req.method() == .Get && permits(user.Statement, "s3:ListAllMyBuckets", "*") }
+    if !path.starts_with("/") || path.starts_with("/.kooler/") { return false }
+    let end = path.find_from("/", 1) ?? path.len()
+    let bucket = path[1..end].clone()
+    if !valid_bucket(bucket) { return false }
+    let has_key = end+1 < path.len()
+    let arn = if has_key { "arn:aws:s3:::${path[1..path.len()]}" } else { "arn:aws:s3:::$bucket" }
+    if req.header("x-amz-copy-source") is .Some(raw) {
+        let .Some(value) = (try std.enc.percent_decode_bytes(raw)).ok() else { return false }
+        let source = std.text.from_utf8(value) ?? ""
+        let start = if source.starts_with("/") { 1u64 } else { 0u64 }
+        if !permits(user.Statement, "s3:GetObject", "arn:aws:s3:::${source[start..source.len()]}") { return false }
+    }
+    if q.contains("delete") { return false }
+    let action = if has_key {
+        match req.method() {
+            .Get => if q.contains("uploadId") { "s3:ListMultipartUploadParts" } else { "s3:GetObject" },
+            .Head => "s3:GetObject",
+            .Put => "s3:PutObject",
+            .Post => "s3:PutObject",
+            .Delete => if q.contains("uploadId") { "s3:AbortMultipartUpload" } else { "s3:DeleteObject" },
+            _ => "",
+        }
+    } else {
+        match req.method() {
+            .Get => if q.contains("location") { "s3:GetBucketLocation" }
+                else if q.contains("uploads") { "s3:ListBucketMultipartUploads" } else { "s3:ListBucket" },
+            .Head => "s3:ListBucket",
+            .Put => "s3:CreateBucket",
+            .Delete => "s3:DeleteBucket",
+            _ => "",
+        }
+    }
+    permits(user.Statement, action, arn)
+}
+
+fn identities() -> Vec<Identity> needs { std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = "${root()}/.users.json"
+    if !std.sys.Fs.exists(path)? { return [] }
+    let data = std.sys.Fs.read_text(path)?
+    if data.contains("\"Condition\"") || data.contains("\"NotResource\"") || data.contains("\"NotAction\"") {
+        fail std.Malformed { at: 0 }
+    }
+    std.json.decode<Vec<Identity>>(data)?
+}
+
+fn request_secret(access: str, req: http.Request, q: Map<str, str>) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let token = req.header("x-amz-security-token") ?? (q.get("X-Amz-Security-Token") ?? "")
+    if access == access_key() && token.is_empty() { return secret_key() }
+    let users = identities() ?? []
+    for user in users {
+        if user.access != access || user.secret.is_empty() || !std.crypto.ct_eq(token, user.token) { continue }
+        if user.expires != 0 && std.sys.Clock.wall().ns / 1000000000 >= user.expires { return "" }
+        if allowed_request(user, req, q) { return user.secret.clone() }
+    }
+    ""
+}
+
+fn manage_users(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let lock = std.sys.Fs.open("${root()}/.users.lock", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    let users = identities()?
+    if args[0] == "user-list" {
+        for user in users { std.sys.Stdio.write_out("${user.access}\texpires=${user.expires}\n")? }
+        return
+    }
+    if args.len() < 2 || args[1].is_empty() || args[1].contains("/") || args[1] == access_key() {
+        fail std.Malformed { at: 1 }
+    }
+    let updated = Vec.new<Identity>()
+    for user in users {
+        if user.access != args[1] { updated.push(user.clone()) }
+    }
+    if args[0] == "user-remove" {
+        if users.len() == updated.len() { fail std.Malformed { at: 1 } }
+        std.sys.write_text("${root()}/.users.json", std.json.encode(updated))?
+        return
+    }
+    if args[0] != "user-add" || updated.len() != users.len() || args.len() < 4 ||
+        !valid_bucket(args[2]) || (args[3] != "read" && args[3] != "write") { fail std.Malformed { at: 2 } }
+    let arn = "arn:aws:s3:::${args[2]}"
+    let actions: Vec<str> = ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"]
+    if args[3] == "write" {
+        for action in ["s3:PutObject", "s3:DeleteObject", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload", "s3:ListBucketMultipartUploads"] {
+            actions.push(action.clone())
+        }
+    }
+    let .Some(bytes) = (try std.sys.Random.bytes(32)).ok() else { fail std.sys.io(.Invalid, "random") }
+    let user = Identity { access: args[1].clone(), secret: std.enc.hex_str(bytes),
+        Statement: [Statement { Effect: "Allow", Action: actions, Resource: [arn.clone(), "$arn/*"] }] }
+    if args.len() > 4 {
+        let seconds = std.num.parse_i64(args[4]) ?? 0
+        if seconds < 1 || seconds > 86400 { fail std.Malformed { at: 4 } }
+        let .Some(token) = (try std.sys.Random.bytes(32)).ok() else { fail std.sys.io(.Invalid, "random") }
+        user.token = std.enc.hex_str(token)
+        user.expires = std.sys.Clock.wall().ns / 1000000000 + seconds
+    }
+    let printed = std.json.encode(user)
+    updated.push(move user)
+    std.sys.write_text("${root()}/.users.json", std.json.encode(updated))?
+    std.sys.Stdio.write_out("$printed\n")?
+}

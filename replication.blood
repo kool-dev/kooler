@@ -1,0 +1,129 @@
+namespace kooler
+
+@derive(std.Json)
+struct Peer {
+    url: str
+    access: str
+    secret: str
+}
+
+@derive(std.Json)
+struct Change {
+    seq: u64
+    bucket: str
+    key: str
+}
+
+fn destinations() -> Vec<Peer> needs { std.sys.Env } fails { std.Malformed, std.json.Bad } {
+    let peers = std.json.decode<Vec<Peer>>(std.sys.Env.var("KOOLER_PEERS") ?? "[]")?
+    let seen = Set.new<str>()
+    for peer in peers {
+        if !(peer.url.starts_with("https://") || peer.url.starts_with("http://")) || peer.url.ends_with("/") ||
+            peer.url.contains("@") || peer.url.contains("?") || peer.url.contains("#") ||
+            peer.access.is_empty() || peer.secret.is_empty() || !seen.insert(peer.url.clone()) {
+            fail std.Malformed { at: 0 }
+        }
+    }
+    peers
+}
+
+// This is a single-writer acknowledgement policy. A failed quorum returns an
+// ambiguous 503 after local commit. The persistent queue still retries it.
+fn acknowledge(bucket: str, key: str) -> bool
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let quorum = std.num.parse_u64(std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1") ?? 0
+    if quorum == 1 { return true }
+    let peers = destinations() ?? []
+    if quorum < 2 || quorum > peers.len()+1 { return false }
+    let lock = std.sys.Fs.open("${root()}/.fanout", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    let change = Change { bucket: bucket.clone(), key: key.clone(), seq: 0 }
+    let count = 1u64
+    for peer in peers {
+        if deliver(peer, change) ?? false { count += 1 }
+    }
+    if count == peers.len()+1 && Native.ack_key(bucket, key) != 1 { return false }
+    count >= quorum
+}
+
+fn empty_call(peer: Peer, method: str, path: str) -> i32 needs { Native } {
+    let hash = std.enc.hex_32(std.crypto.sha256(""))
+    Native.transfer(method, "${peer.url}$path", "${peer.access}:${peer.secret}", "x-amz-content-sha256: $hash", -1, 0, 0)
+}
+
+fn deliver(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !valid_bucket(change.bucket) || change.key.is_empty() { return false }
+    let path = object_path("${root()}/${change.bucket}", change.key)
+    let remote = "/${change.bucket}/${encode(change.key).replace(".", "%2E")}"
+    if !std.sys.Fs.exists(path)? {
+        let code = empty_call(peer, "DELETE", remote)
+        return code == 204 || code == 404
+    }
+    let meta = metadata(path)?
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer close_file(move file)
+    let len = std.sys.Fs.size(file)?
+    if len < meta.size || meta.key != change.key || meta.size > 4294967295 { return false }
+    let digest = if meta.sha256.is_empty() { file_sha256(file, len-meta.size, meta.size)? } else { meta.sha256.clone() }
+    let headers = "x-amz-content-sha256: $digest\nContent-Type: ${meta.media}\n"
+    for name in meta.headers.keys_view() {
+        headers.push("$name: ${meta.headers.get(name) ?? ""}\n")
+    }
+    for attempt in 0..2 {
+        let code = Native.transfer("PUT", "${peer.url}$remote", "${peer.access}:${peer.secret}", headers,
+            file.borrow().raw_fd(), len-meta.size, meta.size)
+        if code == 200 { return true }
+        if code != 404 || attempt == 1 { return false }
+        let created = empty_call(peer, "PUT", "/${change.bucket}")
+        if created != 200 && created != 409 { return false }
+    }
+    false
+}
+
+fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base = root()
+    let peers = destinations()?
+    if peers.is_empty() { fail std.Malformed { at: 0 } }
+    let lock = std.sys.Fs.open("$base/.sender", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
+    if Native.catalog("$base/.catalog.sqlite", 0, 0) < 0 { fail std.sys.io(.Invalid, "catalog") }
+    defer Native.catalog_close()
+    let targets = ""
+    for peer in peers {
+        targets.push("${peer.url}\n")
+    }
+    if Native.seed(std.enc.hex_32(std.crypto.sha256(targets))) != 1 { fail std.sys.io(.Invalid, "seed queue") }
+    Native.signals()
+    while Native.stopping() == 0 {
+        let after = 0u64
+        let failures = 0u64
+        let buf: [u8; 8192] = [0; 8192]
+        while Native.stopping() == 0 {
+            let n = Native.changes(after, mut buf)
+            if n < 0 { fail std.sys.io(.Invalid, "read queue") }
+            if n == 0 { break }
+            let change = std.json.decode<Change>(std.text.from_utf8_slice(buf[0..n.to_u64()])?)?
+            after = change.seq
+            let fanout = std.sys.Fs.open("$base/.fanout", .ReadWriteCreateNoFollow)?
+            defer close_file(move fanout)
+            std.sys.Fs.lock(fanout, .Exclusive)?
+            let ok = true
+            for peer in peers {
+                if !(deliver(peer, change) ?? false) { ok = false }
+            }
+            if ok {
+                if Native.ack(after) != 1 { fail std.sys.io(.Invalid, "acknowledge queue") }
+            } else { failures += 1 }
+        }
+        if failures > 0 { std.sys.Stdio.eprintln("Kooler: $failures changes pending retry") }
+        if once {
+            if failures > 0 { fail std.sys.io(.Invalid, "replication") }
+            return
+        }
+        std.sys.Clock.sleep(std.time.seconds(if failures > 0 { 5 } else { 1 }))
+    }
+}

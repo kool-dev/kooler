@@ -54,7 +54,7 @@ fn records(body: [u8], envelope: str, item: str) -> (Vec<Map<str, str>>, bool) f
     (rows, quiet)
 }
 
-fn delete_many(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn delete_many(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native } fails { std.sys.IoError } {
     let .Some((rows, quiet)) = (try records(req.body_bytes(), "Delete", "Object")).ok()
         else { return error_response(400, "MalformedXML") }
     if rows.len() > 1000 { return error_response(400, "MalformedXML") }
@@ -64,8 +64,8 @@ fn delete_many(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs,
     let out = "<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
     for row in rows {
         let key = row.get("Key") ?? ""
-        let path = object_path(dir, key)
-        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        erase(dir, key)?
+        if !acknowledge(leaf(dir), key)? { return error_response(503, "ServiceUnavailable") }
         if !quiet { out.push("<Deleted><Key>${escape(key)}</Key></Deleted>") }
     }
     sync_dir(dir)?
@@ -132,7 +132,7 @@ fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs
 }
 
 fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, transfer: Transfer) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, _)) = (try records(req.body_bytes(), "CompleteMultipartUpload", "Part")).ok()
         else { return error_response(400, "MalformedXML") }
     let numbers = Vec.new<u64>()
@@ -186,7 +186,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: stored_headers(req) }
         let header = std.json.encode(info)
         if header.len() >= 16384 { return error_response(400, "MetadataTooLarge") }
-        let pending = "${std.path.parent(dir) ?? "."}/.staging/new-upload"
+        let pending = "${transfer.stage}.upload"
         std.sys.Fs.make_dir_all(pending)?
         std.sys.write_text("$pending/info", "$header\n")?
         std.sys.Fs.rename(pending, folder)?
