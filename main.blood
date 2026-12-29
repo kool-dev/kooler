@@ -407,6 +407,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return std.sys.Stdio.write_out("${std.json.encode(state)}\n")?
             }
             if args[0]=="gateway" && Native.member()!=0 { return gateway()? }
+            if args[0]=="apply" && epoch()>0 && root()=="/data/.work" { return apply_committed(epoch()-1)? }
             if args[0]=="member" && epoch()>0 && root()=="/data/.work" { return serve(9002)? }
             if args[0]!="health" && !args[0].starts_with("--") && std.sys.Fs.exists("${root()}/.raft")? {
                 fail std.sys.io(.Invalid,"cluster volume")

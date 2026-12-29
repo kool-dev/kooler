@@ -193,6 +193,12 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 4. HA and recovery
 
+- [x] Apply committed files to each follower's local SQLite catalog on
+  `main`. The [million-key recovery benchmark](benchmarks/README.md#ha-recovery-with-one-million-keys)
+  timed out during startup at 420 seconds on the old build. One-pass
+  reconstruction reached readiness in 314.01 seconds. Warm failover took
+  10.10 seconds. [KinD](tests/ha_test.py) verified 23 versions across
+  partition and restart, then restored commit 359 on three fresh volumes.
 - [x] Reproduce a 45-second replacement election timeout with controlled
   election timing. [Blood regressions](election_tests.blood) cover a paused
   leader, a lost ballot and a higher term. On `main`, the same replay

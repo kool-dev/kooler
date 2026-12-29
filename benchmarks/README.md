@@ -23,6 +23,41 @@ and end, or failure of the voters to converge. Only use results from a
 successful run. `make` also prints build messages; `--output` saves just
 the settings and measurements.
 
+## HA recovery with one million keys
+
+On `main`, run the [recovery benchmark](../tests/recovery_bench.py) on a
+disposable Linux host. Allow at least 30 GiB free in the checkout and
+room for several million directory entries. Cleanup can take minutes.
+
+```sh
+make image
+uv run --with boto3 python tests/recovery_bench.py
+```
+
+One Docker run on Btrfs used three voters with two workers each. The
+synthetic checkpoint contained a million distinct zero-byte objects in
+one bucket. The voters shared immutable fixture inodes on one host.
+Each had its own Raft state, working tree and SQLite database.
+
+| Phase | Time to readiness | Peak anonymous memory | Peak total memory |
+| --- | ---: | ---: | ---: |
+| Cold recovery, three voters | 314.01 s | 461.6 MiB | 5081.1 MiB |
+| Leader paused, two surviving voters | 10.10 s | 5.7 MiB | 1518.8 MiB |
+
+The cold timer starts after container setup, so it excludes some startup
+work. Each voter spent 313.1–313.5 seconds installing checkpoint files,
+including approximately 228 seconds reading headers, validating keys
+and building SQLite rows. The driver sampled aggregate cgroup memory
+roughly every 100 ms. Total memory includes kernel charges and file cache.
+
+Before pausing the leader, the driver created, overwrote and deleted keys,
+then checked both followers for exactly one million rows and six bytes of
+usage. The new leader committed its election entry at 9.77 seconds and
+served the updated data without a full rebuild. The driver checked signed
+HEAD, LIST and GET requests. This single run measures warm promotion
+after both followers caught up. It doesn't measure a million uploads,
+full listing throughput, checkpoint creation or independent disk latency.
+
 ## First baseline
 
 See the [HA write profile](ha-writes.md) and the

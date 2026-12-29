@@ -192,25 +192,26 @@ fn committed_paths(state: HardState) -> Map<str,str> needs { std.sys.Fs }
     paths
 }
 
-fn materialize(state: HardState, checkpoint: bool) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn install_file(name: str, src: str) needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    let target = "/data/.work/$name"
+    std.sys.Fs.make_dir_all(std.path.parent(target) ?? "/data/.work")?
+    if name.ends_with(".obj") || name.ends_with(".ver") || name.contains("/upload-") {
+        if Native.link(src,target) != 1 { fail std.sys.io(.Invalid,target) }
+    } else { let _ = std.sys.Fs.copy_file_with(src,target,std.sys.CopyOptions {})? }
+}
+
+fn build_checkpoint(state: HardState) needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let paths = committed_paths(state)?
     let entry = LogEntry { epoch: log_term(state,state.commit)? }
-    if checkpoint { begin_entry()? }
-    else {
-        std.sys.Fs.remove_tree("/data/.work")?
-        std.sys.Fs.make_dir_all("/data/.work")?
-    }
+    begin_entry()?
     for name in paths.keys_view() {
         let src = paths.get(name) ?? ""
-        let target = if checkpoint { "/data/.raft/tmp/${entry.files.len()}" } else { "/data/.work/$name" }
-        if !checkpoint { std.sys.Fs.make_dir_all(std.path.parent(target) ?? "/data/.work")? }
-        if checkpoint || name.ends_with(".obj") || name.ends_with(".ver") || name.contains("/upload-") {
-            if Native.link(src,target) != 1 { fail std.sys.io(.Invalid,target) }
-        } else { let _ = std.sys.Fs.copy_file_with(src,target,std.sys.CopyOptions {})? }
-        if checkpoint { entry.files.push(LogFile { name: name.clone(), size: std.sys.Fs.stat(src)?.len }) }
+        let target = "/data/.raft/tmp/${entry.files.len()}"
+        if Native.link(src,target) != 1 { fail std.sys.io(.Invalid,target) }
+        entry.files.push(LogFile { name: name.clone(), size: std.sys.Fs.stat(src)?.len })
     }
-    if checkpoint { seal_entry("/data/.raft/s${state.commit}",entry)? }
+    seal_entry("/data/.raft/s${state.commit}",entry)?
 }
 
 fn compact(mut state: HardState) needs { std.sys.Fs, std.sys.Stdio, Native }
@@ -222,7 +223,7 @@ fn compact(mut state: HardState) needs { std.sys.Fs, std.sys.Stdio, Native }
 fn checkpoint_log(mut state: HardState) needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if state.commit == state.base { return }
-    materialize(state,true)?
+    build_checkpoint(state)?
     let old = state.base
     state.base = state.commit
     persist(state)?

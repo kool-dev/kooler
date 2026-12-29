@@ -42,6 +42,7 @@ fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.T
     if voter.disk.learner { return }
     if voter.leader != voter.id {
         if now >= voter.deadline { campaign(mut voter)? }
+        if voter.leader != voter.id && catch_up(mut voter)? { compact(mut voter.disk)? }
         return
     }
     if voter.backend>0 && Native.alive(voter.backend)!=1 {
@@ -58,13 +59,10 @@ fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.T
         return
     }
     if voter.backend == 0 {
-        // The previous supervisor and all of its forked workers inherit this
-        // lock. Wait for the last descriptor before reusing the working path.
-        std.sys.Fs.make_dir_all("/data/.work")?
-        let owner = std.sys.Fs.open("/data/.work/.owner",.ReadWriteCreateNoFollow)?
-        defer close_file(move owner)
-        std.sys.Fs.lock(owner,.Exclusive)?
-        materialize(voter.disk,false)?
+        if !catch_up(mut voter)? { return }
+        // The writer can stage uncommitted mutations. Never reuse its tree
+        // after stepping down, even when the commit index hasn't changed.
+        voter.applied = 0
         voter.backend = Native.child("member","/data/.work",voter.disk.term)
         if voter.backend<=0 { fail std.sys.io(.Invalid,"storage process") }
         std.sys.write_text("/data/.raft/route","127.0.0.1")?
@@ -222,6 +220,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     let router = Native.child("gateway","/data",0)
     if router<=0 { fail std.sys.io(.Invalid,"gateway") }
     defer Native.reap(router)
+    defer { Native.reap(voter.builder) }
     while Native.stopping()==0 {
         if Native.alive(router)!=1 { fail std.sys.io(.Invalid,"gateway stopped") }
         tick(mut voter)?

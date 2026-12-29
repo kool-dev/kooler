@@ -131,6 +131,18 @@ other voter is ready to answer. If the ballot times out, the candidate
 tries the remaining voter. A higher term ends the campaign. The winner
 must commit an entry in its own term before it starts serving S3 requests.
 
+On `main`, each follower applies committed file changes to its own working
+directory and SQLite listing index. A separate Blood process does this
+work so the voter can still answer heartbeats. Raft replicates the files;
+the SQLite database stays local. A write can succeed before the followers
+finish indexing it. A new leader waits for its index to catch up before
+serving requests.
+
+A restarted voter rebuilds from the committed checkpoint and log. The same
+rule applies after a failed update, a gap in the log, or a leader stepping
+down with potentially uncommitted files. A cold start can take minutes
+even when a failover between running voters takes seconds.
+
 Every voter stores a full copy. For 100 GiB of live objects, plan for at
 least 100 GiB **on each voter**, plus space for history, staged uploads,
 the Raft log and recovery. Three 100 GiB volumes won't hold 300 GiB of

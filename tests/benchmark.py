@@ -75,7 +75,7 @@ def profile_summary(nodes):
 
 
 @contextmanager
-def deployment(image, ha, workers, profile):
+def deployment(image, ha, workers, profile, volumes=None):
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
     env = dict(os.environ, KOOLER_SECRET_KEY=secret)
@@ -113,8 +113,15 @@ def deployment(image, ha, workers, profile):
         for i in range(3 if ha else 1):
             name = f"{group}-{i}"
             options = []
+            if volumes:
+                volumes[i].joinpath(".raft/state").write_text(
+                    json.dumps(
+                        {"member": name, "term": 1, "base": 1, "last": 1, "commit": 1}
+                    )
+                )
+                options = ["--user", f"{os.getuid()}:{os.getgid()}"]
             if ha:
-                options = [
+                options += [
                     "--network-alias",
                     f"{name}.{group}-headless",
                     "-e",
@@ -137,7 +144,7 @@ def deployment(image, ha, workers, profile):
                 "-p",
                 "127.0.0.1::9000",
                 "-v",
-                "/data",
+                f"{volumes[i]}:/data" if volumes else "/data",
                 "-e",
                 f"KOOLER_WORKERS={workers}",
                 "-e",
@@ -160,9 +167,10 @@ def deployment(image, ha, workers, profile):
                     "Requires local Linux Docker with readable per-container cgroup v2"
                 )
             groups.append(cg)
-        leaders = {ready(url) for url in urls}
-        if ha and (None in leaders or len(leaders) != 1):
-            raise RuntimeError(f"Unstable election: {leaders}")
+        if not volumes:
+            leaders = {ready(url) for url in urls}
+            if ha and (None in leaders or len(leaders) != 1):
+                raise RuntimeError(f"Unstable election: {leaders}")
         clients = [
             stack.enter_context(
                 closing(
@@ -185,7 +193,7 @@ def deployment(image, ha, workers, profile):
             for url in urls
         ]
         yield clients, groups, nodes
-        if ha:
+        if ha and not volumes:
             for _ in range(30):
                 states = [
                     json.loads(docker("exec", n, "/kooler", "cluster-status"))

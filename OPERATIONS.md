@@ -742,6 +742,18 @@ objects without SHA-256 or cases where every peer has different bytes.
 
 ## Release gates
 
+On `main`, allow space on each HA volume for a local SQLite catalog and
+working directory. Immutable object files share storage with the local
+Raft log through hard links. A follower normally checkpoints after 128
+entries, but can retain up to 256 while its index catches up. A full
+restart forces every voter to rebuild. Keep a quorum running during
+maintenance and check readiness before proceeding to the next voter.
+
+If the logs repeatedly report `failed to apply committed files`, check
+free space, filesystem errors and the storage key on that voter. Kooler
+retries from the committed log. Never edit `.work` or `.raft` to advance
+the index manually.
+
 Before production use, run workload-specific sustained load, disk-full and
 power-loss tests on the target filesystem, exercise backup restoration,
 measure recovery time and replica lag, and arrange independent security

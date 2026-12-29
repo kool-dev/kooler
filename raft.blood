@@ -11,6 +11,9 @@ struct Voter {
     deadline: u64 = 0
     heartbeat: u64 = 0
     backend: i32 = 0
+    builder: i32 = 0
+    applied: u64 = 0
+    retry_build: u64 = 0
     profile: bool = false
 }
 
@@ -202,7 +205,9 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     if upto > voter.disk.commit {
         voter.disk.commit = upto
         persist(voter.disk,voter.profile)?
-        compact(mut voter.disk)?
+        // Give local replay a chance to consume the last delta before
+        // dropping it. Bound retention even if the local catalog is broken.
+        if voter.disk.commit-voter.disk.base>=256 { compact(mut voter.disk)? }
     }
     yes
 }
