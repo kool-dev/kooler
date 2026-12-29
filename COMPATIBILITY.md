@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -31,6 +31,9 @@ before switching to a newer build.
 | GetBucketTagging | Core | Returns the tag set or `NoSuchTagSet`. |
 | PutBucketTagging | Core | Replaces up to 50 tags. |
 | DeleteBucketTagging | Core | Clears the tag set. |
+| GetBucketCors | Core | Returns the ordered rules or `NoSuchCORSConfiguration`. |
+| PutBucketCors | Core | Replaces up to 100 rules in 64 KiB of XML. First matching rule wins. |
+| DeleteBucketCors | Core | Clears the rules and restores the optional server-wide origin. |
 | GetBucketAcl | Partial | Fixed private ownership. |
 | PutBucketAcl | No | No mutable ACLs. |
 | GetBucketPolicy | Partial | Primary credentials only. |
@@ -92,7 +95,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | CreateBucketMetadataTableConfiguration | No | Metadata tables |
 | CreateSession | No | Directory buckets |
 | DeleteBucketAnalyticsConfiguration | No | Analytics |
-| DeleteBucketCors | No | Server-wide `KOOLER_CORS_ORIGIN` only |
 | DeleteBucketIntelligentTieringConfiguration | No | Tiering |
 | DeleteBucketInventoryConfiguration | No | Inventory |
 | DeleteBucketMetadataConfiguration | No | Metadata tables |
@@ -106,7 +108,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketAbac | No | Attribute-based access |
 | GetBucketAccelerateConfiguration | No | Transfer acceleration |
 | GetBucketAnalyticsConfiguration | No | Analytics |
-| GetBucketCors | No | Bucket CORS |
 | GetBucketDefaultStorageClass | No | Storage classes |
 | GetBucketIntelligentTieringConfiguration | No | Tiering |
 | GetBucketInventoryConfiguration | No | Inventory |
@@ -133,7 +134,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketAbac | No | Attribute-based access |
 | PutBucketAccelerateConfiguration | No | Transfer acceleration |
 | PutBucketAnalyticsConfiguration | No | Analytics |
-| PutBucketCors | No | Bucket CORS |
 | PutBucketDefaultStorageClass | No | Storage classes |
 | PutBucketIntelligentTieringConfiguration | No | Tiering |
 | PutBucketInventoryConfiguration | No | Inventory |

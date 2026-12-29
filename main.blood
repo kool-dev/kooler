@@ -26,6 +26,7 @@ fn error_response(status: u16, code: str) -> http.Response {
         "AccessDenied" => "Access Denied",
         "NoSuchKey" => "The specified key does not exist.",
         "NoSuchBucket" => "The specified bucket does not exist.",
+        "NoSuchCORSConfiguration" => "The CORS configuration does not exist.",
         "NoSuchVersion" => "The specified version does not exist.",
         "NoSuchUpload" => "The specified multipart upload does not exist.",
         "BucketNotEmpty" => "The bucket you tried to delete is not empty.",
@@ -84,7 +85,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     }
     let controls = 0u64
     for name in ["policy", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
-        "delete", "lifecycle", "encryption", "uploads", "uploadId", "location", "acl", "attributes"] {
+        "delete", "lifecycle", "cors", "encryption", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
     if controls > 1 || (params.contains("versionId") && controls > 0 && !params.contains("tagging") &&
@@ -125,6 +126,10 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         return xml("<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>")
     }
     if !has_key && params.contains("lifecycle") { return lifecycle(req, dir)? }
+    if params.contains("cors") {
+        if has_key { return error_response(400,"InvalidRequest") }
+        return bucket_cors(req,dir)?
+    }
     if browser_post(req) {
         if has_key || params.len() != 0 { return error_response(400, "InvalidRequest") }
         return post_upload(req, dir, bucket, transfer.stage)?
@@ -244,7 +249,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if method == .Delete {
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
-            if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" && entry.name != ".policy" {
+            if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" && entry.name != ".policy" && entry.name != ".cors" {
                 return error_response(409, "BucketNotEmpty")
             }
         }
@@ -258,16 +263,10 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     error_response(405, "MethodNotAllowed")
 }
 
-fn handle(req: http.Request, params: Map<str, str>, mut transfer: Transfer) -> http.Response
+fn handle(req: http.Request, bucket: str, params: Map<str, str>, mut transfer: Transfer) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random, Native } {
-        let origin = std.sys.Env.var("KOOLER_CORS_ORIGIN") ?? ""
-        let cors = !origin.is_empty() && (req.header("origin") ?? "") == origin
-        if cors && req.method() == .Options {
-            return http.Response.no_content().with_header("Access-Control-Allow-Origin", origin)
-                .with_header("Access-Control-Allow-Methods", "GET, HEAD, PUT, POST, DELETE")
-                .with_header("Access-Control-Allow-Headers", req.header("access-control-request-headers") ?? "*")
-                .with_header("Vary", "Origin, Access-Control-Request-Headers")
-        }
+        if req.method()==.Options { return preflight_response(req,bucket) }
+        let cors = cors_match(req,bucket) ?? .None
         let response = try { dispatch(req, root(), params, mut transfer)? } catch {
             std.Malformed { .. } => error_response(400, "InvalidArgument"),
             std.json.Bad { .. } => error_response(500, "InternalError"),
@@ -276,10 +275,8 @@ fn handle(req: http.Request, params: Map<str, str>, mut transfer: Transfer) -> h
                 error_response(500, "InternalError")
             },
         }
-        if cors {
-            return response.with_header("Access-Control-Allow-Origin", origin).with_header("Vary", "Origin")
-                .with_header("Access-Control-Expose-Headers", "ETag, Content-Range, Accept-Ranges")
-        }
+        response = response.with_header("Vary","Origin")
+        if cors is .Some(rule) { return cors_headers(move response,rule,false) }
         response
 }
 

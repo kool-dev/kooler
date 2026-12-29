@@ -1,0 +1,198 @@
+namespace kooler
+
+struct CorsRule {
+    origins: Vec<str> = []
+    methods: Vec<str> = []
+    headers: Vec<str> = []
+    expose: Vec<str> = []
+    age: str = ""
+}
+
+struct CorsMatch {
+    origin: str
+    methods: str
+    headers: str
+    expose: str
+    age: str
+}
+
+fn cors_method(method: str) -> bool {
+    method=="GET" || method=="HEAD" || method=="PUT" || method=="POST" || method=="DELETE"
+}
+
+// Both configuration and preflight fields can end up in response headers.
+fn cors_token(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if (c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) { continue }
+        if c>=128 || !"!#$%&'*+-.^_`|~".contains(value[i..i+1]) { return false }
+    }
+    true
+}
+
+fn cors_origin(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c<33 || c>126 || c==44 { return false }
+    }
+    true
+}
+
+fn cors_rules(body: [u8]) -> Vec<CorsRule> fails { std.Malformed } {
+    let rules = Vec.new<CorsRule>()
+    let rule = CorsRule {}
+    let has_id = false
+    for field in elements(body,"CORSConfiguration")? {
+        let value = field.value
+        if field.name=="CORSConfiguration" || field.name=="CORSConfiguration/CORSRule" {
+            if !value.trim().is_empty() { fail std.Malformed { at:0 } }
+            if field.name=="CORSConfiguration" { continue }
+            if rules.len()>=100 || rule.origins.is_empty() || rule.methods.is_empty() {
+                fail std.Malformed { at:0 }
+            }
+            rules.push(move rule)
+            rule = CorsRule {}
+            has_id = false
+        } else if field.name=="CORSConfiguration/CORSRule/ID" {
+            if has_id || value.len()>255 { fail std.Malformed { at:0 } }
+            has_id = true
+        } else if field.name=="CORSConfiguration/CORSRule/AllowedMethod" {
+            if !cors_method(value) { fail std.Malformed { at:0 } }
+            rule.methods.push(value.clone())
+        } else if field.name=="CORSConfiguration/CORSRule/AllowedOrigin" {
+            if !cors_origin(value) || value.split("*").len()>2 { fail std.Malformed { at:0 } }
+            rule.origins.push(value.clone())
+        } else if field.name=="CORSConfiguration/CORSRule/AllowedHeader" {
+            if !cors_token(value) || value.split("*").len()>2 { fail std.Malformed { at:0 } }
+            rule.headers.push(std.text.ascii_lower_str(value))
+        } else if field.name=="CORSConfiguration/CORSRule/ExposeHeader" {
+            if !cors_token(value) { fail std.Malformed { at:0 } }
+            rule.expose.push(value.clone())
+        } else if field.name=="CORSConfiguration/CORSRule/MaxAgeSeconds" {
+            if !rule.age.is_empty() || (std.num.parse_u64(value) ?? std.u64.MAX)>2147483647 { fail std.Malformed { at:0 } }
+            rule.age = value.clone()
+        } else { fail std.Malformed { at:0 } }
+    }
+    if rules.is_empty() { fail std.Malformed { at:0 } }
+    rules
+}
+
+fn bucket_cors(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path = "$dir/.cors"
+    if req.method()==.Get {
+        if !std.sys.Fs.exists(path)? { return error_response(404,"NoSuchCORSConfiguration") }
+        return xml(std.sys.Fs.read_text(path)?)
+    }
+    if req.method()==.Put {
+        if (try cors_rules(req.body_bytes())).is_err() { return error_response(400,"MalformedXML") }
+        raft_write(dir,".cors",std.text.from_utf8_slice(req.body_bytes())?)?
+        changed(path)?
+        return http.Response.empty(200)
+    }
+    if req.method()!=.Delete { return error_response(405,"MethodNotAllowed") }
+    if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+        changed(path)?
+        sync_dir(dir)?
+    }
+    http.Response.no_content()
+}
+
+fn cors_pattern(pattern: str, value: str) -> bool {
+    let .Some(i) = (try pattern.find("*")).ok() else { return pattern==value }
+    value.len()>=pattern.len()-1 && value.starts_with(pattern[0..i]) && value.ends_with(pattern[i+1..pattern.len()])
+}
+
+fn cors_match(req: http.Request, bucket: str) -> Option<CorsMatch> needs { std.sys.Fs, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed } {
+    let .Some(origin) = req.header("origin") else { return .None }
+    if !cors_origin(origin) || origin.contains("*") { return .None }
+    let service = bucket.is_empty() && (request_path(req) ?? "")=="/"
+    if !service && !valid_bucket(bucket) { return .None }
+    let seen = Set.new<str>()
+    for name in header_names(req) {
+        if name=="origin" || name=="access-control-request-method" || name=="access-control-request-headers" {
+            if !seen.insert(name.clone()) { return .None }
+        }
+    }
+    let method = match req.method() {
+        .Get => "GET", .Put => "PUT", .Head => "HEAD", .Delete => "DELETE", .Post => "POST",
+        .Options => req.header("access-control-request-method") ?? "",
+        _ => "",
+    }
+    if !cors_method(method) { return .None }
+    let requested = Vec.new<str>()
+    if req.method()==.Options {
+        if req.header("access-control-request-headers") is .Some(list) {
+            for part in list.split(",") {
+                let name = part.trim()
+                if !cors_token(name) { return .None }
+                requested.push(std.text.ascii_lower_str(name))
+            }
+        }
+    }
+    let dir = "${root()}/$bucket"
+    if !service && !std.sys.Fs.exists("$dir/.created")? { return .None }
+    let rules = Vec.new<CorsRule>()
+    if !service && std.sys.Fs.exists("$dir/.cors")? {
+        rules = cors_rules(std.sys.Fs.read_text("$dir/.cors")?)?
+    } else if (std.sys.Env.var("KOOLER_CORS_ORIGIN") ?? "")==origin {
+        rules.push(CorsRule { origins:[origin.clone()], methods:["GET","HEAD","PUT","POST","DELETE"],
+            headers:["*"],expose:["ETag","Content-Range","Accept-Ranges"] })
+    }
+    // All requested headers must be allowed by the same matching rule.
+    for rule in rules {
+        if !rule.methods.contains(method) { continue }
+        let allowed = ""
+        for pattern in rule.origins {
+            if cors_pattern(pattern,origin) {
+                allowed = if pattern=="*" && req.header("authorization").is_none() { "*" } else { origin.clone() }
+                break
+            }
+        }
+        if allowed.is_empty() { continue }
+        let matches_all = for name in requested {
+            let found = for pattern in rule.headers {
+                if cors_pattern(pattern,name) { break true }
+            } else { false }
+            if !found { break false }
+        } else { true }
+        if matches_all {
+            return .Some(CorsMatch { origin:allowed,methods:std.text.join(rule.methods,", "),
+                headers:std.text.join(requested,", "),expose:std.text.join(rule.expose,", "),age:rule.age.clone() })
+        }
+    }
+    .None
+}
+
+fn cors_headers(move reply: http.Response, rule: CorsMatch, preflight: bool) -> http.Response {
+    reply = reply.with_header("Access-Control-Allow-Origin",rule.origin)
+        .with_header("Access-Control-Allow-Methods",rule.methods)
+    if rule.origin!="*" { reply = reply.with_header("Access-Control-Allow-Credentials","true") }
+    if !rule.expose.is_empty() { reply = reply.with_header("Access-Control-Expose-Headers",rule.expose) }
+    if preflight && !rule.age.is_empty() { reply = reply.with_header("Access-Control-Max-Age",rule.age) }
+    if preflight && !rule.headers.is_empty() { reply = reply.with_header("Access-Control-Allow-Headers",rule.headers) }
+    reply
+}
+
+fn preflight_response(req: http.Request, bucket: str) -> http.Response needs { std.sys.Fs, std.sys.Env } {
+    let vary = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
+    if !cors_origin(req.header("origin") ?? "") || !cors_method(req.header("access-control-request-method") ?? "") {
+        return error_response(400,"InvalidRequest").with_header("Vary",vary)
+    }
+    let .Some(rule) = (cors_match(req,bucket) ?? .None) else {
+        return error_response(403,"AccessDenied").with_header("Vary",vary)
+    }
+    cors_headers(http.Response.empty(200).with_header("Vary",vary),rule,true)
+}
+
+test "CORS wildcards never overlap the literal prefix and suffix" {
+    assert cors_pattern("https://*.test","https://app.test")
+    assert !cors_pattern("https://*.test","https://app.test.invalid")
+    assert !cors_pattern("abc*bcd","abcd")
+    assert !cors_token("X-Foo\r\nBad: value")
+}

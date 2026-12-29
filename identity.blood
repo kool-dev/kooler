@@ -84,6 +84,7 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
         return permits(rules, action, arn)
     }
     if q.contains("lifecycle") { return permits(rules, if get { "s3:GetLifecycleConfiguration" } else { "s3:PutLifecycleConfiguration" }, arn) }
+    if q.contains("cors") { return !has_key && permits(rules, if get { "s3:GetBucketCORS" } else { "s3:PutBucketCORS" }, arn) }
     if q.contains("encryption") { return permits(rules, "s3:GetEncryptionConfiguration", arn) }
     if q.contains("versioning") { return permits(rules, if get { "s3:GetBucketVersioning" } else { "s3:PutBucketVersioning" }, arn) }
     if q.contains("versions") { return permits(rules, "s3:ListBucketVersions", arn) }

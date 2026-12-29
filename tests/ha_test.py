@@ -21,6 +21,7 @@ from pathlib import Path
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
+from cors_test import RULES, missing, preflight
 
 
 def run(*args):
@@ -400,6 +401,8 @@ def lifecycle_failover():
         assert state(pod)["commit"] >= committed
         with connect(pod) as s3:
             ready(s3)
+            missing(s3, bucket)
+            preflight(s3, bucket, 403)
             assert markers(s3) == after
             assert not s3.list_objects_v2(Bucket=plain)["KeyCount"]
             assert s3.get_object(Bucket=locked, Key="keep")["Body"].read() == b"outside"
@@ -588,6 +591,9 @@ def online_backup():
     with connect(follower) as s3:
         ready(s3)
         s3.create_bucket(Bucket="empty-bucket")
+        s3.put_bucket_cors(
+            Bucket="empty-bucket", CORSConfiguration={"CORSRules": RULES}
+        )
         locked = {"Bucket": "locked-bucket", "Key": "archive"}
         s3.create_bucket(Bucket=locked["Bucket"], ObjectLockEnabledForBucket=True)
         lock_config = {
@@ -736,6 +742,9 @@ def online_backup():
     with connect("recovery-0") as s3:
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
+        assert s3.get_bucket_cors(Bucket="empty-bucket")["CORSRules"] == RULES
+        preflight(s3, "empty-bucket")
+        print("Restored bucket CORS and preflight passed", flush=True)
         assert (
             s3.get_object_lock_configuration(Bucket=locked["Bucket"])[
                 "ObjectLockConfiguration"
@@ -877,6 +886,8 @@ with tempfile.TemporaryDirectory() as tmp:
             bucket = "ha-test"
             obj = {"Bucket": bucket, "Key": "test/ü +%.txt"}
             s3.create_bucket(Bucket=bucket)
+            s3.put_bucket_cors(Bucket=bucket, CORSConfiguration={"CORSRules": RULES})
+            preflight(clients[b], bucket)
             # Take a follower offline immediately before the first checkpoint.
             # It must install the checkpoint to rejoin, because its next log
             # entry has already been compacted away on both live members.
@@ -920,6 +931,8 @@ with tempfile.TemporaryDirectory() as tmp:
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                assert s3.get_bucket_cors(Bucket=bucket)["CORSRules"] == RULES
+                preflight(s3, bucket)
                 with urllib.request.urlopen(url, timeout=15) as response:
                     assert response.read() == body
                 assert s3.get_object(**obj)["Body"].read() == body
@@ -949,6 +962,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 == body
             )
             with pause(*(p for p in clients if p != new)):
+                preflight(clients[new], bucket, 503)
                 try:
                     clients[new].put_object(**obj, Body=b"minority")
                     raise AssertionError("accepted minority write")
@@ -978,6 +992,14 @@ with tempfile.TemporaryDirectory() as tmp:
         kube("rollout", "status", "statefulset/storage", "--timeout=200s")
         with connect("storage-0") as s3:
             ready(s3)
+            preflight(s3, bucket)
+            s3.delete_bucket_cors(Bucket=bucket)
+            missing(s3, bucket)
+            preflight(s3, bucket, 403)
+            print(
+                "HA CORS checkpoint, failover, minority refusal and deletion passed",
+                flush=True,
+            )
             assert len(s3.list_object_versions(Bucket=bucket)["DeleteMarkers"]) == 1
             assert s3.get_object(**obj, VersionId=version)["Body"].read() == body
             assert s3.head_object(**obj, VersionId=version)["Metadata"] == {

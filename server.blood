@@ -304,23 +304,23 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let .Some(params) = (try parse_query(query)).ok() else {
         return send_reply(peer, error_response(400, "InvalidArgument"), head_only)?
     }
-    let preflight = head.method == .Options && !(req.header("origin") ?? "").is_empty() &&
-        req.header("origin") == std.sys.Env.var("KOOLER_CORS_ORIGIN")
-    if preflight {
-        let transfer = Transfer { stage: stage.clone() }
-        return send_reply(peer, handle(req, params, mut transfer), false)?
+    // OPTIONS never enters S3 dispatch. It reads the same locked, quorum-
+    // confirmed bucket configuration as a signed request.
+    let preflight = head.method == .Options
+    if preflight && (head.chunked || head.content_length!=0) {
+        return send_reply(peer,error_response(400,"InvalidRequest"),false)?
     }
     let ctx = StreamAuth {}
     let target = request_path(req) ?? ""
     let components = target.split("/")
     let bucket = if components.len() > 1 { components[1].clone() } else { "" }
-    if !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
+    if !preflight && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
         audit_request(req, bucket, target, "", 403, 0, 0)
         return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
     }
     // All buckets belong to one installation, including both ends of a
     // local copy. Check before staging a body or acknowledging Expect.
-    if !expected_owner(req,params) {
+    if !preflight && !expected_owner(req,params) {
         audit_request(req,bucket,target,ctx.access,403,0,0)
         return send_reply(peer,error_response(403,"AccessDenied"),head_only)?
     }
@@ -343,7 +343,12 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer { match move out { .Some(file) => close_file(move file), .None => () } }
     let profile = Native.member()!=0 && head.method==.Put && std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
     let started = if profile { Native.millis() } else { 0u64 }
-    let status = receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500
+    // A presigned URL may specify checksums for the subsequent PUT. They
+    // do not describe the empty OPTIONS request.
+    let status = if preflight {
+        conn.at = end
+        200u16
+    } else { receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500 }
     if status != 200 {
         audit_request(req, bucket, target, ctx.access, status, transfer.size, 0)
         let code = if status == 413 { "EntityTooLarge" } else if status == 507 { "InsufficientStorage" } else if status == 500 { "InternalError" } else { "BadDigest" }
@@ -381,7 +386,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         }
     }
     let checked = if profile { Native.millis() } else { 0u64 }
-    let reply = handle(req, params, mut transfer)
+    let reply = handle(req, bucket, params, mut transfer)
     let handled = if profile { Native.millis() } else { 0u64 }
     if cluster_write {
         if reply.status>=500 || !barrier("publish") {

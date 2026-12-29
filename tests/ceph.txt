@@ -273,3 +273,4 @@ abort_multipart_upload_not_found
 list_buckets_invalid_auth
 list_buckets_bad_auth
 multi_objectv2_delete
+set_cors

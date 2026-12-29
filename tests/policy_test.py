@@ -42,6 +42,16 @@ with tempfile.TemporaryDirectory() as data:
         admin.put_object(**open_obj, Body=b"allowed")
         admin.put_object(**locked, Body=b"private")
         denied(lambda: app.get_object(**open_obj))
+        denied(lambda: app.get_bucket_cors(Bucket="other-bucket"))
+        denied(lambda: app.delete_bucket_cors(Bucket="other-bucket"))
+        denied(
+            lambda: app.put_bucket_cors(
+                Bucket="other-bucket",
+                CORSConfiguration={
+                    "CORSRules": [{"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}]
+                },
+            )
+        )
         signed = admin.generate_presigned_url("get_object", Params=locked)
         form = admin.generate_presigned_post(bucket, "docs/private/${filename}")
         arn = "arn:aws:s3:::" + bucket

@@ -28,9 +28,14 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
-- [x] Pass 275 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
+- [x] Pass 276 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
   and 18 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
+- [x] Support bucket CORS configuration and browser preflight. Test [private
+  presigned URLs](tests/cors_test.py) locally. The [HA suite](tests/ha_test.py)
+  verified failover, minority refusal, deletion across restart and preflight
+  after restoring commit 235 on three fresh volumes. Three additional upstream
+  presigned CORS cases require unsupported public-read ACLs during setup.
 - [x] Test bucket defaults, retention bypass permissions, legal holds and
   [standalone lifecycle expiration](tests/lifecycle_test.py).
 - [x] Return full-object and composite checksums on multipart completion, GET

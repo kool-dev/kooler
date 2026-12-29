@@ -178,7 +178,7 @@ and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 | `KOOLER_UI` | Trusted console asset directory, default `./console`. Keep it separate from object storage. |
 | `KOOLER_METRICS_TOKEN` | Optional bearer token for Prometheus; SigV4 authentication also works. |
 | `KOOLER_DOMAIN` | Lowercase hostname without a port, e.g. `storage.test`, to accept `bucket.storage.test` in addition to path-style requests. Configure DNS separately. |
-| `KOOLER_CORS_ORIGIN` | Single allowed browser origin, e.g. `http://localhost:5173`. Unset disables CORS. |
+| `KOOLER_CORS_ORIGIN` | Optional default browser origin, e.g. `http://localhost:5173`. On `main`, [bucket rules](#bucket-cors) take precedence. |
 | `KOOLER_WORKERS` | Prefork processes, 1–128, default 8 |
 | `KOOLER_TLS_CERT`, `KOOLER_TLS_KEY` | PEM chain and private key; set both to enable HTTPS |
 | `KOOLER_SSE_KEY_FILE` | Path to 32 raw random bytes. Encrypts new payloads with AES-256-GCM. See [key handling and migration](OPERATIONS.md#payload-encryption). |
@@ -186,6 +186,21 @@ and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 | `KOOLER_MIN_FREE_BYTES` | Stop streamed uploads below this free-space threshold; zero disables |
 | `KOOLER_AUDIT` | Set to `1` for JSON events on stderr for S3 dispatch, authentication denials and rejected bodies |
 | `KOOLER_PEERS`, `KOOLER_WRITE_QUORUM` | Optional [standalone S3 mirrors](OPERATIONS.md#standalone-s3-mirrors). Leave unset in cluster mode. |
+
+## Bucket CORS
+
+On `main`, allow a web app to read objects using presigned URLs:
+
+```sh
+aws --endpoint-url http://localhost:9000 s3api put-bucket-cors \
+  --bucket photos --cors-configuration \
+  '{"CORSRules":[{"AllowedOrigins":["https://app.example.org"],"AllowedMethods":["GET","HEAD"],"ExposeHeaders":["ETag"]}]}'
+```
+
+Use `get-bucket-cors` to inspect the rules. `delete-bucket-cors` restores
+`KOOLER_CORS_ORIGIN` if configured. Leave that variable unset to disable
+cross-origin access by default. The first rule matching the origin, method
+and every requested header applies. Clients still need S3 authorization.
 
 ## Operations
 
@@ -343,7 +358,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 275 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 276 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises
