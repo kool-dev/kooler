@@ -285,7 +285,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 let owner = std.sys.Fs.open("${root()}/.owner", .ReadWriteCreateNoFollow)?
                 defer close_file(move owner)
                 std.sys.Fs.lock(owner, .ExclusiveNonBlocking)?
-                return prepare_catalog(root(), true)?
+                return prepare_catalog(root(), .Rebuild)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
             std.sys.Stdio.write_out("kooler 0.3.0\nUsage: kooler [serve | health | stats | verify | repair | reindex | encrypt | fence | unfence]\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?

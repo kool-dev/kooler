@@ -166,6 +166,10 @@ storage engine continues to store full copies on each replica.
 Build and push the image to your private registry. Provide an existing Secret
 containing `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` and any optional settings.
 Follow the [chart installation and recovery guide](deploy/kooler/README.md).
+The experimental `mode: ha` runs three Raft voters with separate claims.
+Use its dedicated bootstrap and recovery instructions. Never run standalone
+storage commands on Raft volumes or modify their working directories.
+The remaining instructions in this section cover `mode: single`.
 Use a local ReadWriteOnce volume for a single node or a replicated CSI block
 volume with ReadWriteOncePod for multi-node recovery. Each release runs one
 writer. Enable `replication` (optional S3 mirror, independent of CSI) or
@@ -267,7 +271,7 @@ the continued existence of the source bucket before deleting. Deleting a
 source bucket does not delete the replica bucket. Bucket settings, pending
 multipart uploads, ETags and modification times are not replicated.
 
-## Failure and recovery
+## Failure and recovery for standalone mirrors
 
 With asynchronous replication, a successful primary write can still be lost
 if the primary fails before the next pass. There is no leader election,

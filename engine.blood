@@ -168,12 +168,15 @@ fn erase(dir: str, key: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails {
     if Native.record(bucket, key, "", 0, 0) != 1 { fail std.sys.io(.Invalid, "catalog delete") }
 }
 
-fn prepare_catalog(base: str, force: bool, replicate_changes: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native }
+@derive(Copy)
+enum CatalogMode { Open, Track, Rebuild }
+
+fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let status = Native.catalog("$base/.catalog.sqlite", 0, if replicate_changes { 2 } else { 1 })
+    let status = Native.catalog("$base/.catalog.sqlite", 0, if mode is .Track { 2 } else { 1 })
     defer Native.catalog_close()
     if status < 0 { fail std.sys.io(.Invalid, "open catalog") }
-    if status == 0 && !force { return }
+    if status == 0 && !(mode is .Rebuild) { return }
     if Native.rebuild(1) != 1 { fail std.sys.io(.Invalid, "start rebuild") }
     for dir in std.sys.Fs.list(base)? {
         if dir.kind != .Dir || !valid_bucket(dir.name) { continue }

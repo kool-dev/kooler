@@ -1,3 +1,30 @@
+{{- $ha := eq .Values.mode "ha" }}
+{{- $count := ternary 3 1 $ha }}
+{{- if and (hasKey .Values "replicas") (ne (int .Values.replicas) $count) }}
+{{- fail "mode single requires one replica and mode ha requires three" }}
+{{- end }}
+{{- if $ha }}
+{{- if or .Values.maintenance .Values.replication (ne .Values.storageMode "single") }}
+{{- fail "HA manages its own replication and requires dedicated volumes without maintenance sidecars" }}
+{{- end }}
+{{- if not (trim .Values.peerSecret) }}
+{{- fail "HA requires a dedicated peerSecret for mutual TLS" }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-headless
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/name: kooler
+  ports:
+    - {name: raft, port: 9001, targetPort: raft}
+    - {name: forward, port: 9002, targetPort: forward}
+---
+{{- end }}
 {{- if eq .Values.storageMode "replicated" }}
 {{- if not (semverCompare ">=1.29-0" .Capabilities.KubeVersion.Version) }}
 {{- fail "replicated storage requires Kubernetes 1.29+ for stable ReadWriteOncePod" }}
@@ -26,8 +53,14 @@ kind: StatefulSet
 metadata:
   name: {{ .Release.Name }}
 spec:
-  replicas: 1
-  serviceName: {{ .Release.Name }}
+  replicas: {{ $count }}
+  serviceName: {{ .Release.Name }}{{ if $ha }}-headless{{ end }}
+  {{- if $ha }}
+  podManagementPolicy: Parallel
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  {{- end }}
   selector:
     matchLabels: &labels
       app.kubernetes.io/instance: {{ .Release.Name }}
@@ -38,6 +71,14 @@ spec:
       annotations: {{ .Values.podAnnotations | toJson }}
     spec:
       automountServiceAccountToken: false
+      {{- if $ha }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: *labels
+      {{- end }}
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ add .Values.shutdownSeconds 15 }}
       nodeSelector: {{ .Values.nodeSelector | toJson }}
@@ -50,8 +91,15 @@ spec:
         fsGroup: 65532
         fsGroupChangePolicy: OnRootMismatch
         seccompProfile: {type: RuntimeDefault}
-      {{- if .Values.encryptionSecret }}
+      {{- if or $ha .Values.encryptionSecret }}
       volumes:
+        {{- if $ha }}
+        - name: peer
+          secret:
+            secretName: {{ .Values.peerSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if .Values.encryptionSecret }}
         - name: encryption
           secret:
             secretName: {{ .Values.encryptionSecret | quote }}
@@ -59,6 +107,7 @@ spec:
             items:
               - key: key
                 path: key
+        {{- end }}
       {{- end }}
       containers:
         {{- range $mode, $enabled := dict "serve" true "replicate" .Values.replication "maintain" .Values.maintenance }}
@@ -66,7 +115,12 @@ spec:
         - name: {{ $mode }}
           image: {{ $.Values.image | quote }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          {{- if $ha }}
+          command: ["/kooler-ha"]
+          args: []
+          {{- else }}
           args: [{{ $mode | quote }}]
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -76,6 +130,12 @@ spec:
             - secretRef:
                 name: {{ $.Values.existingSecret | quote }}
           env:
+            {{- if $ha }}
+            - name: KOOLER_GROUP
+              value: {{ $.Release.Name | quote }}
+            - name: KOOLER_BOOTSTRAP
+              value: {{ ternary "1" "0" $.Values.bootstrap | quote }}
+            {{- end }}
             - name: KOOLER_DATA
               value: /data
             - name: KOOLER_BIND
@@ -93,6 +153,11 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if $ha }}
+            - name: peer
+              mountPath: /peer
+              readOnly: true
+            {{- end }}
             {{- if $.Values.encryptionSecret }}
             - name: encryption
               mountPath: /run/kooler
@@ -102,6 +167,10 @@ spec:
           ports:
             - name: s3
               containerPort: 9000
+            {{- if $ha }}
+            - {name: raft, containerPort: 9001}
+            - {name: forward, containerPort: 9002}
+            {{- end }}
           startupProbe:
             tcpSocket:
               port: s3
@@ -127,14 +196,14 @@ spec:
         resources:
           requests:
             storage: {{ .Values.storage | quote }}
-{{- if .Values.podDisruptionBudget }}
+{{- if or $ha .Values.podDisruptionBudget }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
   name: {{ .Release.Name }}
 spec:
-  minAvailable: 1
+  minAvailable: {{ ternary 2 1 $ha }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}

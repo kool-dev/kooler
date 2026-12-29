@@ -3,6 +3,9 @@ namespace kooler
 fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let base = root()
+    if std.sys.Fs.exists("$base/raft.db")? || std.sys.Fs.exists("$base/.cluster-lock")? {
+        fail std.sys.io(.Invalid, "cluster volume requires kooler-ha")
+    }
     let owner = std.sys.Fs.open("$base/.owner", .ReadWriteCreateNoFollow)?
     defer close_file(move owner)
     std.sys.Fs.lock(owner, .ExclusiveNonBlocking)?
@@ -16,7 +19,7 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     let peers = destinations()?
     if quorum == 0 || quorum > peers.len()+1 { fail std.Malformed { at: 0 } }
     if workers < 1 || workers > 128 || quota > 9223372036854775807 { fail std.Malformed { at: 0 } }
-    prepare_catalog(base, false, !peers.is_empty())?
+    prepare_catalog(base, if peers.is_empty() { CatalogMode.Open } else { CatalogMode.Track })?
     std.sys.Fs.make_dir_all("$base/.locks")?
     std.sys.Fs.make_dir_all("$base/.staging")?
     std.sys.Fs.remove_tree("$base/.staging/deleted-bucket")?

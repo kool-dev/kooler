@@ -8,7 +8,7 @@ chart = "deploy/kooler"
 subprocess.run(["helm", "lint", "--strict", chart], check=True)
 
 
-def render(*args, version="1.32.0", reject=False):
+def render(*args, version="1.32.0", reject=False, ha=False):
     result = subprocess.run(
         ["helm", "template", "storage", chart, "--kube-version", version, *args],
         capture_output=True,
@@ -23,9 +23,21 @@ def render(*args, version="1.32.0", reject=False):
         input=result.stdout,
         check=True,
     )
-    docs = {obj["kind"]: obj["spec"] for obj in yaml.safe_load_all(result.stdout)}
+    resources = list(yaml.safe_load_all(result.stdout))
+    docs = {obj["kind"]: obj["spec"] for obj in resources}
     workload = docs["StatefulSet"]
-    assert workload["replicas"] == 1
+    assert workload["replicas"] == (3 if ha else 1)
+    if ha:
+        services = {
+            obj["metadata"]["name"]: obj["spec"]
+            for obj in resources
+            if obj["kind"] == "Service"
+        }
+        headless = services[workload["serviceName"]]
+        assert headless["clusterIP"] == "None" and headless["publishNotReadyAddresses"]
+        assert workload["podManagementPolicy"] == "Parallel"
+        assert docs["PodDisruptionBudget"]["minAvailable"] == 2
+        docs["Service"] = services["storage"]
     assert docs["Service"]["selector"] == workload["selector"]["matchLabels"]
     assert docs["Service"]["type"] == "ClusterIP"
     pod = workload["template"]["spec"]
@@ -55,6 +67,12 @@ assert docs["PodDisruptionBudget"]["minAvailable"] == 1
 assert {c["name"] for c in containers} == {"serve", "replicate", "maintain"}
 render(*replicated, reject=True)
 render(*replicated, "--set", "storageClass=block", version="1.28.0", reject=True)
+ha_args = ["-f", f"{chart}/values-ha.yaml"]
+docs, pvc, containers = render(*ha_args, ha=True)
+assert containers[0]["command"] == ["/kooler-ha"]
+assert docs["StatefulSet"]["template"]["spec"]["affinity"]["podAntiAffinity"]
+for invalid in ["peerSecret=", "replicas=1", "replication=true", "maintenance=true"]:
+    render(*ha_args, "--set", invalid, reject=True)
 for invalid in ["replicas=3", "workers=0", "workers=129", "storageMode=multiwriter"]:
     render("--set", invalid, reject=True)
 print("Helm profiles and configuration rejection passed")

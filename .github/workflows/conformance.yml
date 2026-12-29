@@ -47,6 +47,7 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           make chart-test
           uv run --with boto3 python tests/kubernetes_test.py
+          make ha-test
           helm package deploy/kooler --destination "$RUNNER_TEMP"
       - uses: actions/upload-artifact@v4
         with:

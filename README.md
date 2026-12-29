@@ -8,11 +8,12 @@ before storing important data.
 
 ## Kubernetes
 
-The [Helm chart](deploy/kooler/README.md) supports a lightweight two-worker
-deployment and a single active writer backed by a replicated CSI volume.
-Pod replacement reuses the same claim, including bucket settings and version
-history. Service pauses during replacement. For a standalone installation,
-replication tracking stays off until peers or a sender are configured.
+The [Helm chart](deploy/kooler/README.md) supports a lightweight single pod,
+one pod on replicated CSI storage, and an experimental three-voter HA mode.
+HA uses a dedicated PVC per pod, mutual TLS between peers and Raft election
+and commit. The optional Go coordinator runs the Blood S3 engine on the
+elected leader. Standalone installations omit the coordinator and skip
+replication tracking until peers or a sender are configured.
 
 ## Run
 
@@ -149,8 +150,8 @@ URL as a bearer credential. URLs can be valid for up to seven days.
 - Server-side encryption with a locally managed key and `AES256` responses.
   Bucket policies for authenticated principals support explicit denies, exact or
   trailing-wildcard resources, and secure transport conditions.
-  No KMS, SSE-C, general IAM, anonymous access, automatic failover,
-  live erasure coding or cluster consensus. Offline snapshots support 2+1
+  No KMS, SSE-C, general IAM, anonymous access or live erasure coding.
+  Automatic failover is limited to the experimental HA chart. Offline snapshots support 2+1
   erasure coding. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.
 
@@ -161,6 +162,7 @@ make test          # Blood tests, AWS CLI v2, boto3 and system tests; needs uv
 make js-test       # AWS SDK v3; needs Node 24+ and npm
 make console-test  # Playwright; needs Chromium on PATH or installed by Playwright
 make image
+make ha-test       # dedicated HA image and disposable four-node kind cluster
 python3 tests/docker_test.py
 uv run --with boto3 python tests/load.py --objects 10000
 uv run --with boto3 python tests/large_test.py  # requires 10 GiB free

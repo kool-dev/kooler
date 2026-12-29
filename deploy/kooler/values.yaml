@@ -1,4 +1,7 @@
 image: kooler:local
+mode: single
+peerSecret: ""
+bootstrap: false
 imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: kooler-credentials

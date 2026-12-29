@@ -1,17 +1,18 @@
 # Kooler on Kubernetes
 
-Each release creates an internal S3 Service, one StatefulSet pod and a persistent
-volume claim. Keep the StatefulSet at one replica. Increasing the replica count
-creates independent stores behind the same Service, so clients can read different
-objects on consecutive requests. The chart rejects `--set replicas=...`.
+Each release creates an internal S3 Service and a StatefulSet with one permanent
+claim per pod. `mode: single` runs one server. `mode: ha` runs exactly three
+Raft voters. Never manually scale the StatefulSet or switch modes on an existing
+claim. Use a fresh release and migrate through the S3 API.
 
 | Profile | Workers | Volume | Recovery |
 | --- | ---: | --- | --- |
 | `values-small.yaml` | 2 | 10 GiB, ReadWriteOnce | Restart on the same storage. A local disk ties recovery to its node. |
 | defaults | 4 | 100 GiB, ReadWriteOnce | Depends on the default StorageClass. |
 | `values-replicated.yaml` | 8 | 100 GiB, ReadWriteOncePod | Reattach the replicated volume to a replacement pod after the old writer is fenced. |
+| `values-ha.yaml` (experimental) | 4 on leader | 3 × 100 GiB, ReadWriteOnce | Elect a new leader with two surviving voters. |
 
-For a multi-node cluster, use the replicated profile with an existing CSI block
+For storage-managed redundancy, use the replicated profile with an existing CSI block
 StorageClass that replicates across the failure domains you need. The driver
 must support ReadWriteOncePod, durable flushes, exclusive attachment and safe
 detach on node loss. Use a Linux filesystem such as ext4 or XFS. Kubernetes
@@ -60,7 +61,74 @@ containers with the same resource requests and Secret. `replication` is the
 optional S3 mirror sender and requires `KOOLER_PEERS`. Leave it disabled for
 CSI replication. Restart the StatefulSet after changing Secret values.
 
-## Recovery and upgrades
+## Three-voter HA (experimental)
+
+Use Kubernetes 1.32+ with three schedulable Linux nodes and a StorageClass
+providing durable independent filesystems, preferably with `WaitForFirstConsumer`.
+Build `make image-ha` with Go 1.25+ and publish **`kooler:ha`**. Set `HA_IMAGE`
+to its private immutable reference. Provision the namespace and credentials
+as above. Create a unique self-signed peer identity per cluster. All three
+voters must share this Secret. Protect the private key like a root credential.
+
+```sh
+(
+  set -eu
+  umask 077
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -nodes -days 365 -subj /CN=kooler-peer -addext subjectAltName=DNS:kooler-peer \
+    -keyout "$dir/key" -out "$dir/cert"
+  kubectl -n storage create secret tls kooler-peer --key="$dir/key" --cert="$dir/cert"
+)
+
+# Fresh empty PVCs only. Run both steps before sending traffic.
+helm install storage deploy/kooler -n storage -f deploy/kooler/values-ha.yaml \
+  --set-string image="$HA_IMAGE" --set bootstrap=true --wait --timeout 15m
+helm upgrade storage deploy/kooler -n storage --reuse-values \
+  --set bootstrap=false --wait --timeout 15m
+```
+
+The second step disables initialization on empty replacement volumes and
+rolls the pods. Keep `bootstrap=false` for all future upgrades and restarts.
+Never roll back to a bootstrap-enabled revision. Retain all three original
+claims and member names. Losing one node temporarily allows two voters to
+continue. Permanent loss of a PVC requires operator recovery; automated
+membership replacement and rebalancing are unsupported. Never recreate an
+empty voter under a lost member's identity.
+
+The headless Service publishes peer DNS names before readiness. Allow pod
+traffic on TCP 9001 (Raft) and 9002 (forwarding) only between voters.
+Both use mutual TLS. Plan coordinated certificate replacement before expiry;
+live rotation is unsupported. Only expose port 9000 through a trusted TLS
+proxy. Every pod accepts S3 requests and forwards them to the elected leader,
+preserving Host and the signed request URI. `GET /.kooler/ready` requires
+leader quorum and a successful staging check. It reports `X-Kooler-Leader`
+and `X-Kooler-Term`. Two pods must remain available during voluntary eviction.
+
+The coordinator verifies leadership for reads. It serializes mutations,
+scans the working tree for changed files and replicates those files in
+512 KiB log chunks. A final majority-committed entry publishes each change.
+Interrupted transfers or a `503` may leave the client uncertain whether a
+commit succeeded. Check the object before retrying. Bucket settings, versions,
+delete markers and pending multipart uploads participate in replication.
+
+**Capacity and limitations:** Each member holds a complete store, durable
+Raft log and up to two retained snapshots. Budget additional space for
+in-flight snapshots, staged transactions and a leader working copy. Usable
+capacity is substantially below the size of one claim. Election recovery
+copies the committed tree and rebuilds the index. Large writes block other
+S3 operations; every mutation scans the tree. Test representative sizes
+and recovery times before relying on this mode. It is intended for evaluation.
+
+The HA image uses a Go coordinator and the Blood server. It requires the same
+credentials and optional encryption key on every voter. It does not support
+standalone user files, lifecycle execution, the maintenance and mirror
+sidecars, direct server TLS or online cluster backup. Omit `KOOLER_PEERS`,
+`KOOLER_WRITE_QUORUM`, `KOOLER_TLS_CERT` and `KOOLER_TLS_KEY`. Keep independent
+backups. Do not run the standalone CLI against `/data` or `/data/runtime`.
+
+## Single-server recovery and upgrades
 
 The replicated profile has one active writer. Expect downtime while Kubernetes
 replaces the pod and the CSI driver attaches the volume. It provides no
@@ -82,6 +150,11 @@ claim; take and verify an independent backup first. Retention and replication
 do not protect against accidental deletion of data inside the volume.
 
 ## Tests
+
+`make ha-test` builds the HA image and runs a separate kind cluster with
+three workers. It pauses the leader during a multipart upload, completes
+the upload after election, verifies minority writes fail and checks version
+history after a rolling Helm upgrade.
 
 `make chart-test` requires Helm, kubeconform and uv. `make kubernetes-test`
 also requires Docker, kind, kubectl and the build toolchain. It creates a

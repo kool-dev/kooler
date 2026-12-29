@@ -78,7 +78,7 @@ fn encrypt_store() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
             }
         }
     }
-    prepare_catalog(base, true)?
+    prepare_catalog(base, .Rebuild)?
     std.sys.Stdio.write_out("encrypted_generations=$count\n")?
 }
 
