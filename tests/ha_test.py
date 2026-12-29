@@ -585,6 +585,152 @@ def lifecycle_failover():
     )
 
 
+@contextmanager
+def partition(pod):
+    # Filter only inter-voter packets inside the disposable kind worker.
+    # The isolated process, DNS and kubectl client tunnels stay live.
+    group = pod.rsplit("-", 1)[0]
+    ips = {
+        p: kube("get", "pod", p, "-o", "jsonpath={.status.podIP}")
+        for p in (f"{group}-{i}" for i in range(3))
+    }
+    node = kube("get", "pod", pod, "-o", "jsonpath={.spec.nodeName}")
+    assert node.startswith(cluster + "-worker")
+    cmd = ("docker", "exec", node, "iptables", "-w", "5")
+    with ExitStack() as cleanup:
+        for peer in ips:
+            if peer == pod:
+                continue
+            for src, dst in [(pod, peer), (peer, pod)]:
+                rule = ("FORWARD", "-s", ips[src], "-d", ips[dst], "-j", "DROP")
+                run(*cmd, "-I", *rule)
+                cleanup.callback(run, *cmd, "-D", *rule)
+        yield
+
+
+def check_history(client, item, acknowledged):
+    history = client.list_object_versions(Bucket=item["Bucket"], Prefix=item["Key"])
+    assert not history["IsTruncated"] and not history.get("DeleteMarkers"), history
+    assert [v["VersionId"] for v in history["Versions"]] == list(reversed(acknowledged))
+    for version, body in acknowledged.items():
+        result = client.get_object(**item, VersionId=version)
+        assert result["Body"].read() == body
+
+
+def disk_full():
+    # Give each test voter its own hard limit. A local-path PVC's requested
+    # capacity is advisory; never try to fill the worker's backing disk.
+    peer_secret("full-peer")
+    manifest = Path(tmp, "full.yaml")
+    manifest.write_text(
+        run(
+            "helm",
+            "template",
+            "full",
+            "deploy/kooler",
+            "-f",
+            "deploy/kooler/values-ha.yaml",
+            "--set",
+            "bootstrap=true,encryptionSecret=test-sse,peerSecret=full-peer",
+        )
+    )
+    stream = kube("create", "--dry-run=client", "-f", manifest, "-o", "json")
+    resources = []
+    while stream:
+        resource, end = json.JSONDecoder().raw_decode(stream)
+        resources.append(resource)
+        stream = stream[end:].lstrip()
+    (sts,) = [r for r in resources if r["kind"] == "StatefulSet"]
+    spec = sts["spec"]
+    del spec["volumeClaimTemplates"]
+    spec["template"]["spec"]["volumes"].append(
+        {"name": "data", "emptyDir": {"medium": "Memory", "sizeLimit": "8Mi"}}
+    )
+    manifest.write_text(
+        json.dumps({"apiVersion": "v1", "kind": "List", "items": resources})
+    )
+    kube("create", "-f", manifest)
+    kube("rollout", "status", "statefulset/full", "--timeout=150s")
+    item = {"Bucket": "full-test", "Key": "protected"}
+    with connect("full-0") as client:
+        leader = ready(client)
+        client.create_bucket(Bucket=item["Bucket"])
+        client.put_bucket_versioning(
+            Bucket=item["Bucket"], VersioningConfiguration={"Status": "Enabled"}
+        )
+        body = os.urandom(3 * 1024 * 1024)
+        initial = client.put_object(**item, Body=body)["VersionId"]
+        cut = state(leader)["commit"]
+        # Header and encryption overhead leave less than 5 MiB for staging.
+        access_block.expect(
+            500, "InternalError", client.put_object, **item, Body=bytes(5 * 1024 * 1024)
+        )
+        assert state(leader)["commit"] == cut
+        check_history(client, item, {initial: body})
+        saved = client.put_object(**item, Body=b"recovered")["VersionId"]
+        check_history(client, item, {initial: body, saved: b"recovered"})
+    with (
+        partition(leader),
+        connect("full-1" if leader == "full-0" else "full-0") as client,
+    ):
+        ready(client, leader)
+        check_history(client, item, {initial: body, saved: b"recovered"})
+    print(
+        "HA disk full: overwrite refused, both acknowledged versions survived leader loss",
+        flush=True,
+    )
+
+
+def sustained_partition():
+    item = {"Bucket": bucket, "Key": "partition-history"}
+    acknowledged = {}
+
+    def write(client):
+        body = os.urandom(65539)
+        version = client.put_object(**item, Body=body)["VersionId"]
+        assert version not in acknowledged
+        acknowledged[version] = body
+
+    with connect("storage-0") as client:
+        isolated = ready(client)
+        write(client)
+    other = next(p for p in workers if p != isolated)
+    with connect(isolated) as minority, connect(other) as majority, partition(isolated):
+        cut = state(isolated)["commit"]
+        successor = ready(majority, isolated)
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            access_block.expect(
+                503,
+                "ServiceUnavailable",
+                minority.put_object,
+                **item,
+                Body=b"forbidden",
+            )
+            access_block.expect(
+                503, "ServiceUnavailable", minority.delete_object, **item
+            )
+            write(majority)
+            time.sleep(1)
+        assert len(acknowledged) >= 10
+        assert state(isolated)["commit"] == cut
+        check_history(majority, item, acknowledged)
+        committed = state(successor)["commit"]
+    wait_for_copy(
+        lambda: state(isolated)["commit"] >= committed,
+        "isolated voter failed to catch up",
+    )
+    with connect(isolated) as healed:
+        ready(healed)
+        write(healed)
+        check_history(healed, item, acknowledged)
+    print(
+        f"30s partition {isolated} -> {successor}: minority stayed at commit {cut}; {len(acknowledged)} acknowledged versions verified after healing",
+        flush=True,
+    )
+    return item, acknowledged
+
+
 def replace_voter():
     target = "storage-2"
     claim = "data-" + target
@@ -670,11 +816,13 @@ def replace_voter():
         "Fresh PVC elected leader; acknowledged writes before, during and after voter loss survived",
         flush=True,
     )
+    history = sustained_partition()
     scale(0)
     scale(3)
     kube("rollout", "status", "statefulset/storage", "--timeout=180s")
     with connect(target) as s3:
         ready(s3)
+        check_history(s3, *history)
         assert s3.get_object(**key_args)["Body"].read() == acknowledged
         assert (
             s3.get_object(Bucket=bucket, Key="after-replacement")["Body"].read()
@@ -682,7 +830,7 @@ def replace_voter():
         )
     assert all(state(p)["generation"] == identity for p in workers)
     print(
-        "Replacement identity and encrypted writes survived full cluster restart",
+        "Replacement identity, partition history and encrypted writes survived full cluster restart",
         flush=True,
     )
 
@@ -1615,6 +1763,7 @@ with tempfile.TemporaryDirectory() as tmp:
         lifecycle_failover()
         replace_voter()
         online_backup()
+        disk_full()
     except Exception:
         subprocess.run(
             ["kubectl", "get", "pods,pvc", "-o", "wide"],

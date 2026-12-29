@@ -69,10 +69,18 @@ try:
     with tempfile.NamedTemporaryFile() as saved:
         aws("get-object", *key, saved.name)
         assert saved.read() == b"committed"
+        saved.seek(0)
+        saved.write(b"recovered")
+        saved.truncate()
+        saved.flush()
+        aws("put-object", *key, "--body", saved.name)
+        aws("get-object", *key, saved.name)
+        saved.seek(0)
+        assert saved.read() == b"recovered"
     subprocess.run(["docker", "exec", name, "/kooler", "health"], check=True)
     subprocess.run(["docker", "exec", name, "/kooler", "verify"], check=True)
 finally:
     if proc.poll() is None:
         subprocess.run(["docker", "stop", "--timeout", "10", name], check=False)
     assert proc.wait(timeout=15) == 0, proc.stderr.read()
-print("Docker image passed")
+print("Docker disk full: committed bytes preserved, subsequent write and verify passed")

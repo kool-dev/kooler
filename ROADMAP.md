@@ -212,9 +212,17 @@ tag identifies a build; production readiness requires the checks below.
   unversioned deletion survived.
 - [ ] Test HA noncurrent expiration and stale multipart cleanup with aged
   data. Measure latency and memory for large buckets and deep histories.
-- [ ] Automate sustained partition, disk-full, interrupted write, checkpoint
-  and power-loss tests. Compare recovered versions and bytes against the
-  acknowledged write history and check that minorities cannot commit.
+- [x] Isolate the leader in [KinD](tests/ha_test.py) on `main`. During
+  30 seconds of writes, the minority refused PUT and DELETE and stayed at
+  commit 302. All 23 acknowledged versions matched byte for byte after
+  healing and a full cluster restart. Backup restoration reached commit 358.
+- [x] Exhaust upload space on `main` using a 4 MiB [standalone Docker
+  volume](tests/docker_test.py) and 8 MiB per HA voter, all on tmpfs.
+  Both modes preserved the previous object and accepted a smaller write.
+  Both encrypted HA versions survived leader isolation.
+- [ ] Test full disks during log and checkpoint writes, prolonged partitions
+  and power loss on persistent storage. Compare recovered versions and
+  bytes against the acknowledged write history.
 - [ ] Measure failover and restore times on real persistent volumes. Rehearse
   upgrade, rollback and disaster recovery using the published runbooks.
 - [ ] Evaluate online voter replacement, rebalancing and live erasure coding
