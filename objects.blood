@@ -111,6 +111,13 @@ fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, pa
 
 fn apply_controls(req: http.Request, dir: str, mut meta: Metadata) -> http.Response
     needs { std.sys.Fs, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    // CopyObject never inherits the source's website redirect, even with COPY.
+    let redirect="x-amz-website-redirect-location"
+    let _ = meta.headers.remove(redirect)
+    if req.header(redirect) is .Some(location) {
+        if !valid_object_redirect(location) { return error_response(400,"InvalidRedirectLocation") }
+        meta.headers.insert(redirect.clone(),location.clone())
+    }
     let tier=req.header("x-amz-storage-class") ?? "STANDARD"
     let _ = meta.headers.remove("x-amz-storage-class")
     if tier!="STANDARD" {
@@ -178,7 +185,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
     if !std.sys.Fs.exists(src)? { return error_response(404, "NoSuchKey") }
     if src == dest && req.header("x-amz-metadata-directive") != .Some("REPLACE") &&
         req.header("x-amz-tagging-directive") != .Some("REPLACE") && req.header("x-amz-server-side-encryption").is_none() &&
-        req.header("x-amz-storage-class").is_none() {
+        req.header("x-amz-storage-class").is_none() && req.header("x-amz-website-redirect-location").is_none() {
         return error_response(400, "InvalidRequest")
     }
     let meta = metadata(src)?

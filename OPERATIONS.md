@@ -166,6 +166,12 @@ Object read and write keys need separate bucket policy grants for
 After deletion, GET returns `404 NoSuchWebsiteConfiguration`. Deleting
 the settings again succeeds. Deleting the bucket also removes its settings.
 
+On `main`, [per-object redirects](https://kool-dev.github.io/kooler/hosting/#redirect-one-object)
+stay with each object version. If a page still redirects after a rule change,
+check `WebsiteRedirectLocation` with a signed HEAD. Replace the object
+without that field to remove the redirect. Check for cached 301 responses
+and bucket routing rules before testing again.
+
 ### Bucket notifications
 
 On `main`, [route create and delete events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).

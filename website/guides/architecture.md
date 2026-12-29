@@ -45,6 +45,11 @@ the bucket lock. The worker opens the file before releasing the lock and
 streams it through the same download path as S3. The hostname mapping comes
 from the environment and stays outside backups.
 
+On `main`, a [per-object redirect](/kooler/hosting/#redirect-one-object)
+lives in the same header as the object's other metadata. Raft and backups
+preserve it with the version. The website can return a 301 after checking
+access and reading the header, without streaming the payload.
+
 On `main`, a [storage class transition](OPERATIONS.md#storage-class-transitions)
 rewrites the file under the write lock to update its header. Kooler stages
 the complete object and preserves its version ID. In HA, the leader also

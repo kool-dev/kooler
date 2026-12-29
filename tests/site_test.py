@@ -115,6 +115,147 @@ def redirect(client):
     request(client, "/private/", 403)
 
 
+LOCAL = "/docs/a%20b?rev=2#part"
+EXTERNAL = "https://example.org:8443/new?q=a%2Bb#top"
+SOURCE = {"Bucket": BUCKET, "Key": "legacy"}
+COPY = {"Bucket": BUCKET, "Key": "copy"}
+MULTI = {"Bucket": BUCKET, "Key": "multi"}
+
+
+def begin_redirects(client):
+    client.put_object(**SOURCE, Body=b"original", WebsiteRedirectLocation=LOCAL)
+    client.copy_object(**COPY, CopySource=SOURCE, WebsiteRedirectLocation=EXTERNAL)
+    client.copy_object(Bucket=BUCKET, Key="plain", CopySource=SOURCE)
+    upload = client.create_multipart_upload(**MULTI, WebsiteRedirectLocation=EXTERNAL)
+    params = dict(**MULTI, UploadId=upload["UploadId"])
+    part = client.upload_part_copy(**params, PartNumber=1, CopySource=SOURCE)
+    return dict(
+        **params,
+        MultipartUpload={
+            "Parts": [{"PartNumber": 1, "ETag": part["CopyPartResult"]["ETag"]}]
+        },
+    )
+
+
+def check_redirects(client, *, complete=True, website=True):
+    objects = [(SOURCE, LOCAL), (COPY, EXTERNAL)]
+    if complete:
+        objects.append((MULTI, EXTERNAL))
+    for obj, target in objects:
+        head = client.head_object(**obj)
+        result = client.get_object(**obj)
+        assert (
+            head["WebsiteRedirectLocation"]
+            == result["WebsiteRedirectLocation"]
+            == target
+        )
+        assert result["Body"].read() == b"original"
+        assert "location" not in result["ResponseMetadata"]["HTTPHeaders"]
+        if website:
+            for method in ("GET", "HEAD"):
+                body, headers = request(
+                    client, "/" + obj["Key"] + "?ignored=1", 301, method=method
+                )
+                assert not body and headers["Location"] == target
+    assert "WebsiteRedirectLocation" not in client.head_object(
+        Bucket=BUCKET, Key="plain"
+    )
+    if website:
+        assert request(client, "/plain")[0] == b"original"
+
+
+def standalone_redirects(client):
+    import requests
+
+    finish = begin_redirects(client)
+    client.complete_multipart_upload(**finish)
+    client.complete_multipart_upload(**finish)
+    check_redirects(client)
+    for bad in (
+        "relative",
+        "//example.org",
+        "ftp://example.org",
+        "/a b",
+        "/" + "x" * 2048,
+    ):
+        expect(
+            400,
+            "InvalidRedirectLocation",
+            client.put_object,
+            **SOURCE,
+            Body=b"bad",
+            WebsiteRedirectLocation=bad,
+        )
+    expect(
+        400,
+        "InvalidRedirectLocation",
+        client.copy_object,
+        **COPY,
+        CopySource=SOURCE,
+        WebsiteRedirectLocation="https://",
+    )
+    expect(
+        400,
+        "InvalidRedirectLocation",
+        client.create_multipart_upload,
+        **MULTI,
+        WebsiteRedirectLocation="data:,x",
+    )
+    assert not client.list_multipart_uploads(Bucket=BUCKET).get("Uploads")
+    check_redirects(client)
+    client.copy_object(**COPY, CopySource=COPY, WebsiteRedirectLocation=LOCAL)
+    assert request(client, "/copy", 301)[1]["Location"] == LOCAL
+    client.copy_object(**COPY, CopySource=SOURCE, MetadataDirective="REPLACE")
+    assert request(client, "/copy")[0] == b"original"
+    client.copy_object(
+        **COPY,
+        CopySource=SOURCE,
+        MetadataDirective="REPLACE",
+        WebsiteRedirectLocation=EXTERNAL,
+    )
+    client.put_object(
+        Bucket=BUCKET,
+        Key="private/redirect",
+        Body=b"",
+        WebsiteRedirectLocation=EXTERNAL,
+    )
+    assert "Location" not in request(client, "/private/redirect", 403)[1]
+    client.put_object(
+        Bucket=BUCKET, Key="alias/index.html", Body=b"", WebsiteRedirectLocation=LOCAL
+    )
+    assert request(client, "/alias/", 301)[1]["Location"] == LOCAL
+    client.put_object(
+        Bucket=BUCKET, Key="old & new/page", Body=b"", WebsiteRedirectLocation=EXTERNAL
+    )
+    assert (
+        request(client, "/old%20%26%20new/page", 301)[1]["Location"]
+        == f"//{HOST}/docs/page"
+    )
+    fields = {"x-amz-website-redirect-location": LOCAL}
+    form = client.generate_presigned_post(
+        BUCKET, "posted", Fields=fields.copy(), Conditions=[fields]
+    )
+    result = requests.post(
+        form["url"], data=form["fields"], files={"file": ("file", b"post")}, timeout=5
+    )
+    assert result.status_code == 204
+    assert request(client, "/posted", 301)[1]["Location"] == LOCAL
+    client.put_bucket_versioning(
+        Bucket=BUCKET, VersioningConfiguration={"Status": "Enabled"}
+    )
+    obj = {"Bucket": BUCKET, "Key": "versioned"}
+    old = client.put_object(**obj, Body=b"v1", WebsiteRedirectLocation=LOCAL)
+    client.put_object(**obj, Body=b"v2")
+    assert request(client, "/versioned")[0] == b"v2"
+    assert (
+        client.head_object(**obj, VersionId=old["VersionId"])["WebsiteRedirectLocation"]
+        == LOCAL
+    )
+    print(
+        "Signed redirects: PUT, COPY, presigned POST, multipart replay, policy, versions and routing passed"
+    )
+
+
 def standalone():
     with tempfile.TemporaryDirectory() as data:
         with server(data) as (client, _):
@@ -131,6 +272,7 @@ def standalone():
             block(client, DEFAULTS)
         with server(data, KOOLER_WEBSITE=ENDPOINT) as (client, _):
             publish(client)
+            standalone_redirects(client)
             for method in ["PUT", "POST", "DELETE", "OPTIONS"]:
                 request(client, "/index.html", 405, method=method)
             for action in (
@@ -177,6 +319,11 @@ def standalone():
             redirect(client)
         with server(data, KOOLER_WEBSITE=ENDPOINT) as (client, _):
             redirect(client)
+            check_redirects(client, website=False)
+            assert (
+                request(client, "/legacy", 301)[1]["Location"]
+                == "https://example.org/legacy"
+            )
             client.delete_bucket_policy(Bucket=BUCKET)
             request(client, status=403)
             client.put_bucket_policy(Bucket=BUCKET, Policy=policy(GRANT, DENY))

@@ -31,6 +31,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Support [per-object website redirects](tests/site_test.py) on `main`.
+  Verified signed PUT, COPY, browser POST, multipart replay and version reads.
+  [HA tests](tests/ha_test.py) completed a multipart redirect on the next
+  leader and recovered redirects and original bytes from commit 299 on
+  three fresh volumes.
 - [x] Store [S3 website configuration](tests/website_test.py) on `main`.
   Signed tests covered 50 ordered rules, rejected replacements, separate
   policy grants and bucket recreation. [HA tests](tests/ha_test.py) verified

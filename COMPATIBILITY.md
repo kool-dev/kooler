@@ -54,11 +54,11 @@ before switching to a newer build.
 
 | Operation | Status | Behavior |
 | --- | --- | --- |
-| PutObject | Partial | Streaming, metadata, checksums, conditional writes and local AES256. PUT, copy and multipart initiation accept [local storage classes](OPERATIONS.md#storage-class-transitions). No SSE-C or KMS. |
-| GetObject | Partial | Full body, one range or numbered part, versions, conditions and signed overrides. |
-| HeadObject | Partial | Metadata, conditionals, range and part lengths. Errors have no XML body. |
+| PutObject | Partial | Streaming, metadata, [website redirects](https://kool-dev.github.io/kooler/hosting/#redirect-one-object), checksums, conditional writes and local AES256. PUT, copy and multipart initiation accept [local storage classes](OPERATIONS.md#storage-class-transitions). No SSE-C or KMS. |
+| GetObject | Partial | Full body, one range or numbered part, versions, conditions and signed overrides. Returns redirect metadata alongside the original bytes. |
+| HeadObject | Partial | Metadata including `WebsiteRedirectLocation`, conditionals, range and part lengths. Errors have no XML body. |
 | GetObjectAttributes | Partial | Selected size, ETag, storage class, checksum and paginated parts. Old multipart files lack the index. |
-| CopyObject | Partial | Local source, version selection, metadata replacement, conditional source and destination. Creates one flat object. |
+| CopyObject | Partial | Local source, version selection, metadata replacement, conditional source and destination. Creates one flat object. Redirects require an explicit destination value even with `COPY`. |
 | DeleteObject | Core | Idempotent missing targets, version removal, delete markers and conditional deletes. |
 | DeleteObjects | Core | Up to 1,000 keys. Conditions apply per entry. Quiet mode retains errors. |
 | GetObjectAcl | Partial | Fixed private ownership. |
@@ -66,7 +66,7 @@ before switching to a newer build.
 | GetObjectTagging | Core | Current or specified version. |
 | PutObjectTagging | Core | Replaces up to 10 tags. |
 | DeleteObjectTagging | Core | Clears tags on the selected version. |
-| CreateMultipartUpload | Partial | Negotiates checksum algorithm and type. Local encryption only. |
+| CreateMultipartUpload | Partial | Negotiates checksum algorithm and type. Records the website redirect for completion. Local encryption only. |
 | UploadPart | Core | Replaceable parts, numbers 1–10,000. |
 | UploadPartCopy | Core | Local object or version, optional inclusive byte range. |
 | ListParts | Core | Part-number marker, checksums and up to 1,000 parts per page. |
@@ -145,7 +145,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketNotificationConfiguration | Partial | [Local event delivery](https://kool-dev.github.io/kooler/notifications/) for object creation and removal. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | No | Standalone mirrors and HA use separate configuration |
 | PutBucketRequestPayment | No | Requester pays |
-| PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all and up to 50 ordered rules. No per-object redirect metadata. |
+| PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
 | PutObjectAnnotation | No | Annotations |
 | RenameObject | No | Directory buckets |
 | RestoreObject | No | Archive retrieval |

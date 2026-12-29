@@ -142,6 +142,10 @@ fn post_upload(req: http.Request, dir: str, bucket: str, mut transfer: Transfer)
     for c in key.chars() { if c < 32 { return error_response(400, "InvalidArgument") } }
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
     let headers = Map.new<str, str>()
+    if form.fields.lookup("x-amz-website-redirect-location") is .Some(location) {
+        if !valid_object_redirect(location) { return error_response(400,"InvalidRedirectLocation") }
+        headers.insert("x-amz-website-redirect-location",location.clone())
+    }
     for name in form.fields.keys_view() {
         if name.starts_with("x-amz-meta-") {
             let value = form.fields.get(name) ?? ""

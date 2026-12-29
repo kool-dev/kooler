@@ -24,6 +24,26 @@ fn site_host(value: str) -> bool {
     true
 }
 
+// Preserve URL escapes, query strings and fragments verbatim. A local
+// redirect must stay on this origin, including in browsers treating \ as /.
+fn valid_object_redirect(value: str) -> bool {
+    if value.is_empty() || value.len()>2048 || value.contains("\\") { return false }
+    for i in 0..value.len() {
+        let c=value.byte(i)
+        if c<33 || c>126 { return false }
+    }
+    if value.starts_with("/") { return !value.starts_with("//") }
+    let lower=std.text.ascii_lower_str(value)
+    let start=if lower.starts_with("https://") { 8u64 } else if lower.starts_with("http://") { 7u64 } else { return false }
+    let end=start
+    while end<value.len() {
+        let c=value.byte(end)
+        if c==47 || c==63 || c==35 { break }
+        end+=1
+    }
+    site_host(value[start..end])
+}
+
 fn site_endpoint() -> SiteEndpoint needs { std.sys.Env } fails { std.Malformed } {
     let setting=std.sys.Env.var("KOOLER_WEBSITE") ?? ""
     if setting.is_empty() { return SiteEndpoint {} }
@@ -99,6 +119,10 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
     let end=meta.size
     let result=status
     if status==200 {
+        if meta.headers.lookup("x-amz-website-redirect-location") is .Some(location) {
+            if !valid_object_redirect(location) { return http.Response.empty(500) }
+            return http.Response.empty(301).with_header("Location",location)
+        }
         let condition=read_condition(req,meta,"")?
         if condition!=200 { return http.Response.empty(condition).with_header("ETag",meta.etag) }
         if req.header("range") is .Some(spec) {
@@ -174,4 +198,13 @@ test "website redirects only use DNS names and numeric ports" {
     assert !site_host("https://example.org")
     assert !site_host("example.org:65536")
     assert !site_host("example.org\r\nBad: 1")
+}
+
+test "object redirects keep local paths on origin and require HTTP destinations" {
+    for value in ["/","/docs/a%20b?x=3#here","http://example.com","HTTPS://example.org:8443?a=1"] {
+        assert valid_object_redirect(value)
+    }
+    for value in ["","//example.org","/\\example.org","/a b","/a\r\nX:1","https://","https:///key","http://u@host","javascript:alert(1)"] {
+        assert !valid_object_redirect(value)
+    }
 }

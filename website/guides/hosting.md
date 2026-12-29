@@ -62,6 +62,37 @@ allowed prefix returns `404`. A matching explicit deny always wins.
   effect on the signed S3 API. `aws:SecureTransport` checks direct TLS;
   Kooler ignores forwarded scheme headers and internal HA encryption.
 
+## Redirect one object
+
+On `main`, you can keep an old link working after you move a page. Add
+`arn:aws:s3:::site-example/old.html` to the policy's `Resource` list above
+and reapply the policy. Then create an object that points to the new page:
+
+```sh
+aws s3api put-object --bucket site-example --key old.html \
+  --website-redirect-location /index.html
+aws s3api head-object --bucket site-example --key old.html \
+  --query WebsiteRedirectLocation --output text
+curl -I -H 'Host: pages.example.test' "$AWS_ENDPOINT_URL_S3/old.html"
+```
+
+The signed HEAD prints `/index.html`. The website returns `301` with
+`Location: /index.html` and an empty body. Signed S3 GET still downloads
+the stored bytes. Kooler checks public access before revealing the target,
+and matching bucket redirects take precedence. A redirect on an index
+object also applies when a visitor requests its directory. A custom error
+page keeps its original error status.
+
+Use a path starting with a single `/` or an absolute HTTP or HTTPS URL
+with a hostname and optional port. Use visible ASCII, up to 2,048 bytes.
+Percent-encode spaces and non-ASCII characters. Kooler preserves the
+target's query and fragment. It never fetches the destination.
+
+For multipart uploads, set `WebsiteRedirectLocation` at initiation.
+For copies, specify it on the destination even with `MetadataDirective=COPY`.
+Uploading or copying without the field clears the redirect on the new
+version. Browsers may cache a permanent redirect after you change it.
+
 ## Expose the site safely
 
 The website shares the S3 listener. Anyone who can connect can set `Host`,

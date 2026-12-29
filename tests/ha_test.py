@@ -785,6 +785,11 @@ def online_backup():
         tiers.verify(s3, s3.head_object(**tiers.OBJ, ChecksumMode="ENABLED"))
         website.check(s3)
         site.verify(s3)
+        site.check_redirects(s3)
+        print(
+            "Restored encrypted object redirects and original payloads passed",
+            flush=True,
+        )
         print("Restored website documents and routing rules passed", flush=True)
         events.check(s3)
         events.receive(s3, archived_event, encrypted=True)
@@ -1007,6 +1012,7 @@ with tempfile.TemporaryDirectory() as tmp:
             first_event = events.start(s3)
             website.start(s3)
             site.publish(s3)
+            redirect_upload = site.begin_redirects(s3)
             viewer = keys.command(s3, "user-add", "viewer", logs.SOURCE, "read")
             print("Pausing leader", leader, flush=True)
             with pause(leader):
@@ -1015,6 +1021,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 events.check(s3)
                 website.check(clients[b])
                 site.verify(clients[b])
+                site.check_redirects(clients[b], complete=False)
+                s3.complete_multipart_upload(**redirect_upload)
+                site.check_redirects(clients[b])
+                print(
+                    "HA object redirects: PUT and COPY survived failover, multipart completed on successor",
+                    flush=True,
+                )
                 website.configure(s3, website.REDIRECT)
                 site.redirect(s3)
                 events.receive(clients[b], first_event, encrypted=True)
@@ -1166,6 +1179,7 @@ with tempfile.TemporaryDirectory() as tmp:
             logs.disable(s3)
             website.check(s3, website.REDIRECT)
             site.redirect(s3)
+            site.check_redirects(s3, website=False)
             website.remove(s3)
             site.request(s3, status=403)
             print(
