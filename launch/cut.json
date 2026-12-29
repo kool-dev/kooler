@@ -9,23 +9,28 @@
     "music": "kooler.wav"
   },
   "markers": {
-    "drip": 75,
-    "blood": 136,
-    "impact": 217,
+    "impact": 20,
+    "compass": 54,
+    "kool": 102,
+    "kooler": 125,
+    "storage": 137,
+    "blood": 190,
     "single": 240,
-    "replication": 336,
-    "ha": 432,
+    "cluster": 336,
+    "failover": 455,
+    "elected": 483,
     "encryption": 528,
     "console": 624,
     "objects": 672,
     "features": 720,
-    "deploy": 768,
-    "logo": 864
+    "cli": 768,
+    "deploy": 864,
+    "closing": 960
   },
   "clips": [
-    {"id":"intro","src":"opening","at":0,"in":0,"duration":192,"track":0,"audio":false},
-    {"id":"hardware","src":"studio","at":192,"in":0,"duration":432,"track":0,"audio":false},
-    {"id":"console","src":"closing","at":624,"in":0,"duration":336,"track":0,"audio":false},
-    {"id":"score","src":"music","at":0,"in":0,"duration":960,"track":1,"video":false}
+    {"id":"intro","src":"opening","at":0,"in":0,"duration":240,"track":0,"audio":false},
+    {"id":"hardware","src":"studio","at":240,"in":0,"duration":384,"track":0,"audio":false},
+    {"id":"console","src":"closing","at":624,"in":0,"duration":432,"track":0,"audio":false},
+    {"id":"score","src":"music","at":0,"in":0,"duration":1056,"track":1,"video":false}
   ]
 }
