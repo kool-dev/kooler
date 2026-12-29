@@ -23,6 +23,27 @@ Existing v0.1 files remain readable. Verification uses MD5 for old single-part
 objects; old multipart ETags cannot verify a whole file. Re-upload those from
 a trusted copy to populate SHA-256.
 
+### Multipart storage upgrade
+
+On `main` after 0.9.0, multipart completion appends the ordered part sizes
+and available checksums to the object file. The index shares the object's
+encryption settings. The header stores its byte length and SHA-256 digest.
+`verify` checks the index separately. Object sizes and downloads exclude it.
+
+Take a verified backup before upgrading. Older binaries cannot read new
+indexed files. Stop writes and upgrade all HA voters together before resuming
+traffic. To roll back, restore the pre-upgrade backup to fresh storage.
+Older multipart objects still support full and range reads. `ObjectParts`
+is absent and `partNumber` returns `NotImplemented` for those objects;
+re-upload them as multipart to record boundaries.
+
+HA replication and native backups preserve the index. Standalone S3 mirrors
+send a single PUT and flatten multipart objects. Repair from such a mirror
+requires the original index to be intact locally. Restore from a native
+backup if the index or the whole multipart file was lost.
+
+### Worker and catalog behavior
+
 Each worker handles one connection at a time, up to 100 requests with a
 350 ms idle wait between requests. Bucket and key locks allow independent
 writes; namespace changes and copies take a global lock. The SQLite WAL

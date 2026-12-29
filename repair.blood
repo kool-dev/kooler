@@ -12,6 +12,7 @@ fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: s
     let code = Native.transfer("GET", remote, "${peer.access}:${peer.secret}", "x-amz-content-sha256: $hash",
         fd.borrow().raw_fd(), 0, expected.size)
     if code != 200 { return false }
+    preserve_index(path,fd,expected)?
     finish_payload(fd)?
     let meta = expected.clone()
     meta.encrypted = Native.encrypted() == 1

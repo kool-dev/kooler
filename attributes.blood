@@ -1,0 +1,100 @@
+namespace kooler
+
+// The part index follows the logical bytes in the same encrypted stream.
+// Its hash is in the header. Ordinary reads never need to parse the index.
+struct ObjectPart {
+    start: u64
+    size: u64
+    algorithm: str
+    checksum: str
+}
+
+fn index_bytes(fd: std.os.Fd, meta: Metadata) -> std.bytes.Bytes
+    needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+    if meta.index_size>700000 { fail std.sys.io(.Invalid,"multipart index too large") }
+    let buf = std.bytes.Bytes.with_capacity(meta.index_size)
+    while buf.len()<meta.index_size {
+        let n = read_payload(fd,16384+meta.size+buf.len(),meta.index_size-buf.len(),mut buf)?
+        if n==0 { fail std.sys.io(.UnexpectedEof,"multipart index") }
+    }
+    if std.enc.hex_32(std.crypto.sha256(buf.view_of()))!=meta.index_sha256 {
+        fail std.sys.io(.Invalid,"multipart index digest")
+    }
+    buf
+}
+
+fn preserve_index(path: str, dest: std.os.Fd, meta: Metadata)
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    if meta.index_size==0 { return }
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer close_file(move fd)
+    let buf = index_bytes(fd,meta)?
+    write_payload(dest,buf.view_of())?
+}
+
+fn object_parts(path: str, meta: Metadata) -> Vec<ObjectPart>
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer close_file(move fd)
+    let buf = index_bytes(fd,meta)?
+    let text = std.text.from_utf8_slice(buf.view_of())?
+    let parts = Vec.new<ObjectPart>()
+    let offset = 0u64
+    for line in text.split("\n") {
+        let row = line.split(":")
+        if row.len()!=3 || parts.len()>=10000 { fail std.sys.io(.Invalid,path) }
+        let size = std.num.parse_u64(row[0]) ?? std.u64.MAX
+        if size>meta.size-offset || row[1].is_empty()!=row[2].is_empty() ||
+            (!row[1].is_empty() && (!checksum_algorithms().contains(row[1]) ||
+                (try std.enc.base64_decode_vec(row[2],.Standard)).is_err())) {
+            fail std.sys.io(.Invalid,path)
+        }
+        parts.push(ObjectPart { start:offset, size, algorithm:row[1].clone(), checksum:row[2].clone() })
+        offset+=size
+    }
+    if offset!=meta.size || !meta.etag.ends_with("-${parts.len()}\"") { fail std.sys.io(.Invalid,path) }
+    parts
+}
+
+fn attributes(req: http.Request, path: str, meta: Metadata, date: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
+    let selected = Set.new<str>()
+    for name in (req.header("x-amz-object-attributes") ?? "").split(",") {
+        let field = name.trim()
+        if field!="ETag" && field!="ObjectSize" && field!="StorageClass" && field!="Checksum" && field!="ObjectParts" {
+            return error_response(400,"InvalidArgument")
+        }
+        let _ = selected.insert(field.clone())
+    }
+    let limit = std.num.parse_u64(req.header("x-amz-max-parts") ?? "1000") ?? 1001
+    let marker = std.num.parse_u64(req.header("x-amz-part-number-marker") ?? "0") ?? 10001
+    if selected.is_empty() || limit>1000 || marker>10000 { return error_response(400,"InvalidArgument") }
+    let out = "<GetObjectAttributesOutput xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+    if selected.contains("ETag") { out.push("<ETag>${escape(meta.etag.replace("\"",""))}</ETag>") }
+    if selected.contains("ObjectSize") { out.push("<ObjectSize>${meta.size}</ObjectSize>") }
+    if selected.contains("StorageClass") { out.push("<StorageClass>STANDARD</StorageClass>") }
+    if selected.contains("Checksum") && !meta.sum_value.is_empty() {
+        out.push("<Checksum>${checksum_xml(meta)}<ChecksumType>${meta.sum_type}</ChecksumType></Checksum>")
+    }
+    if selected.contains("ObjectParts") && meta.index_size>0 {
+        let parts = object_parts(path,meta)?
+        let end = std.num.min(marker+limit,parts.len())
+        let more = limit>0 && end<parts.len()
+        out.push("<ObjectParts><PartsCount>${parts.len()}</PartsCount><MaxParts>$limit</MaxParts><PartNumberMarker>$marker</PartNumberMarker><IsTruncated>$more</IsTruncated>")
+        if more { out.push("<NextPartNumberMarker>$end</NextPartNumberMarker>") }
+        for i in std.num.min(marker,end)..end {
+            let part = parts[i]
+            out.push("<Part><PartNumber>${i+1}</PartNumber><Size>${part.size}</Size>")
+            if !part.algorithm.is_empty() {
+                let tag = "Checksum${part.algorithm}"
+                out.push("<$tag>${part.checksum}</$tag>")
+            }
+            out.push("</Part>")
+        }
+        out.push("</ObjectParts>")
+    }
+    out.push("</GetObjectAttributesOutput>")
+    let response = xml(out).with_header("Last-Modified",date)
+    if meta.version!="null" { response = response.with_header("x-amz-version-id",meta.version) }
+    response
+}

@@ -255,14 +255,21 @@ with (
     with server(primary) as (client, _):
         assert not list(staging.glob("*.partial"))
         assert read_hash(client.get_object(**obj)) == expected.digest()
-    file = next(Path(primary, bucket).glob("*.obj"))
-    with file.open("r+b") as damaged:
-        damaged.seek(-1, 2)
-        last = damaged.read(1)[0]
-        damaged.seek(-1, 2)
-        damaged.write(bytes([last ^ 1]))
-    result = subprocess.run(
-        ["./kooler", "verify"], env=env, capture_output=True, check=False
+    file = Path(
+        primary, bucket, hashlib.sha256(obj["Key"].encode()).hexdigest() + ".obj"
     )
-    assert result.returncode != 0 and b"Failed integrity check" in result.stderr
+    for position in (16384, file.stat().st_size - 1):
+        with file.open("r+b") as damaged:
+            damaged.seek(position)
+            original = damaged.read(1)
+            damaged.seek(position)
+            damaged.write(bytes([original[0] ^ 1]))
+        result = subprocess.run(
+            ["./kooler", "verify"], env=env, capture_output=True, check=False
+        )
+        assert result.returncode != 0 and b"Failed integrity check" in result.stderr
+        assert (b"multipart index" in result.stderr) == (position != 16384)
+        with file.open("r+b") as repaired:
+            repaired.seek(position)
+            repaired.write(original)
 print("Storage, concurrency, monitoring and replication passed")

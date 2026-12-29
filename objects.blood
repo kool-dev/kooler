@@ -14,6 +14,8 @@ struct Metadata {
     sum_algorithm: str = ""
     sum_type: str = ""
     sum_value: str = ""
+    index_size: u64 = 0
+    index_sha256: str = ""
     version: str = "null"
     deleted: bool = false
     tags: Map<str, str> = Map.new<str, str>()
@@ -58,11 +60,15 @@ fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Fs, Native 
     let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf.view_range(if encrypted { 1 } else { 0 }, i))?)?
     let length = std.sys.Fs.size(fd)?
     if meta.encrypted != encrypted || meta.size > 5497558138880 { fail std.sys.io(.Invalid, path) }
+    if meta.index_size>700000 || (meta.index_size==0)!=meta.index_sha256.is_empty() ||
+        (meta.index_size>0 && (meta.index_sha256.len()!=64 || length!=16384+meta.size+overhead(meta))) {
+        fail std.sys.io(.Invalid,path)
+    }
     if encrypted {
         if length != 16384 + meta.size + overhead(meta) { fail std.sys.io(.Invalid, path) }
         return meta
     }
-    if length < meta.size || (length-meta.size != 16384 && length-meta.size != i+1) {
+    if length < meta.size || (length-meta.size != 16384+meta.index_size && length-meta.size != i+1) {
         fail std.sys.io(.Invalid, path)
     }
     meta
@@ -174,6 +180,9 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     meta.until = ""
     meta.retention = "COMPLIANCE"
     let length = std.sys.Fs.stat(src)?.len - overhead(meta)
+    // CopyObject creates a new, single-part representation.
+    meta.index_size = 0
+    meta.index_sha256 = ""
     if length < meta.size { return error_response(500, "InternalError") }
     if req.header("x-amz-copy-source-if-match") is .Some(expected) {
         if expected != "*" && meta.etag != expected { return error_response(412, "PreconditionFailed") }
@@ -290,13 +299,33 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     let date = std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
     if meta.key != key || length < meta.size { return error_response(500, "InternalError") }
+    if params.contains("attributes") { return attributes(req,path,meta,date[6..35].clone())? }
     let offset = length - meta.size
     let range = req.header("range")
+    let part_count = 0u64
+    let part_algorithm = ""
+    let part_checksum = ""
     let (a, b) = if range is .Some(spec) {
         let .Some(bounds) = byte_range(spec, meta.size) else { return error_response(416, "InvalidRange") }
         bounds
+    } else if params.lookup("partNumber") is .Some(raw) {
+        let number = std.num.parse_u64(raw) ?? 0
+        if number==0 || number>10000 { return error_response(400,"InvalidArgument") }
+        if meta.index_size==0 {
+            if !meta.completion.is_empty() || meta.etag.contains("-") { return error_response(501,"NotImplemented") }
+            if number!=1 { return error_response(400,"InvalidPart") }
+            (0u64,meta.size)
+        } else {
+            let parts = object_parts(path,meta)?
+            if number>parts.len() { return error_response(400,"InvalidPart") }
+            let part = parts[number-1]
+            part_count = parts.len()
+            part_algorithm = part.algorithm.clone()
+            part_checksum = part.checksum.clone()
+            (part.start,part.start+part.size)
+        }
     } else { (0u64, meta.size) }
-    let status = if range.is_some() { 206u16 } else { 200u16 }
+    let status = if range.is_some() || (part_count>0 && b>a) { 206u16 } else { 200u16 }
     if method == .Get {
         transfer.download = path.clone()
         transfer.encrypted = meta.encrypted
@@ -314,13 +343,19 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     }
     if !meta.sha256.is_empty() { response = response.with_header("x-kooler-sha256", meta.sha256) }
     let mode = req.header("x-amz-checksum-mode") ?? (params.get("x-amz-checksum-mode") ?? "")
-    if mode=="ENABLED" && range.is_none() && !meta.sum_value.is_empty() {
+    if part_count>0 {
+        response = response.with_header("x-amz-mp-parts-count","$part_count")
+        if mode=="ENABLED" && !part_checksum.is_empty() {
+            response = response.with_header(checksum_name(part_algorithm),part_checksum)
+                .with_header("x-amz-checksum-type",meta.sum_type)
+        }
+    } else if mode=="ENABLED" && range.is_none() && !meta.sum_value.is_empty() {
         response = response.with_header(checksum_name(meta.sum_algorithm),meta.sum_value)
             .with_header("x-amz-checksum-type",meta.sum_type)
     }
     response = response.with_header("Content-Security-Policy", "sandbox; default-src 'none'")
         .with_header("X-Content-Type-Options", "nosniff")
-    if range.is_some() { response = response.with_header("Content-Range", "bytes $a-${b-1}/${meta.size}") }
+    if status==206 { response = response.with_header("Content-Range", "bytes $a-${b-1}/${meta.size}") }
     for name in meta.headers.keys_view() {
         response = response.with_header(name, meta.headers.get(name) ?? "")
     }

@@ -161,6 +161,7 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
     let fd = new_stage(transfer.stage)?
     defer close_file(move fd)
     append_range(path, fd, length-meta.size, meta.size, meta.sha256)?
+    preserve_index(path,fd,meta)?
     finish_payload(fd)?
     meta.encrypted = Native.encrypted() == 1
     let header = std.json.encode(meta)

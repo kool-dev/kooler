@@ -172,6 +172,10 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   IDs, fetch the next page before aborting the upload used as its marker.
   Retrying completion with the same
   upload ID and body returns the original result while that generation is current.
+  On `main`, new multipart objects support GET and HEAD by `partNumber`.
+  `GetObjectAttributes` returns selected ETag, size, storage class, checksum
+  and paginated part details, including on retained versions. Review the
+  [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade) before deployment.
 - Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
   10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.
   HTTP `Transfer-Encoding: chunked` remains limited to 4 GiB minus one byte.
@@ -207,7 +211,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 211 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 226 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

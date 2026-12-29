@@ -68,12 +68,14 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     }
     let controls = 0u64
     for name in ["policy", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
-        "delete", "lifecycle", "encryption", "uploads", "uploadId", "location", "acl"] {
+        "delete", "lifecycle", "encryption", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
     if controls > 1 || (params.contains("versionId") && controls > 0 && !params.contains("tagging") &&
-        !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl")) ||
-        (params.contains("partNumber") && !params.contains("uploadId")) { return error_response(400, "InvalidRequest") }
+        !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl") && !params.contains("attributes")) ||
+        (params.contains("partNumber") && !params.contains("uploadId") &&
+            (controls>0 || (method!=.Get && method!=.Head) || req.header("range").is_some())) ||
+        (params.contains("attributes") && method!=.Get) { return error_response(400, "InvalidRequest") }
     if !browser_post(req) && !allowed_request(transfer.access, req, params) {
         return error_response(403, "AccessDenied")
     }
@@ -84,6 +86,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    if !has_key && (params.contains("attributes") || params.contains("partNumber")) { return error_response(400,"InvalidRequest") }
     if params.contains("acl") {
         if method != .Get { return error_response(400, "AccessControlListNotSupported") }
         if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
@@ -137,7 +140,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
             name == "x-amz-checksum-crc32c" || name == "x-amz-checksum-sha256" || name == "x-amz-checksum-sha1") { continue }
         if has_key && method == .Get && name.starts_with("response-") { continue }
         if name == "uploads" || name == "uploadId" || name == "partNumber" || name == "delete" { continue }
-        if has_key && name == "versionId" { continue }
+        if has_key && (name == "versionId" || name=="attributes") { continue }
         if has_key && (name == "tagging" || name == "retention" || name == "legal-hold") { continue }
         if !has_key && (name == "versioning" || name == "versions" || name == "version-id-marker") { continue }
         if method == .Get && params.contains("uploadId") && (name == "max-parts" || name == "part-number-marker") { continue }
@@ -146,7 +149,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         if !has_key && method == .Get && allowed.contains(name) { continue }
         return error_response(501, "NotImplemented")
     }
-    let multi = params.contains("uploads") || params.contains("uploadId") || params.contains("partNumber")
+    let multi = params.contains("uploads") || params.contains("uploadId")
     if !has_key && params.contains("versioning") {
         if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
         return versioning(req, dir)?

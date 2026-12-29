@@ -50,6 +50,16 @@ with tempfile.TemporaryDirectory() as tmp:
     with server(str(root)) as (client, _):
         client.create_bucket(Bucket=bucket)
         client.put_object(Bucket=bucket, Key="legacy", Body=b"legacy")
+        migration = {"Bucket": bucket, "Key": "migration"}
+        upload = dict(
+            **migration,
+            UploadId=client.create_multipart_upload(**migration)["UploadId"],
+        )
+        part = client.upload_part(**upload, PartNumber=1, Body=b"x" * 65535)
+        client.complete_multipart_upload(
+            **upload,
+            MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": part["ETag"]}]},
+        )
         try:
             client.put_object(**obj, Body=b"data", ServerSideEncryption="AES256")
             raise AssertionError("encryption silently ignored")
@@ -127,6 +137,17 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         assert result["ServerSideEncryption"] == "AES256"
         expected = body + data[65530:65542]
+        client.put_object_tagging(
+            **obj, Tagging={"TagSet": [{"Key": "tag", "Value": "multipart"}]}
+        )
+        assert (
+            client.get_object(**obj, PartNumber=2)["Body"].read() == data[65530:65542]
+        )
+        client.copy_object(Bucket=bucket, Key="flat", CopySource=obj)
+        flat = client.get_object_attributes(
+            Bucket=bucket, Key="flat", ObjectAttributes=["ObjectParts", "ObjectSize"]
+        )
+        assert "ObjectParts" not in flat and flat["ObjectSize"] == len(expected)
         assert client.get_object(**obj)["Body"].read() == expected
         assert client.get_object(**obj, VersionId="null")["Body"].read() == data
         command(root, "backup", str(base / "backup"), **settings)
@@ -151,7 +172,11 @@ with tempfile.TemporaryDirectory() as tmp:
         legacy = client.get_object(Bucket=bucket, Key="legacy")
         assert legacy["ServerSideEncryption"] == "AES256"
         assert legacy["Body"].read() == b"legacy"
+        migrated = client.get_object(**migration, PartNumber=1)
+        assert migrated["ServerSideEncryption"] == "AES256"
+        assert migrated["PartsCount"] == 1 and migrated["Body"].read() == b"x" * 65535
         assert client.get_object(**obj)["Body"].read() == expected
+        assert client.get_object(**obj, PartNumber=1)["Body"].read() == body
     command(root, "reindex", **settings)
     flip(path, 16400)
     command(root, "verify", success=False, **settings)

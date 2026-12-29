@@ -416,6 +416,34 @@ def online_backup():
         protected = s3.put_object(**locked, Body=b"retained")["VersionId"]
         before = s3.put_object(**live, Body=b"before")["VersionId"]
         payload = os.urandom(8 * 1024 * 1024)
+        # Complete before the snapshot and archive it. Restoration must carry
+        # the original layout even though no upload directory survives.
+        indexed = {"Bucket": bucket, "Key": "completed"}
+        upload = s3.create_multipart_upload(**indexed, ChecksumAlgorithm="SHA256")
+        chunks = [payload[:5242883], payload[5242883:]]
+        manifest = []
+        for n, chunk in enumerate(chunks, 1):
+            saved = s3.upload_part(
+                **indexed,
+                UploadId=upload["UploadId"],
+                PartNumber=n,
+                Body=chunk,
+                ChecksumAlgorithm="SHA256",
+            )
+            manifest.append(
+                {
+                    "PartNumber": n,
+                    "ETag": saved["ETag"],
+                    "ChecksumSHA256": base64.b64encode(
+                        hashlib.sha256(chunk).digest()
+                    ).decode(),
+                }
+            )
+        completed = s3.complete_multipart_upload(
+            **indexed, UploadId=upload["UploadId"], MultipartUpload={"Parts": manifest}
+        )
+        s3.put_object(**indexed, Body=b"replacement")
+        indexed["VersionId"] = completed["VersionId"]
         for i in range(4):
             s3.put_object(Bucket=bucket, Key=f"payload-{i}", Body=payload)
         pending["UploadId"] = s3.create_multipart_upload(
@@ -552,6 +580,25 @@ def online_backup():
             and history["DeleteMarkers"][0]["IsLatest"]
         )
         assert not any(v["Key"] == "later" for v in history["Versions"])
+        attrs = s3.get_object_attributes(
+            **indexed, ObjectAttributes=["ObjectSize", "Checksum", "ObjectParts"]
+        )
+        assert attrs["ObjectSize"] == len(payload)
+        assert attrs["Checksum"]["ChecksumSHA256"] == completed["ChecksumSHA256"]
+        assert len(attrs["ObjectParts"]["Parts"]) == 2
+        for n, chunk in enumerate(chunks, 1):
+            row = attrs["ObjectParts"]["Parts"][n - 1]
+            assert row["PartNumber"] == n and row["Size"] == len(chunk)
+            assert row["ChecksumSHA256"] == manifest[n - 1]["ChecksumSHA256"]
+            restored_part = s3.get_object(
+                **indexed, PartNumber=n, ChecksumMode="ENABLED"
+            )
+            assert restored_part["ChecksumSHA256"] == row["ChecksumSHA256"]
+            assert restored_part["Body"].read() == chunk
+        print(
+            "Restored archived part boundaries, bytes and SHA256 checksums passed",
+            flush=True,
+        )
         result = s3.complete_multipart_upload(
             **pending, MultipartUpload={"Parts": [part]}, ChecksumSHA256=expected
         )

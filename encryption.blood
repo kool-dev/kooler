@@ -18,7 +18,8 @@ fn check_store_key(base: str, initialize: bool) needs { std.sys.Fs, std.sys.Stdi
 }
 
 fn overhead(meta: Metadata) -> u64 {
-    if meta.encrypted { ((meta.size+65535)/65536)*16 } else { 0 }
+    let stored = meta.size + meta.index_size
+    if meta.encrypted { meta.index_size + ((stored+65535)/65536)*16 } else { meta.index_size }
 }
 
 // Migrate one generation at a time. Never publish a replacement until the old
@@ -31,7 +32,8 @@ fn encrypt_generation(path: str, stage: str) -> u64 needs { std.sys.Fs, std.sys.
     if !meta.deleted && meta.sha256.is_empty() { verify_payload(path, meta)? }
     let file = new_stage(stage)?
     defer close_file(move file)
-    append_range(path, file, length-meta.size, meta.size, meta.sha256)?
+    append_range(path, file, length-meta.size-meta.index_size, meta.size, meta.sha256)?
+    preserve_index(path,file,meta)?
     finish_payload(file)?
     meta.encrypted = true
     if !meta.deleted && meta.sha256.is_empty() { meta.sha256 = file_sha256(file, 16384, meta.size)? }

@@ -64,6 +64,10 @@ fn verify_payload(path: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, 
     defer close_file(move fd)
     let len = std.sys.Fs.size(fd)? - overhead(meta)
     if len < meta.size { fail std.sys.io(.Invalid, path) }
+    if meta.index_size>0 && (try index_bytes(fd,meta)).is_err() {
+        std.sys.Stdio.eprintln("Failed integrity check: $path (multipart index)")
+        fail std.sys.io(.Invalid,path)
+    }
     let ok = if !meta.sha256.is_empty() {
         (file_sha256(fd, len-meta.size, meta.size) ?? "") == meta.sha256
     } else {

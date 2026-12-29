@@ -4,9 +4,9 @@ Goal: one lightweight Blood server that works on a single Linux machine or
 as a highly available Kubernetes cluster. Keep standalone setup independent
 of cluster services. Protect acknowledged writes in both modes.
 
-**Completed on main:** multipart checksum responses. **Next:** map remaining
-S3 compatibility gaps, including GetObjectAttributes and reads by part number.
-HA remains experimental.
+**Completed on main:** GetObjectAttributes and multipart GET/HEAD by part
+number. **Next:** publish the S3 compatibility table and identify missing
+conditional request, header and error cases. HA remains experimental.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -27,7 +27,7 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
-- [x] Pass 211 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
+- [x] Pass 226 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
   and 14 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
 - [x] Test bucket defaults, retention bypass permissions, legal holds and
@@ -36,6 +36,10 @@ tag identifies a build; production readiness requires the checks below.
   and HEAD. [SDK tests](tests/checksum_test.py) cover seven combinations,
   bad checksums, retries and encrypted restarts. The HA suite also completes
   a restored upload and checks the composite SHA-256 value.
+- [x] Serve paginated object attributes and individual parts. All 15 added
+  upstream tests passed. Encrypted restart tests check seven checksum modes.
+  The [HA restore test](tests/ha_test.py) reads both parts and validates
+  their SHA-256 checksums from an archived generation after failover.
 - [ ] Publish an operation-by-operation compatibility table. Map partial
   coverage to failing or missing tests, starting with multipart pagination,
   conditional requests, response headers and S3 error codes.

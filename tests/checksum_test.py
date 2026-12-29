@@ -150,6 +150,30 @@ with tempfile.TemporaryDirectory() as tmp:
             retry = s3.complete_multipart_upload(**args, **{field: expected})
             assert retry[field] == expected and retry["ChecksumType"] == kind
             assert field not in s3.head_object(**obj)
+            page = s3.get_object_attributes(
+                **obj, ObjectAttributes=["ObjectParts", "Checksum"], MaxParts=1
+            )
+            assert "ETag" not in page and "ObjectSize" not in page
+            assert page["Checksum"][field] == expected
+            assert page["ObjectParts"]["NextPartNumberMarker"] == 1
+            assert page["ObjectParts"]["Parts"][0][field] == parts[0][field]
+            page = s3.get_object_attributes(
+                **obj, ObjectAttributes=["ObjectParts"], PartNumberMarker=1
+            )
+            assert page["ObjectParts"]["Parts"][0][field] == parts[1][field]
+            assert not page["ObjectParts"]["IsTruncated"]
+            for n, chunk in enumerate(blocks, 1):
+                for operation in [s3.head_object, s3.get_object]:
+                    response = operation(**obj, PartNumber=n, ChecksumMode="ENABLED")
+                    assert response["PartsCount"] == 2
+                    assert response["ContentLength"] == len(chunk)
+                    assert response[field] == parts[n - 1][field]
+                    if "Body" in response:
+                        assert response["Body"].read() == chunk
+            rejected("InvalidPart", s3.get_object, **obj, PartNumber=3)
+            rejected(
+                "InvalidRequest", s3.get_object, **obj, PartNumber=1, Range="bytes=0-2"
+            )
             for operation in [s3.get_object, s3.head_object]:
                 response = operation(**obj, ChecksumMode="ENABLED")
                 assert (response[field], response["ChecksumType"]) == (expected, kind)
@@ -157,4 +181,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert response["Body"].read() == payload
             partial = s3.get_object(**obj, Range="bytes=1-3", ChecksumMode="ENABLED")
             assert field not in partial and partial["Body"].read() == payload[1:4]
-            print(kind, field, "completion, retry, HEAD, GET and range passed")
+            print(
+                kind,
+                field,
+                "completion, retry, HEAD, GET, range, attributes and parts passed",
+            )

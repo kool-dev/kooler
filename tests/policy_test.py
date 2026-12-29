@@ -68,6 +68,8 @@ with tempfile.TemporaryDirectory() as data:
         admin.put_bucket_policy(Bucket=bucket, Policy=json.dumps(policy))
         assert json.loads(admin.get_bucket_policy(Bucket=bucket)["Policy"]) == policy
         assert app.get_object(**open_obj)["Body"].read() == b"allowed"
+        denied(lambda: app.get_object_attributes(**open_obj, ObjectAttributes=["ETag"]))
+        denied(lambda: app.get_object(**locked, PartNumber=1))
         app.put_object(**open_obj, Body=b"changed")
         scoped = app.generate_presigned_post(bucket, "docs/${filename}")
         for filename, expected in [("uploaded", 204), ("private", 204)]:

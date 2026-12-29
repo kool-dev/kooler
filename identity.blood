@@ -75,6 +75,10 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("attributes") {
+        let action = if q.contains("versionId") { "s3:GetObjectVersion" } else { "s3:GetObject" }
+        return get && permits(rules,action,arn) && permits(rules,"${action}Attributes",arn)
+    }
     if q.contains("acl") {
         let action = if !has_key { "s3:GetBucketAcl" } else if q.contains("versionId") { "s3:GetObjectVersionAcl" } else { "s3:GetObjectAcl" }
         return permits(rules, action, arn)
@@ -170,7 +174,7 @@ fn manage_users(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env, 
     if args[0] != "user-add" || updated.len() != users.len() || args.len() < 4 ||
         !valid_bucket(args[2]) || (args[3] != "read" && args[3] != "write") { fail std.Malformed { at: 2 } }
     let arn = "arn:aws:s3:::${args[2]}"
-    let actions: Vec<str> = ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"]
+    let actions: Vec<str> = ["s3:GetObject", "s3:GetObjectAttributes", "s3:ListBucket", "s3:GetBucketLocation"]
     if args[3] == "write" {
         for action in ["s3:PutObject", "s3:DeleteObject", "s3:ListMultipartUploadParts", "s3:AbortMultipartUpload", "s3:ListBucketMultipartUploads"] {
             actions.push(action.clone())
