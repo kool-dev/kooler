@@ -107,6 +107,46 @@ with tempfile.TemporaryDirectory() as data:
             assert error.response["Error"]["Code"] == "AccessDenied"
 print("Version history passed")
 
+with tempfile.TemporaryDirectory() as data, server(data) as (s3, _):
+    s3.create_bucket(Bucket=bucket)
+    s3.put_bucket_versioning(
+        Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+    )
+    old = s3.put_object(**obj, Body=b"old")
+    current = s3.put_object(**obj, Body=b"current")
+    target = {**obj, "VersionId": old["VersionId"]}
+    stale = {"IfMatch": current["ETag"], "IfMatchSize": 3}
+    try:
+        s3.delete_object(**target, **stale)
+        raise AssertionError("current ETag authorized deletion of an older version")
+    except ClientError as error:
+        assert error.response["Error"]["Code"] == "PreconditionFailed"
+    assert s3.get_object(**target)["Body"].read() == b"old"
+    # One failing predicate must leave that generation intact even in
+    # quiet mode. Other matching entries in the batch still succeed.
+    batch = [
+        {
+            "Key": obj["Key"],
+            "VersionId": old["VersionId"],
+            "ETag": old["ETag"],
+            "Size": 7,
+        },
+        {
+            "Key": obj["Key"],
+            "VersionId": current["VersionId"],
+            "ETag": current["ETag"],
+            "Size": 7,
+        },
+    ]
+    result = s3.delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+    assert "Deleted" not in result
+    assert len(result["Errors"]) == 1
+    assert result["Errors"][0]["VersionId"] == old["VersionId"]
+    assert result["Errors"][0]["Code"] == "PreconditionFailed"
+    assert s3.get_object(**obj)["Body"].read() == b"old"
+    assert len(s3.list_object_versions(Bucket=bucket)["Versions"]) == 1
+print("Archived conditional delete and mixed quiet batch passed")
+
 
 def forbidden(operation, **params):
     try:
@@ -154,7 +194,7 @@ with tempfile.TemporaryDirectory() as data:
                             "Action": "s3:BypassGovernanceRetention",
                             "Resource": f"arn:aws:s3:::{bucket}/*",
                         }
-                    ]
+                    ],
                 }
             ),
         )

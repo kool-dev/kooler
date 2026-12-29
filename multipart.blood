@@ -59,19 +59,24 @@ fn delete_many(req: http.Request, dir: str, stage: str) -> http.Response needs {
     let .Some((rows, quiet)) = (try records(req.body_bytes(), "Delete", "Object")).ok()
         else { return error_response(400, "MalformedXML") }
     if rows.len() > 1000 { return error_response(400, "MalformedXML") }
+    let conditions = Vec.new<DeleteConditions>()
     for row in rows {
         if !row.contains("Key") || !valid_version(row.get("VersionId") ?? "null") { return error_response(400, "InvalidRequest") }
+        conditions.push(delete_conditions(row.lookup("ETag"),row.lookup("Size"),row.lookup("LastModifiedTime"),true)?)
     }
     let out = "<DeleteResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
-    for row in rows {
+    for i in 0..rows.len() {
+        let row = rows[i]
         let key = row.get("Key") ?? ""
         let fields = "<Key>${escape(key)}</Key>"
         let result = if row.lookup("VersionId") is .Some(id) {
             fields.push("<VersionId>$id</VersionId>")
-            remove_version(dir, key, id, bypass(req))?
-        } else if std.sys.Fs.exists("$dir/.versioning")? {
-            delete_marker(dir, key, stage)?
-        } else { erase(dir, key)?; http.Response.no_content() }
+            remove_version(dir, key, id, bypass(req),conditions[i])?
+        } else { delete_current(dir,key,stage,conditions[i])? }
+        if result.status==412 {
+            out.push("<Error>$fields<Code>PreconditionFailed</Code><Message>Precondition failed</Message></Error>")
+            continue
+        }
         if result.status == 403 {
             out.push("<Error>$fields<Code>AccessDenied</Code><Message>Access Denied</Message></Error>")
             continue
@@ -337,10 +342,11 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             }
         }
         if req.header("if-match") is .Some(expected) {
-            if !live || (expected != "*" && expected != etag) { return error_response(412, "PreconditionFailed") }
+            if !live { return error_response(404,"NoSuchKey") }
+            if !etag_matches(expected,etag) { return error_response(412, "PreconditionFailed") }
         }
         if req.header("if-none-match") is .Some(excluded) {
-            if live && (excluded == "*" || excluded == etag) { return error_response(412, "PreconditionFailed") }
+            if live && etag_matches(excluded,etag) { return error_response(412, "PreconditionFailed") }
         }
     }
     if !std.sys.Fs.exists("$folder/info")? { return error_response(404, "NoSuchUpload") }

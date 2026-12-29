@@ -49,7 +49,56 @@ fn delete_marker(dir: str, key: str, stage: str) -> http.Response
         .with_header("x-amz-version-id", result.header("x-amz-version-id") ?? "null")
 }
 
-fn remove_version(dir: str, key: str, id: str, override_governance: bool) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
+struct DeleteConditions {
+    etag: Option<str>
+    excluded: Option<str> = .None
+    size: Option<u64> = .None
+    modified: Option<i64> = .None
+}
+
+// Botocore also sends HTTP dates inside DeleteObjects XML. Accept RFC3339
+// there for clients using the XML timestamp format.
+// Compare at the precision exposed by Last-Modified.
+fn delete_conditions(etag: Option<str>, size: Option<str>, modified: Option<str>, batch: bool) -> DeleteConditions
+    fails { std.Malformed } {
+    let conditions = DeleteConditions { etag:etag.clone() }
+    if size is .Some(raw) {
+        let .Some(bytes) = (try std.num.parse_u64(raw)).ok() else { fail std.Malformed { at:0 } }
+        conditions.size = .Some(bytes)
+    }
+    if modified is .Some(raw) {
+        let date = http.parse_date(raw)
+        if batch && date.is_none() { date = (try std.time.parse_rfc3339(raw)).ok() }
+        let .Some(time) = date else { fail std.Malformed { at:0 } }
+        conditions.modified = .Some(time.ns/1000000000)
+    }
+    conditions
+}
+
+fn delete_matches(meta: Metadata, conditions: DeleteConditions) -> bool fails { std.Malformed } {
+    if conditions.etag is .Some(tag) { if !etag_matches(tag,meta.etag) { return false } }
+    if conditions.excluded is .Some(tag) { if etag_matches(tag,meta.etag) { return false } }
+    if conditions.size is .Some(size) { if size!=meta.size { return false } }
+    if conditions.modified is .Some(seconds) {
+        if std.time.parse_rfc3339(meta.modified)?.ns/1000000000!=seconds { return false }
+    }
+    true
+}
+
+fn delete_current(dir: str, key: str, stage: str, conditions: DeleteConditions) -> http.Response
+    needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path = object_path(dir,key)
+    if std.sys.Fs.exists(path)? {
+        if !delete_matches(metadata(path)?,conditions)? { return error_response(412,"PreconditionFailed") }
+    } else if conditions.etag.is_some() || conditions.size.is_some() || conditions.modified.is_some() {
+        return http.Response.no_content()
+    }
+    if std.sys.Fs.exists("$dir/.versioning")? { return delete_marker(dir,key,stage)? }
+    erase(dir,key)?
+    http.Response.no_content()
+}
+
+fn remove_version(dir: str, key: str, id: str, override_governance: bool, conditions: DeleteConditions) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = object_path(dir, key)
     let archive = history(dir, key)
@@ -58,6 +107,7 @@ fn remove_version(dir: str, key: str, id: str, override_governance: bool) -> htt
     let result = http.Response.no_content().with_header("x-amz-version-id", id)
     if !std.sys.Fs.exists(target)? { return result }
     let meta = metadata(target)?
+    if !delete_matches(meta,conditions)? { return error_response(412,"PreconditionFailed") }
     if protected(meta,override_governance) { return error_response(403, "AccessDenied") }
     if meta.deleted { result = result.with_header("x-amz-delete-marker", "true") }
     if !current {

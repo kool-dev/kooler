@@ -185,10 +185,10 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     meta.index_sha256 = ""
     if length < meta.size { return error_response(500, "InternalError") }
     if req.header("x-amz-copy-source-if-match") is .Some(expected) {
-        if expected != "*" && meta.etag != expected { return error_response(412, "PreconditionFailed") }
+        if !etag_matches(expected,meta.etag) { return error_response(412, "PreconditionFailed") }
     }
     if req.header("x-amz-copy-source-if-none-match") is .Some(excluded) {
-        if excluded == "*" || meta.etag == excluded { return error_response(412, "PreconditionFailed") }
+        if etag_matches(excluded,meta.etag) { return error_response(412, "PreconditionFailed") }
     }
     if date_condition(req, meta, "x-amz-copy-source-")? != 200 { return error_response(412, "PreconditionFailed") }
     let (start_at, end_at) = if req.header("x-amz-copy-source-range") is .Some(spec) {
@@ -234,6 +234,10 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     version_header(move response, saved)
 }
 
+fn etag_matches(value: str, etag: str) -> bool {
+    value=="*" || value==etag || (!value.is_empty() && "\"$value\""==etag)
+}
+
 fn date_condition(req: http.Request, meta: Metadata, prefix: str) -> u16 fails { std.Malformed } {
     let seconds = std.time.parse_rfc3339(meta.modified)?.ns / 1000000000
     if req.header("${prefix}if-match").is_none() {
@@ -254,9 +258,18 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     let path = object_path(dir, key)
     let method = req.method()
     let control = params.contains("tagging") || params.contains("retention") || params.contains("legal-hold")
+    if !control && method==.Delete {
+        let conditions = delete_conditions(req.header("if-match"), req.header("x-amz-if-match-size"),
+            req.header("x-amz-if-match-last-modified-time"),false)?
+        conditions.excluded = req.header("if-none-match")
+        if params.lookup("versionId") is .Some(id) {
+            if !valid_version(id) { return error_response(400,"InvalidArgument") }
+            return remove_version(dir,key,id,bypass(req),conditions)?
+        }
+        return delete_current(dir,key,transfer.stage,conditions)?
+    }
     if params.lookup("versionId") is .Some(id) {
         if !valid_version(id) { return error_response(400, "InvalidArgument") }
-        if !control && method == .Delete { return remove_version(dir, key, id, bypass(req))? }
         if !control && method != .Get && method != .Head { return error_response(400, "InvalidRequest") }
         if !std.sys.Fs.exists(path)? || metadata(path)?.version != id {
             path = "${history(dir, key)}/$id.ver"
@@ -273,10 +286,11 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         exists = false
     }
     if req.header("if-match") is .Some(expected) {
-        if !exists || (expected != "*" && metadata(path)?.etag != expected) { return error_response(412, "PreconditionFailed") }
+        if !exists { return error_response(404,"NoSuchKey") }
+        if !etag_matches(expected,metadata(path)?.etag) { return error_response(412, "PreconditionFailed") }
     }
     if req.header("if-none-match") is .Some(excluded) {
-        if exists && (excluded == "*" || metadata(path)?.etag == excluded) {
+        if exists && etag_matches(excluded,metadata(path)?.etag) {
             if method == .Get || method == .Head { return http.Response.empty(304).with_header("ETag", metadata(path)?.etag) }
             return error_response(412, "PreconditionFailed")
         }
@@ -284,11 +298,6 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     if method == .Put {
         if req.header("x-amz-copy-source").is_some() { return copy_object(req, base, path, key, transfer, false)? }
         return put_object(req, path, key, transfer,params)?
-    }
-    if method == .Delete {
-        if std.sys.Fs.exists("$dir/.versioning")? { return delete_marker(dir, key, transfer.stage)? }
-        erase(dir, key)?
-        return http.Response.no_content()
     }
     if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
     if !exists { return error_response(404, "NoSuchKey") }
