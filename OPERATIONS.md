@@ -111,6 +111,32 @@ as plaintext secrets.
 including failed signatures and rejected bodies. Final transfer outcomes are
 outside these events.
 
+### Bucket ownership
+
+On `main`, new buckets default to `BucketOwnerEnforced`. Omit the ACL on
+uploads, copies and multipart initiation, or send `bucket-owner-full-control`.
+An explicit `private` object ACL returns `400 AccessControlListNotSupported`.
+For Laravel Flysystem, set `'options' => ['ACL' => 'bucket-owner-full-control']`
+on the S3 disk. See the [tested adapter configuration](tests/php/test.php).
+
+For clients that always send `private`, select `BucketOwnerPreferred` or
+`ObjectWriter` at creation or update an existing bucket:
+
+```sh
+aws --endpoint-url http://localhost:9000 s3api put-bucket-ownership-controls \
+  --bucket photos --ownership-controls '{"Rules":[{"ObjectOwnership":"BucketOwnerPreferred"}]}'
+```
+
+Kooler has one local account. Its access keys share a canonical owner, so
+both modes keep the same owner and accept the same private object ACLs.
+Neither enables public grants. The settings replicate through Raft and
+survive backup and restore. Changing modes leaves existing payloads intact.
+
+Reading the rule requires `s3:GetBucketOwnershipControls`. Setting or deleting
+it requires `s3:PutBucketOwnershipControls`. Buckets created before this feature
+and buckets whose rule was deleted accept private ACLs. Reading their rule
+returns `404 OwnershipControlsNotFoundError`.
+
 ### Bucket Public Access Block
 
 On `main`, new buckets start with all four settings enabled. Existing

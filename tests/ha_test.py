@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
+import ownership_test as ownership
 import public_access_test as access_block
 from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
@@ -405,6 +406,7 @@ def lifecycle_failover():
             ready(s3)
             missing(s3, bucket)
             access_block.absent(s3, bucket)
+            ownership.missing(s3, bucket)
             preflight(s3, bucket, 403)
             assert markers(s3) == after
             assert not s3.list_objects_v2(Bucket=plain)["KeyCount"]
@@ -593,7 +595,7 @@ def online_backup():
     pending = {"Bucket": bucket, "Key": "incomplete"}
     with connect(follower) as s3:
         ready(s3)
-        s3.create_bucket(Bucket="empty-bucket")
+        s3.create_bucket(Bucket="empty-bucket", ObjectOwnership=ownership.WRITER)
         access_block.configure(s3, "empty-bucket")
         s3.put_bucket_cors(
             Bucket="empty-bucket", CORSConfiguration={"CORSRules": RULES}
@@ -746,6 +748,8 @@ def online_backup():
     with connect("recovery-0") as s3:
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
+        ownership.check(s3, "empty-bucket", ownership.WRITER)
+        print("Restored ObjectWriter bucket ownership passed", flush=True)
         access_block.enforced(s3, "empty-bucket")
         print(
             "Restored Public Access Block settings and enforcement passed", flush=True
@@ -893,7 +897,7 @@ with tempfile.TemporaryDirectory() as tmp:
             s3 = clients[a]
             bucket = "ha-test"
             obj = {"Bucket": bucket, "Key": "test/ü +%.txt"}
-            s3.create_bucket(Bucket=bucket)
+            s3.create_bucket(Bucket=bucket, ObjectOwnership=ownership.PREFERRED)
             access_block.configure(s3, bucket)
             s3.put_bucket_cors(Bucket=bucket, CORSConfiguration={"CORSRules": RULES})
             preflight(clients[b], bucket)
@@ -919,6 +923,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     ("checkpoint recovery failed", recovered, committed)
                 )
             print("Checkpoint installed on returning voter", b, flush=True)
+            ownership.check(clients[b], bucket, ownership.PREFERRED)
+            ownership.configure(s3, bucket, ownership.ENFORCED)
             leader = ready(s3)
             a, b = [pod for pod in clients if pod != leader]
             s3 = clients[a]
@@ -942,6 +948,7 @@ with tempfile.TemporaryDirectory() as tmp:
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                ownership.enforced(clients[b], bucket)
                 access_block.private_status(clients[b], bucket)
                 access_block.deny_status(s3, bucket)
                 access_block.enforced(s3, bucket)
@@ -981,6 +988,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 == body
             )
             with pause(*(p for p in clients if p != new)):
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].delete_bucket_ownership_controls,
+                    Bucket=bucket,
+                )
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1036,6 +1049,13 @@ with tempfile.TemporaryDirectory() as tmp:
                 flush=True,
             )
             access_block.enforced(s3, bucket)
+            ownership.enforced(s3, bucket)
+            s3.delete_bucket_ownership_controls(Bucket=bucket)
+            ownership.missing(s3, bucket)
+            print(
+                "HA ownership controls: failover, ACL enforcement, minority refusal and deletion passed",
+                flush=True,
+            )
             s3.delete_public_access_block(Bucket=bucket)
             access_block.absent(s3, bucket)
             print(

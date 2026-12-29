@@ -198,7 +198,10 @@ def standalone():
             )
             assert client.get_bucket_policy(Bucket=bucket)["Policy"] == deny
             client.put_object(
-                Bucket=bucket, Key="restricted/x", Body=b"private", ACL="private"
+                Bucket=bucket,
+                Key="restricted/x",
+                Body=b"private",
+                ACL="bucket-owner-full-control",
             )
             expect(
                 403,

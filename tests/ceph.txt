@@ -230,7 +230,6 @@ object_set_get_metadata_none_to_good
 object_set_get_metadata_none_to_empty
 object_set_get_metadata_overwrite_to_empty
 object_metadata_replaced_on_put
-object_raw_response_headers
 100_continue_error_retry
 put_object_ifmatch_good
 put_object_ifmatch_failed
@@ -279,6 +278,6 @@ get_undefined_public_block
 get_public_block_deny_bucket_policy
 put_public_block
 block_public_put_bucket_acls
-block_public_object_canned_acls
 block_public_policy
 put_get_delete_public_block
+bucket_create_delete_bucket_ownership

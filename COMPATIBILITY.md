@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -34,8 +34,11 @@ before switching to a newer build.
 | GetBucketCors | Core | Returns the ordered rules or `NoSuchCORSConfiguration`. |
 | PutBucketCors | Core | Replaces up to 100 rules in 64 KiB of XML. First matching rule wins. |
 | DeleteBucketCors | Core | Clears the rules and restores the optional server-wide origin. |
+| GetBucketOwnershipControls | Core | One rule or `OwnershipControlsNotFoundError`. |
+| PutBucketOwnershipControls | Partial | Stores all three modes. [One local account](OPERATIONS.md#bucket-ownership) owns every object; cross-account ownership transfers are unavailable. |
+| DeleteBucketOwnershipControls | Core | Idempotent. Removes the rule and restores legacy private ACL behavior. |
 | GetBucketAcl | Partial | Fixed private ownership. |
-| PutBucketAcl | No | No mutable ACLs. |
+| PutBucketAcl | Partial | Accepts only the existing `private` canned ACL when enforcement is off. |
 | GetBucketPolicy | Partial | Primary credentials only. |
 | GetBucketPolicyStatus | Core | Reports `IsPublic` for the [supported policy grammar](OPERATIONS.md#bucket-policies). Missing policy returns `404 NoSuchBucketPolicy`. |
 | PutBucketPolicy | Partial | Authenticated principals, explicit denies, trailing wildcards and secure transport. See [policy tests](tests/policy_test.py). |
@@ -59,7 +62,7 @@ before switching to a newer build.
 | DeleteObject | Core | Idempotent missing targets, version removal, delete markers and conditional deletes. |
 | DeleteObjects | Core | Up to 1,000 keys. Conditions apply per entry. Quiet mode retains errors. |
 | GetObjectAcl | Partial | Fixed private ownership. |
-| PutObjectAcl | No | Public and custom grants unavailable. |
+| PutObjectAcl | Partial | Accepts `private` and `bucket-owner-full-control` when enforcement is off. No custom grants. |
 | GetObjectTagging | Core | Current or specified version. |
 | PutObjectTagging | Core | Replaces up to 10 tags. |
 | DeleteObjectTagging | Core | Clears tags on the selected version. |
@@ -104,7 +107,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | DeleteBucketMetadataConfiguration | No | Metadata tables |
 | DeleteBucketMetadataTableConfiguration | No | Metadata tables |
 | DeleteBucketMetricsConfiguration | No | Metrics |
-| DeleteBucketOwnershipControls | No | Ownership controls |
 | DeleteBucketReplication | No | S3 replication rules |
 | DeleteBucketWebsite | No | Website hosting |
 | DeleteObjectAnnotation | No | Annotations |
@@ -120,7 +122,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketMetricsConfiguration | No | Metrics |
 | GetBucketNotification | No | Events |
 | GetBucketNotificationConfiguration | No | Events |
-| GetBucketOwnershipControls | No | Ownership controls |
 | GetBucketReplication | No | S3 replication rules |
 | GetBucketRequestPayment | No | Requester pays |
 | GetBucketWebsite | No | Website hosting |
@@ -142,7 +143,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketMetricsConfiguration | No | Prometheus endpoint available separately |
 | PutBucketNotification | No | Events |
 | PutBucketNotificationConfiguration | No | Events |
-| PutBucketOwnershipControls | No | Ownership controls |
 | PutBucketReplication | No | Standalone mirrors and HA use separate configuration |
 | PutBucketRequestPayment | No | Requester pays |
 | PutBucketWebsite | No | Website hosting |

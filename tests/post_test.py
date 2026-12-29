@@ -18,6 +18,19 @@ with tempfile.TemporaryDirectory() as data, server(data) as (client, _):
         ).status_code
 
     assert send(b"12345") == 204
+    for acl, expected in [("private", 400), ("bucket-owner-full-control", 204)]:
+        signed = client.generate_presigned_post(
+            bucket, "uploads/photo", Fields={"acl": acl}, Conditions=[{"acl": acl}]
+        )
+        assert (
+            requests.post(
+                signed["url"],
+                data=signed["fields"],
+                files={"file": ("photo", b"12345")},
+                timeout=5,
+            ).status_code
+            == expected
+        )
     public = client.generate_presigned_post(
         bucket,
         "uploads/photo",

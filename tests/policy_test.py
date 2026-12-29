@@ -44,6 +44,14 @@ with tempfile.TemporaryDirectory() as data:
         denied(lambda: app.get_object(**open_obj))
         denied(lambda: app.get_bucket_cors(Bucket="other-bucket"))
         denied(lambda: app.get_public_access_block(Bucket="other-bucket"))
+        denied(lambda: app.get_bucket_ownership_controls(Bucket="other-bucket"))
+        denied(lambda: app.delete_bucket_ownership_controls(Bucket="other-bucket"))
+        denied(
+            lambda: app.put_bucket_ownership_controls(
+                Bucket="other-bucket",
+                OwnershipControls={"Rules": [{"ObjectOwnership": "ObjectWriter"}]},
+            )
+        )
         denied(lambda: app.delete_public_access_block(Bucket="other-bucket"))
         denied(
             lambda: app.put_public_access_block(

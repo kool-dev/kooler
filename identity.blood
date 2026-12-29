@@ -75,6 +75,11 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("ownershipControls") {
+        return !has_key && permits(rules, if get { "s3:GetBucketOwnershipControls" } else { "s3:PutBucketOwnershipControls" }, arn)
+    }
+    if !has_key && req.method()==.Put && req.header("x-amz-object-ownership").is_some() &&
+        !permits(rules,"s3:PutBucketOwnershipControls",arn) { return false }
     if q.contains("publicAccessBlock") {
         return !has_key && permits(rules, if get { "s3:GetBucketPublicAccessBlock" } else { "s3:PutBucketPublicAccessBlock" }, arn)
     }
@@ -83,7 +88,8 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
         return get && permits(rules,action,arn) && permits(rules,"${action}Attributes",arn)
     }
     if q.contains("acl") {
-        let action = if !has_key { "s3:GetBucketAcl" } else if q.contains("versionId") { "s3:GetObjectVersionAcl" } else { "s3:GetObjectAcl" }
+        let op = if get { "Get" } else { "Put" }
+        let action = if !has_key { "s3:${op}BucketAcl" } else if q.contains("versionId") { "s3:${op}ObjectVersionAcl" } else { "s3:${op}ObjectAcl" }
         return permits(rules, action, arn)
     }
     if q.contains("lifecycle") { return permits(rules, if get { "s3:GetLifecycleConfiguration" } else { "s3:PutLifecycleConfiguration" }, arn) }

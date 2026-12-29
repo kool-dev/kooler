@@ -29,6 +29,9 @@ fn error_response(status: u16, code: str) -> http.Response {
         "NoSuchBucketPolicy" => "The specified bucket does not have a bucket policy.",
         "NoSuchCORSConfiguration" => "The CORS configuration does not exist.",
         "NoSuchPublicAccessBlockConfiguration" => "The public access block configuration does not exist.",
+        "OwnershipControlsNotFoundError" => "The bucket ownership controls do not exist.",
+        "AccessControlListNotSupported" => "The bucket does not allow this ACL.",
+        "InvalidBucketAclWithObjectOwnership" => "Bucket cannot have ACLs set with BucketOwnerEnforced ownership.",
         "NoSuchVersion" => "The specified version does not exist.",
         "NoSuchUpload" => "The specified multipart upload does not exist.",
         "BucketNotEmpty" => "The bucket you tried to delete is not empty.",
@@ -85,7 +88,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         }
     }
     let controls = 0u64
-    for name in ["policy", "policyStatus", "publicAccessBlock", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
+    for name in ["policy", "policyStatus", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
         "delete", "lifecycle", "cors", "encryption", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
@@ -112,10 +115,31 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if !browser_post(req) && !allowed_request(transfer.access, req, params) {
         return error_response(403, "AccessDenied")
     }
+    let creating = !has_key && method==.Put && controls==0
+    let ownership = "BucketOwnerEnforced"
+    if headers.contains("x-amz-object-ownership") {
+        ownership = req.header("x-amz-object-ownership") ?? ""
+        if !creating || !valid_ownership(ownership) { return error_response(400,"InvalidArgument") }
+    }
+    let canned = false
     for name in headers {
         if name!="x-amz-acl" && !name.starts_with("x-amz-grant-") { continue }
         let value = req.header(name) ?? ""
+        if name=="x-amz-acl" {
+            if canned { return error_response(400,"InvalidRequest") }
+            canned = true
+        }
+        if creating && ownership=="BucketOwnerEnforced" && (name!="x-amz-acl" || value!="private") {
+            return error_response(400,"InvalidBucketAclWithObjectOwnership")
+        }
         if unsupported_acl(name,value) { return acl_rejection(dir,public_grant(value))? }
+        if has_key && !params.contains("acl") && value=="private" && ownership_mode(dir)?=="BucketOwnerEnforced" {
+            return error_response(400,"AccessControlListNotSupported")
+        }
+    }
+    if params.contains("ownershipControls") {
+        if has_key { return error_response(400,"InvalidRequest") }
+        return ownership_controls(req,dir)?
     }
     if params.contains("publicAccessBlock") {
         if has_key { return error_response(400,"InvalidRequest") }
@@ -123,7 +147,9 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     }
     if !has_key && (params.contains("attributes") || params.contains("partNumber")) { return error_response(400,"InvalidRequest") }
     if params.contains("acl") {
-        if method != .Get {
+        let private_update = method==.Put && canned && req.body_bytes().is_empty() &&
+            (has_key || req.header("x-amz-acl")==.Some("private")) && ownership_mode(dir)?!="BucketOwnerEnforced"
+        if method != .Get && !private_update {
             for field in elements(req.body_bytes(),"AccessControlPolicy") ?? [] {
                 if field.name=="AccessControlPolicy/AccessControlList/Grant/Grantee/URI" && public_grant(field.value) {
                     return acl_rejection(dir,true)?
@@ -141,6 +167,9 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
             }
             if !std.sys.Fs.exists(target)? || metadata(target)?.deleted { return error_response(404, "NoSuchKey") }
         }
+        // All local identities share the same owner. These canned ACLs
+        // already match the stored permissions.
+        if method==.Put { return http.Response.empty(200) }
         return private_acl()
     }
     if !has_key && params.contains("policy") { return policy_api(req, dir, bucket)? }
@@ -221,11 +250,13 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
             std.sys.write_text("$pending/.versioning", "Enabled")?
         }
         let defaults = PublicBlock { block_acls:true,ignore_acls:true,block_policy:true,restrict:true }
+        std.sys.write_text("$pending/.ownership",ownership)?
         std.sys.write_text("$pending/.public-access",block_xml(defaults))?
         std.sys.write_text("$pending/.created", std.time.format_rfc3339(std.sys.Clock.wall()))?
         std.sys.Fs.rename(pending, dir)?
         changed("$dir/.created")?
         changed("$dir/.public-access")?
+        changed("$dir/.ownership")?
         if std.sys.Fs.exists("$dir/.object-lock")? {
             changed("$dir/.object-lock")?
             changed("$dir/.versioning")?
@@ -275,9 +306,11 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         return listing(bucket, params)?
     }
     if method == .Delete {
+        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",
+            ".policy",".cors",".public-access",".ownership"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
-            if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" && entry.name != ".policy" && entry.name != ".cors" && entry.name != ".public-access" {
+            if !settings.contains(entry.name) {
                 return error_response(409, "BucketNotEmpty")
             }
         }

@@ -121,6 +121,8 @@ fn post_upload(req: http.Request, dir: str, bucket: str, stage: str) -> http.Res
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let form = parse_form(req, bucket)?
     if !check_policy(form) { return error_response(403, "AccessDenied") }
+    if (form.fields.lookup("acl")==.Some("private") || form.fields.lookup("x-amz-acl")==.Some("private")) &&
+        ownership_mode(dir)?=="BucketOwnerEnforced" { return error_response(400,"AccessControlListNotSupported") }
     for name in form.fields.keys_view() {
         if unsupported_acl(name,form.fields.get(name) ?? "") {
             return acl_rejection(dir,public_grant(form.fields.get(name) ?? ""))?

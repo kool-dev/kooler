@@ -14,8 +14,8 @@ $client = new S3Client([
     'use_path_style_endpoint' => true,
     'retries' => 0,
 ]);
-$config = ['bucket' => 'client-test'];
-$adapter = new Adapter($client, $config['bucket']);
+$config = ['bucket' => 'client-test', 'options' => ['ACL' => 'bucket-owner-full-control']];
+$adapter = new Adapter($client, $config['bucket'], options: $config['options']);
 $disk = new AwsS3V3Adapter(new Filesystem($adapter), $adapter, $config, $client);
 $key = 'some/hello + world.txt';
 if (!$disk->put($key, 'test') || $disk->get($key) !== 'test' ||
