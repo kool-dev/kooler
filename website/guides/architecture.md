@@ -33,6 +33,12 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
+On `main`, a [storage class transition](OPERATIONS.md#storage-class-transitions)
+rewrites the file under the write lock to update its header. Kooler stages
+the complete object and preserves its version ID. In HA, the leader also
+replicates the replacement. Changing a large photo's class costs a full
+write per replica and leaves the photo on the same volume.
+
 On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses
 the S3 request handler, so writing an event never triggers another event.

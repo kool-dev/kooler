@@ -31,6 +31,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Apply [local storage class transitions](tests/transitions_test.py) to
+  current and noncurrent versions. Verified the 128 KiB threshold, encrypted
+  multipart reads and legal holds. [HA tests](tests/ha_test.py) checked the
+  class after leader loss, full restart and restore of commit 283 on three
+  fresh volumes. All classes share the same disks.
 - [x] Deliver [local queue notifications](tests/notifications_test.py) for object
   creation and removal. Verified filters, multipart retries, batch deletes
   and the [AWS CLI example](https://kool-dev.github.io/kooler/notifications/).
@@ -43,8 +48,8 @@ tag identifies a build; production readiness requires the checks below.
 - [x] Verify [access log delivery](tests/logging_test.py), permission revocation,
   HA failover and recovery of encrypted records at commit 261.
 
-- [x] Pass 283 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
-  and 18 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
+- [x] Pass 284 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
+  and 19 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
 - [x] [Configure AES256 bucket defaults](tests/encryption_test.py). Verify
   encrypted staging, rejection of unsupported rules and SSE-C blocking.

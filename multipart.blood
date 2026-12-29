@@ -96,6 +96,7 @@ fn delete_many(req: http.Request, dir: str, mut transfer: Transfer) -> http.Resp
 }
 
 struct PendingUpload {
+    tier: str = "STANDARD"
     key: str
     id: str = ""
     initiated: str = ""
@@ -152,7 +153,7 @@ fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs 
             }
         }
         let upload = PendingUpload { key: info.key.clone(), id: move id,
-            initiated: info.modified.clone(), stamp: std.time.parse_rfc3339(info.modified)?.ns }
+            tier:storage_class(info), initiated: info.modified.clone(), stamp: std.time.parse_rfc3339(info.modified)?.ns }
         if info.key == marker && (marker_id.is_empty() || upload_order(upload,cursor)!=.Greater) { continue }
         uploads.push(move upload)
     }
@@ -173,7 +174,7 @@ fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs 
         let key = display_key(upload.key,encoded)
         if upload.id.is_empty() { out.push("<CommonPrefixes><Prefix>$key</Prefix></CommonPrefixes>") }
         else {
-            out.push("<Upload><Key>$key</Key><UploadId>${upload.id}</UploadId><Initiated>${upload.initiated}</Initiated><StorageClass>STANDARD</StorageClass>${owner_xml()}</Upload>")
+            out.push("<Upload><Key>$key</Key><UploadId>${upload.id}</UploadId><Initiated>${upload.initiated}</Initiated><StorageClass>${upload.tier}</StorageClass>${owner_xml()}</Upload>")
         }
     }
     out.push("</ListMultipartUploadsResult>")

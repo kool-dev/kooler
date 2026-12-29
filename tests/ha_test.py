@@ -25,6 +25,7 @@ import logging_test as logs
 import notifications_test as events
 import ownership_test as ownership
 import public_access_test as access_block
+import transitions_test as tiers
 from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 from buckets_test import first_page, resume
@@ -360,6 +361,7 @@ def lifecycle_failover():
         leader = ready(s3)
     with connect(next(p for p in workers if p != leader)) as s3:
         s3.create_bucket(Bucket=plain)
+        tier_before = tiers.prepare(s3)
         s3.put_object(Bucket=plain, Key="due/erase", Body=b"erase")
         s3.create_bucket(Bucket=locked, ObjectLockEnabledForBucket=True)
         versions = {
@@ -385,6 +387,13 @@ def lifecycle_failover():
         with pause(leader):
             successor = ready(s3, leader)
             after = wait_for_batch(s3)
+            tiers.check(s3, [tiers.RULE])
+            for _ in range(100):
+                if s3.head_object(**tiers.OBJ).get("StorageClass") == "STANDARD_IA":
+                    break
+                time.sleep(0.2)
+            tiers.verify(s3, tier_before)
+            s3.delete_bucket_lifecycle(Bucket=tiers.BUCKET)
             assert before.items() <= after.items()
             # Disable further cleanup so a lost deletion cannot be repaired
             # by a later scan and mistaken for successful log recovery.
@@ -415,6 +424,13 @@ def lifecycle_failover():
             defaults.check(s3, bucket, defaults.DEFAULT)
             preflight(s3, bucket, 403)
             assert markers(s3) == after
+            tiers.verify(s3, tier_before)
+            access_block.expect(
+                404,
+                "NoSuchLifecycleConfiguration",
+                s3.get_bucket_lifecycle_configuration,
+                Bucket=tiers.BUCKET,
+            )
             assert not s3.list_objects_v2(Bucket=plain)["KeyCount"]
             assert s3.get_object(Bucket=locked, Key="keep")["Body"].read() == b"outside"
             held = s3.get_object(Bucket=locked, Key="due/hold")
@@ -622,12 +638,13 @@ def online_backup():
             Bucket=locked["Bucket"], ObjectLockConfiguration=lock_config
         )
         lifecycle = [
+            tiers.RULE,
             {
                 "ID": "history",
                 "Filter": {"Prefix": "old/"},
                 "Status": "Enabled",
                 "NoncurrentVersionExpiration": {"NoncurrentDays": 30},
-            }
+            },
         ]
         s3.put_bucket_lifecycle_configuration(
             Bucket=locked["Bucket"], LifecycleConfiguration={"Rules": lifecycle}
@@ -761,6 +778,7 @@ def online_backup():
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
         assert keys.command(s3) == []
+        tiers.verify(s3, s3.head_object(**tiers.OBJ, ChecksumMode="ENABLED"))
         events.check(s3)
         events.receive(s3, archived_event, encrypted=True)
         events.receive(s3, events.put(s3), encrypted=True)

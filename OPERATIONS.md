@@ -277,7 +277,7 @@ backup and clock administration separately.
 Run `kooler maintain` separately with the same data and replication settings
 as the server. It runs immediately and every `KOOLER_SCRUB_SECONDS` (86400).
 It removes incomplete uploads idle for `KOOLER_UPLOAD_TTL_SECONDS` (604800;
-zero disables this default), runs lifecycle expiration and verifies payloads
+zero disables this default), applies lifecycle rules and verifies payloads
 including version history. Use `--once` for cron on standalone stores.
 Lifecycle rules support a single prefix, tag, strict lower size bound or
 strict upper size bound. Expiration supports days, a UTC midnight date,
@@ -290,12 +290,52 @@ On `main`, `And` can combine multiple tags or a prefix and one or more tags.
 Every predicate must match. Size bounds still require a separate filter.
 `x-amz-expiration` reports the earliest matching current-object expiration
 in UTC. The date indicates eligibility for cleanup. Scheduled expiration
-skips protected versions. Storage class transitions are unsupported.
+skips protected versions.
 HA persists rules and reports dates even when cleanup is off. To run them
 on `main`, enable [leader-driven cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup)
 after reviewing existing rules. Keep standalone maintenance off HA volumes.
 Standalone maintenance exits
 on error; monitor its exit status and schedule scans outside peak traffic.
+
+#### Storage class transitions
+
+On `main`, use storage classes to classify objects while keeping them
+immediately readable. All classes use the same disks and replica count.
+Changing class saves no disk space. Kooler rejects `GLACIER` and
+`DEEP_ARCHIVE`, which require a restore workflow.
+
+For example, add this rule to the `Rules` array of your lifecycle
+configuration. A PUT replaces the entire configuration, so keep any
+existing rules you still need.
+
+```json
+{
+  "ID": "photos",
+  "Status": "Enabled",
+  "Filter": {"Prefix": "photos/"},
+  "Transitions": [
+    {"Days": 30, "StorageClass": "STANDARD_IA"},
+    {"Days": 90, "StorageClass": "GLACIER_IR"}
+  ]
+}
+```
+
+Kooler counts days from creation and rounds up to the next UTC midnight.
+You can use UTC midnight `Date` values instead. For older versions, use
+`NoncurrentVersionTransitions` with `NoncurrentDays` counted from the
+next version's creation. Set `NewerNoncurrentVersions` to keep the newest
+1–100 noncurrent versions in their existing class.
+
+- The default minimum is 128 KiB (`all_storage_classes_128K`). An explicit
+  size filter overrides it. Other minimum-size modes are unsupported.
+- Rules advance from `STANDARD` through `STANDARD_IA`, `ONEZONE_IA` and
+  `GLACIER_IR`. You can skip classes. Both IA classes require at least
+  30 days for day-based rules. The furthest eligible class wins.
+- Removing a rule leaves existing classes in place. To change one manually,
+  copy the object with the desired storage class. Copies default to `STANDARD`.
+- Look for `lifecycle_transitioned=` in maintenance output or leader logs.
+  Verify the result with `HeadObject`. A transition preserves the version
+  ID, modification time, tags and Object Lock protections.
 
 `kooler backup PATH` copies bucket files and history into a new directory
 and verifies payloads before publication. `KOOLER_DATA=NEW kooler restore PATH`

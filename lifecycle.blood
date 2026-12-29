@@ -1,6 +1,7 @@
 namespace kooler
 
 struct Expiry {
+    transitions: Vec<Transition> = []
     id: str = ""
     prefix: str = ""
     days: u64 = 0
@@ -19,6 +20,7 @@ struct Expiry {
 fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
     let rules = Vec.new<Expiry>()
     let rule = Expiry {}
+    let step = Transition {}
     let seen = Set.new<str>()
     let ids = Set.new<str>()
     let tag_key: Option<str> = .None
@@ -30,7 +32,12 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
             let tag = rule.tags.len()>0
             let combined = seen.contains("Filter/And")
             let size = rule.above.is_some() || rule.below.is_some()
-            if !seen.contains("Status") || (!expiration && rule.abort_days==0 && rule.noncurrent==0) ||
+            for action in rule.transitions {
+                if action.keep>0 && !seen.contains("Filter") { fail std.Malformed { at:0 } }
+                if !action.archived && ((rule.days>0 && action.date.is_some()) ||
+                    (rule.date.is_some() && action.days.is_some())) { fail std.Malformed { at:0 } }
+            }
+            if !seen.contains("Status") || (!expiration && rule.abort_days==0 && rule.noncurrent==0 && rule.transitions.is_empty()) ||
                 (seen.contains("Filter") && seen.contains("Prefix")) ||
                 (combined && (seen.contains("Filter/Tag") || seen.contains("Filter/Prefix") ||
                     size || !tag || (rule.tags.len()<2 && !seen.contains("Filter/And/Prefix")))) ||
@@ -54,6 +61,10 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
         let base = "LifecycleConfiguration/Rule/"
         if !field.name.starts_with(base) { fail std.Malformed { at: 0 } }
         let name = field.name[base.len()..field.name.len()].clone()
+        if name.starts_with("Transition") || name.starts_with("NoncurrentVersionTransition") {
+            transition_field(mut step,mut rule,name,field.value)?
+            continue
+        }
         if name=="Filter/Tag/Key" || name=="Filter/And/Tag/Key" {
             if tag_key.is_some() || field.value.is_empty() { fail std.Malformed { at:0 } }
             tag_key = .Some(field.value.clone())
@@ -86,9 +97,7 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
             let .Some(size) = (try std.num.parse_u64(field.value)).ok() else { fail std.Malformed { at:0 } }
             if name.ends_with("GreaterThan") { rule.above = .Some(size) } else { rule.below = .Some(size) }
         } else if name == "Expiration/Date" {
-            let date = std.time.parse_rfc3339(field.value)?
-            if !field.value.ends_with("Z") || date.ns%86400000000000!=0 { fail std.Malformed { at:0 } }
-            rule.date = .Some(date.ns/86400000000000)
+            rule.date = .Some(lifecycle_date(field.value)?)
         } else if name == "Expiration/ExpiredObjectDeleteMarker" {
             if field.value!="true" && field.value!="false" { fail std.Malformed { at:0 } }
             rule.marker = field.value=="true"
@@ -116,9 +125,12 @@ fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, s
     let path = "$dir/.lifecycle"
     if req.method() == .Get {
         if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchLifecycleConfiguration") }
-        return xml(std.sys.Fs.read_text(path)?)
+        return xml(std.sys.Fs.read_text(path)?).with_header("x-amz-transition-default-minimum-object-size","all_storage_classes_128K")
     }
     if req.method() == .Put {
+        if (req.header("x-amz-transition-default-minimum-object-size") ?? "all_storage_classes_128K")!="all_storage_classes_128K" {
+            return error_response(400,"InvalidArgument")
+        }
         let .Some(fields) = (try elements(req.body_bytes(),"LifecycleConfiguration")).ok()
             else { return error_response(400,"MalformedXML") }
         let ids = Set.new<str>()
@@ -136,7 +148,7 @@ fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, s
         if (try expiry_rules(fields)).is_err() { return error_response(400, "InvalidRequest") }
         raft_write(dir,".lifecycle",std.text.from_utf8_slice(req.body_bytes())?)?
         changed(path)?
-        return http.Response.empty(200)
+        return http.Response.empty(200).with_header("x-amz-transition-default-minimum-object-size","all_storage_classes_128K")
     } else if req.method() == .Delete {
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     } else { return error_response(405, "MethodNotAllowed") }
@@ -190,8 +202,8 @@ fn with_expiration(move response: http.Response, dir: str, meta: Metadata) -> ht
 
 // The immediately newer generation establishes when an archived version
 // became noncurrent. Missing intermediate versions delay expiration.
-fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64) -> u64
-    needs { Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { std.sys.IoError,std.Malformed,std.json.Bad } {
+fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64, mut stats: LifecycleStats) -> u64
+    needs { Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Env } fails { std.sys.IoError,std.Malformed,std.json.Bad } {
     let archive = history(dir,current.key)
     if !std.sys.Fs.exists(archive)? { return 0 }
     let versions = Vec.new<Metadata>()
@@ -215,13 +227,20 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64) -
         let created = std.time.parse_rfc3339(meta.modified)?.ns
         if created>=newer { break }
         newer = created
-        if protected(meta) { continue }
-        for rule in rules {
+        let expired = for rule in rules {
+            if protected(meta) { break false }
             if rule.noncurrent==0 || i<rule.keep || today<=since+rule.noncurrent.to_i64() || !expiry_matches(rule,meta) { continue }
             std.sys.Fs.remove("$archive/${meta.version}.ver")?
             changed("$archive/${meta.version}.ver")?
             count+=1
-            break
+            break true
+        } else { false }
+        if !expired {
+            let target=transition_target(meta,rules,today,since,true,i)
+            if !target.is_empty() {
+                transition_object(dir,"$archive/${meta.version}.ver",meta,target)?
+                stats.transitioned+=1
+            }
         }
     }
     if count>0 { sync_dir(archive)? }
@@ -232,6 +251,11 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64) -
     count
 }
 
+@derive(Copy)
+struct LifecycleStats {
+    transitioned: u64 = 0
+}
+
 fn run_expiry() needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
@@ -240,15 +264,16 @@ fn run_expiry() needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, N
     std.sys.Fs.lock(lock, .Exclusive)?
     if std.sys.Fs.exists("$base/.fenced")? { return }
     let count = 0u64
+    let stats=LifecycleStats {}
     for bucket in std.sys.Fs.list(base)? {
         if !valid_bucket(bucket.name) || bucket.kind != .Dir { continue }
         let dir = "$base/${bucket.name}"
         if !std.sys.Fs.exists("$dir/.lifecycle")? { continue }
         let names = expiry_names(dir)?
         let limit = names.len()
-        count += expire_batch(dir,mut names,limit)?
+        count += expire_batch(dir,mut names,limit,mut stats)?
     }
-    std.sys.Stdio.write_out("lifecycle_expired=$count\n")?
+    std.sys.Stdio.write_out("lifecycle_expired=$count\nlifecycle_transitioned=${stats.transitioned}\n")?
 }
 
 fn expiry_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -263,13 +288,17 @@ fn expiry_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoErr
 
 // Only names survive between batches. Read the current rules, generation,
 // tags and retention under the same exclusive lock that covers publication.
-fn expire_batch(dir: str, mut names: Vec<str>, limit: u64) -> u64
+fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleStats) -> u64
     needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let today = std.sys.Clock.wall().ns / 86400000000000
     let rules = expiry_rules(elements(std.sys.Fs.read_text("$dir/.lifecycle")?,"LifecycleConfiguration")?)?
     let prune = false
-    for rule in rules { if rule.enabled && rule.noncurrent>0 { prune=true } }
+    for rule in rules {
+        if !rule.enabled { continue }
+        if rule.noncurrent>0 { prune=true }
+        for step in rule.transitions { if step.archived { prune=true } }
+    }
     let versioned = std.sys.Fs.exists("$dir/.versioning")?
     let count = 0u64
     for _ in 0..limit {
@@ -279,10 +308,10 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64) -> u64
         if !std.sys.Fs.exists(path)? { continue }
         let meta = metadata(if upload { "$path/info" } else { path.clone() })?
         if !upload && object_path(dir,meta.key)!=path { fail std.sys.io(.Invalid,path) }
-        if prune && versioned && !upload { count+=expire_history(dir,meta,rules,today)? }
-        if protected(meta) { continue }
+        if prune && versioned && !upload { count+=expire_history(dir,meta,rules,today,mut stats)? }
         let created = std.time.parse_rfc3339(meta.modified)?.ns / 86400000000000
-        for rule in rules {
+        let expired = for rule in rules {
+            if protected(meta) { break false }
             if !expiry_matches(rule,meta) { continue }
             if upload {
                 if rule.abort_days==0 || today<=created+rule.abort_days.to_i64() { continue }
@@ -304,7 +333,14 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64) -> u64
                 if !acknowledge(leaf(dir), meta.key)? { fail std.sys.io(.Invalid, "replication") }
             }
             count += 1
-            break
+            break true
+        } else { false }
+        if !upload && !expired {
+            let target=transition_target(meta,rules,today,created,false,0)
+            if !target.is_empty() {
+                transition_object(dir,path,meta,target)?
+                stats.transitioned+=1
+            }
         }
     }
     count
@@ -346,10 +382,12 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
     let finished = false
     defer { if !finished { let _ = barrier("abort") } }
     std.sys.write_text(journal,"")?
-    let count = expire_batch(scan.dir,mut scan.names,16)?
-    if count>0 && !barrier("publish") { fail std.sys.io(.Invalid,"expiry commit") }
+    let stats=LifecycleStats {}
+    let count = expire_batch(scan.dir,mut scan.names,16,mut stats)?
+    let modified=count>0 || stats.transitioned>0
+    if modified && !barrier("publish") { fail std.sys.io(.Invalid,"expiry commit") }
     std.sys.Fs.remove(journal)?
     finished = true
-    if count>0 { std.sys.Stdio.eprintln("Kooler: lifecycle_expired=$count term=${epoch()}") }
+    if modified { std.sys.Stdio.eprintln("Kooler: lifecycle_expired=$count lifecycle_transitioned=${stats.transitioned} term=${epoch()}") }
     scan.names.is_empty() && scan.dirs.is_empty()
 }

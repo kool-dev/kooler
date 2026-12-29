@@ -111,6 +111,12 @@ fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, pa
 
 fn apply_controls(req: http.Request, dir: str, mut meta: Metadata) -> http.Response
     needs { std.sys.Fs, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let tier=req.header("x-amz-storage-class") ?? "STANDARD"
+    let _ = meta.headers.remove("x-amz-storage-class")
+    if tier!="STANDARD" {
+        if class_rank(tier)==0 { return error_response(400,"InvalidStorageClass") }
+        meta.headers.insert("x-amz-storage-class",tier.clone())
+    }
     if req.header("x-amz-tagging") is .Some(tags) {
         meta.tags = parse_query(tags)?
         if !valid_tags(meta.tags, 10) { return error_response(400, "InvalidTag") }
@@ -171,7 +177,8 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
     }
     if !std.sys.Fs.exists(src)? { return error_response(404, "NoSuchKey") }
     if src == dest && req.header("x-amz-metadata-directive") != .Some("REPLACE") &&
-        req.header("x-amz-tagging-directive") != .Some("REPLACE") && req.header("x-amz-server-side-encryption").is_none() {
+        req.header("x-amz-tagging-directive") != .Some("REPLACE") && req.header("x-amz-server-side-encryption").is_none() &&
+        req.header("x-amz-storage-class").is_none() {
         return error_response(400, "InvalidRequest")
     }
     let meta = metadata(src)?

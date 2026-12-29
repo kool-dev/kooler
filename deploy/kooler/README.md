@@ -189,7 +189,8 @@ or `/data/.raft`.
 
 ### HA lifecycle cleanup
 
-The chart and binary on `main` support automatic expiration. The `0.9.0`
+The chart and binary on `main` support automatic expiration and storage
+class transitions. The `0.9.0`
 image only stores rules. Upgrade all voters with cleanup disabled, verify
 a backup and review existing rules before enabling it. **Past expiration
 dates can delete unversioned data on the first scan.**
@@ -204,6 +205,10 @@ upload names per batch under the write lock, rereads rules and retention,
 and commits changes through Raft. An interrupted scan starts over on the
 next leader. Look for `lifecycle_expired=` in the leader logs. The count
 includes removed versions, aborted uploads and new delete markers.
+`lifecycle_transitioned=` counts versions that changed S3 storage class.
+Each transition rewrites the object and replicates it through Raft. Budget
+space for staging and watch write latency during scans. All classes use
+the same PVCs and keep the same number of replicas.
 
 The interval is a delay between scans. Large buckets, deep version histories
 and busy workers can delay expiration. The leader holds a bucket's filenames

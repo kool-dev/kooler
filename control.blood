@@ -155,10 +155,18 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
             meta.legal = status == "ON"
         }
     }
-    // Replace the complete generation atomically, including legacy variable
-    // headers, without changing the object's LastModified or version ID.
+    let result = replace_metadata(dir,path,transfer.stage,meta)?
+    if result.status!=200 { return result }
+    http.Response.empty(if method == .Delete { 204 } else { 200 })
+}
+
+// Replace the complete generation atomically, including legacy variable
+// headers, without changing the object's LastModified or version ID.
+fn replace_metadata(dir: str, path: str, stage: str, input: Metadata) -> http.Response
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let meta = input.clone()
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
-    let fd = new_stage(transfer.stage)?
+    let fd = new_stage(stage)?
     defer close_file(move fd)
     append_range(path, fd, length-meta.size, meta.size, meta.sha256)?
     preserve_index(path,fd,meta)?
@@ -170,9 +178,9 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
     std.sys.Fs.sync(fd, .Stable)?
     let current = path.ends_with(".obj")
     if current && Native.reserve(leaf(dir), meta.key, meta.size) != 1 { fail std.sys.io(.Invalid, path) }
-    std.sys.Fs.rename(transfer.stage, path)?
+    std.sys.Fs.rename(stage, path)?
     changed(path)?
     sync_dir(std.path.parent(path) ?? dir.clone())?
     if current && Native.record(leaf(dir), meta.key, header, meta.size, 0) != 1 { fail std.sys.io(.Invalid, path) }
-    http.Response.empty(if method == .Delete { 204 } else { 200 })
+    http.Response.empty(200)
 }

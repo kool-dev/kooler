@@ -1,0 +1,108 @@
+namespace kooler
+
+// Instant-access classes share the same local volume. Only move forward;
+// replacing a lifecycle rule never reclassifies an object back to STANDARD.
+fn class_rank(name: str) -> u64 {
+    match name {
+        "STANDARD_IA" => 1,
+        "ONEZONE_IA" => 2,
+        "GLACIER_IR" => 3,
+        _ => 0,
+    }
+}
+
+fn storage_class(meta: Metadata) -> str {
+    meta.headers.get("x-amz-storage-class") ?? "STANDARD"
+}
+
+struct Transition {
+    target: str = ""
+    days: Option<u64> = .None
+    date: Option<i64> = .None
+    keep: u64 = 0
+    archived: bool = false
+}
+
+fn lifecycle_date(value: str) -> i64 fails { std.Malformed } {
+    let date = std.time.parse_rfc3339(value)?
+    if !value.ends_with("Z") || date.ns%86400000000000!=0 { fail std.Malformed { at:0 } }
+    date.ns/86400000000000
+}
+
+// elements() visits children before their container. Start a fresh set
+// of fields on each closing Transition, including repeated stages.
+fn transition_field(mut step: Transition, mut rule: Expiry, name: str, value: str) fails { std.Malformed } {
+    if name=="Transition/StorageClass" || name=="NoncurrentVersionTransition/StorageClass" {
+        if !step.target.is_empty() || class_rank(value)==0 { fail std.Malformed { at:0 } }
+        step.target=value.clone()
+    } else if name=="Transition/Days" || name=="NoncurrentVersionTransition/NoncurrentDays" {
+        let days=std.num.parse_u64(value) ?? 365001
+        if step.days.is_some() || days>365000 || (days==0 && name!="Transition/Days") { fail std.Malformed { at:0 } }
+        step.days=.Some(days)
+    } else if name=="Transition/Date" {
+        if step.date.is_some() { fail std.Malformed { at:0 } }
+        step.date=.Some(lifecycle_date(value)?)
+    } else if name=="NoncurrentVersionTransition/NewerNoncurrentVersions" {
+        if step.keep!=0 { fail std.Malformed { at:0 } }
+        step.keep=std.num.parse_u64(value) ?? 0
+        if step.keep==0 || step.keep>100 { fail std.Malformed { at:0 } }
+    } else if name=="Transition" || name=="NoncurrentVersionTransition" {
+        step.archived=name=="NoncurrentVersionTransition"
+        if !value.trim().is_empty() || step.target.is_empty() || step.date.is_some()==step.days.is_some() ||
+            (step.target!="GLACIER_IR" && (step.days ?? 30)<30) { fail std.Malformed { at:0 } }
+        for prior in rule.transitions {
+            if prior.archived!=step.archived { continue }
+            if prior.target==step.target || prior.date.is_some()!=step.date.is_some() { fail std.Malformed { at:0 } }
+            let a=prior.date ?? (prior.days ?? 0).to_i64()
+            let b=step.date ?? (step.days ?? 0).to_i64()
+            if a==b || (a<b)!=(class_rank(prior.target)<class_rank(step.target)) { fail std.Malformed { at:0 } }
+        }
+        rule.transitions.push(step.clone())
+        step=Transition {}
+    } else { fail std.Malformed { at:0 } }
+}
+
+fn transition_target(meta: Metadata, rules: Vec<Expiry>, today: i64, since: i64, archived: bool, newer: u64) -> str {
+    if meta.deleted { return "" }
+    let current=storage_class(meta)
+    let target=current.clone()
+    for rule in rules {
+        if rule.transitions.is_empty() || !expiry_matches(rule,meta) { continue }
+        if meta.size<131072 && rule.above.is_none() && rule.below.is_none() { continue }
+        for step in rule.transitions {
+            if step.archived!=archived || newer<step.keep || class_rank(step.target)<=class_rank(target) { continue }
+            let due=step.date ?? (since+(step.days ?? 0).to_i64()+1)
+            if today>=due { target=step.target.clone() }
+        }
+    }
+    if target==current { return "" }
+    target
+}
+
+fn transition_object(dir: str, path: str, meta: Metadata, target: str)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native } fails { std.sys.IoError } {
+    let stage="${root()}/.staging/transition.partial"
+    if std.sys.Fs.exists(stage)? { discard(stage) }
+    defer discard(stage)
+    let updated=meta.clone()
+    updated.headers.insert("x-amz-storage-class",target.clone())
+    if replace_metadata(dir,path,stage,updated)?.status!=200 { fail std.sys.io(.Invalid,path) }
+}
+
+test "transition timing, overlapping rules and one-way movement" {
+    let meta=Metadata { key:"photo",size:131072,etag:"e",media:"image/jpeg",modified:"",headers:Map.new<str,str>() }
+    let rules=Vec.new<Expiry>()
+    let rule=Expiry { enabled:true }
+    rule.transitions.push(Transition { target:"STANDARD_IA",days:.Some(30) })
+    rules.push(rule.clone())
+    assert transition_target(meta,rules,130,100,false,0)==""
+    assert transition_target(meta,rules,131,100,false,0)=="STANDARD_IA"
+    rule.transitions.push(Transition { target:"GLACIER_IR",days:.Some(90) })
+    rules.push(rule.clone())
+    assert transition_target(meta,rules,191,100,false,0)=="GLACIER_IR"
+    assert transition_target(meta,rules,191,100,true,0)==""
+    meta.headers.insert("x-amz-storage-class","ONEZONE_IA")
+    assert transition_target(meta,rules,131,100,false,0)==""
+    meta.deleted=true
+    assert transition_target(meta,rules,191,100,false,0)==""
+}

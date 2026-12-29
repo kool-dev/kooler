@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -54,7 +54,7 @@ before switching to a newer build.
 
 | Operation | Status | Behavior |
 | --- | --- | --- |
-| PutObject | Partial | Streaming, metadata, checksums, conditional writes and local AES256. No SSE-C or KMS. |
+| PutObject | Partial | Streaming, metadata, checksums, conditional writes and local AES256. PUT, copy and multipart initiation accept [local storage classes](OPERATIONS.md#storage-class-transitions). No SSE-C or KMS. |
 | GetObject | Partial | Full body, one range or numbered part, versions, conditions and signed overrides. |
 | HeadObject | Partial | Metadata, conditionals, range and part lengths. Errors have no XML body. |
 | GetObjectAttributes | Partial | Selected size, ETag, storage class, checksum and paginated parts. Old multipart files lack the index. |
@@ -91,7 +91,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketLifecycle | Partial | Legacy view of the stored rule document. |
 | PutBucketLifecycle | Partial | Legacy prefix rules share the lifecycle parser. |
 | GetBucketLifecycleConfiguration | Partial | Returns the stored document. No generated rule IDs. |
-| PutBucketLifecycleConfiguration | Partial | Prefix, tag, size, or multiple tags with an optional prefix. Standalone maintenance and [opt-in HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) execute expiration rules. No storage class transitions. |
+| PutBucketLifecycleConfiguration | Partial | Prefix, tag, size, or multiple tags with an optional prefix. Standalone maintenance and [opt-in HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) run expiration and [local class transitions](OPERATIONS.md#storage-class-transitions) for current and noncurrent versions. |
 | DeleteBucketLifecycle | Core | Idempotent removal. |
 
 ## Other SDK operations

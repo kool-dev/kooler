@@ -72,7 +72,7 @@ fn attributes(req: http.Request, path: str, meta: Metadata, date: str) -> http.R
     let out = "<GetObjectAttributesOutput xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
     if selected.contains("ETag") { out.push("<ETag>${escape(meta.etag.replace("\"",""))}</ETag>") }
     if selected.contains("ObjectSize") { out.push("<ObjectSize>${meta.size}</ObjectSize>") }
-    if selected.contains("StorageClass") { out.push("<StorageClass>STANDARD</StorageClass>") }
+    if selected.contains("StorageClass") { out.push("<StorageClass>${storage_class(meta)}</StorageClass>") }
     if selected.contains("Checksum") && !meta.sum_value.is_empty() {
         out.push("<Checksum>${checksum_xml(meta)}<ChecksumType>${meta.sum_type}</ChecksumType></Checksum>")
     }

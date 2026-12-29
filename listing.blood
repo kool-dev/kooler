@@ -124,7 +124,7 @@ fn listing(bucket: str, q: Map<str, str>) -> http.Response needs { Native }
         }
         if meta.key <= after { continue }
         let key = display_key(meta.key, encoded)
-        entries.insert(meta.key.clone(), "<Contents><Key>$key</Key><LastModified>${meta.modified}</LastModified><ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>STANDARD</StorageClass>$owner</Contents>")
+        entries.insert(meta.key.clone(), "<Contents><Key>$key</Key><LastModified>${meta.modified}</LastModified><ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>${storage_class(meta)}</StorageClass>$owner</Contents>")
     }
     let names = Vec.new<str>()
     for name in entries.keys_view() { names.push(name.clone()) }
