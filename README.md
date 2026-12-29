@@ -1,59 +1,62 @@
+<p align="center">
+  <a href="https://kool.dev"><img src="launch/kool.png" alt="Kool.dev" width="200"></a>
+</p>
+
 # Kooler
 
-Kooler is a Linux S3-compatible storage server written in Blood. It streams object
-data to local disk and supports single-writer replication to multiple nodes.
-It listens on `127.0.0.1:9000` and stores objects under `./data` by default.
-This is a pre-production release. Review [operational limits](OPERATIONS.md)
-before storing important data.
+Kooler is an S3-compatible object storage server written in Blood. It streams
+uploads to disk and includes a browser console. Run it on a single Linux host
+or use the same image on Kubernetes.
 
-Follow the [development checklist](ROADMAP.md) for current work, test results
-and the remaining production requirements.
+[Docker](#docker) · [Docker Compose](#docker-compose) · [Helm](#kubernetes-with-helm) · [S3 clients](#use-an-existing-s3-client) · [Compatibility](COMPATIBILITY.md) · [Roadmap](ROADMAP.md)
 
-## Kubernetes
+**Pre-production.** Keep an independent backup of important data. The
+three-node HA mode is experimental. See [operations and recovery](OPERATIONS.md).
 
-The [Helm chart](deploy/kooler/README.md) supports a lightweight single pod,
-one pod on replicated CSI storage, and an experimental three-voter HA mode.
-Both modes use the same Blood executable and Docker image. `kooler cluster`
-runs a fixed three-voter Raft group with a dedicated PVC per pod and mutual
-TLS between peers. `kooler serve` runs standalone and skips replication
-tracking until peers or a sender are configured. Chart 0.7.0 adds
-[single-voter replacement](deploy/kooler/README.md#replace-one-lost-ha-volume)
-with a maintenance window. **Chart 0.6.0 and later require fresh
-HA volumes when migrating from the experimental 0.5.0 HA format.**
+## Docker
 
-## Run
-
-Install Blood 0.0.26, Clang 16+, OpenSSL 3, SQLite and libcurl development
-headers (`libssl-dev libsqlite3-dev libcurl4-openssl-dev` on Ubuntu 24.04).
-Native bindings handle process supervision, socket timeouts, shared counters,
-file MD5, TLS, catalog transactions and signed replication transport.
+The public image runs on Linux amd64. You can pull it without a GitHub
+account or a checkout of this repository.
 
 ```sh
-blood pkg fetch
-blood build --release -o kooler
+export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.9.0
 export KOOLER_ACCESS_KEY=local
 export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
-./kooler serve
+
+docker run -d --name kooler \
+  -p 127.0.0.1:9000:9000 \
+  -e KOOLER_ACCESS_KEY -e KOOLER_SECRET_KEY \
+  -v kooler-data:/data \
+  "$KOOLER_IMAGE"
+
+curl --retry 6 --retry-all-errors --retry-delay 1 -fs http://127.0.0.1:9000/.kooler/ready
 ```
 
-Keep the credentials for the client and future restarts. Use a dedicated, trusted
-data directory with one server instance. The server requires both variables, and
-that one identity has full access to every bucket.
+The readiness check prints `ready` once the server starts. If it stays
+silent, check `docker logs kooler`. Save the generated secret in a password
+manager. This account has full access
+to every bucket. Reuse the same credentials when you recreate the container.
+`docker stop kooler` stops the server. `docker start kooler` starts it again
+with the same `kooler-data` volume.
 
-Open [the console](http://127.0.0.1:9000/.kooler/) and enter those credentials.
-It signs API requests with Web Crypto and keeps credentials in page memory.
-Use `localhost`, `127.0.0.1`, or HTTPS. The console supports creating and
-deleting buckets, listing and filtering keys, uploading, downloading and deleting
-files. Downloads in the browser use a Blob; use an SDK for large transfers.
+### Upload your first file
+
+Open the [console](http://127.0.0.1:9000/.kooler/) and sign in with
+`KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY`. Create a bucket, open it and
+choose **Upload file**. You can filter, download and delete objects there.
+
+![Kooler console showing files in the launch-assets bucket](launch/objects.png)
+
+The console keeps credentials in page memory and signs requests with Web
+Crypto. Use `localhost`, `127.0.0.1` or HTTPS. Browser downloads buffer the
+file in memory, so use the [AWS CLI or an SDK](#use-an-existing-s3-client)
+for large transfers.
 
 ## Docker Compose
 
-Export the same credentials as above. From this repository, run `make image`
-then `docker compose up -d --wait` to use the local build. Compose
-binds the host port to loopback, runs without root privileges and persists data
-in the `objects` volume. `docker compose down` keeps the volume; `down -v` erases it.
-
-To use the Linux amd64 image from GitHub Container Registry, set `KOOLER_IMAGE`:
+Run one example at a time. Both bind port 9000 and use separate volumes.
+Export the credentials from the Docker example first.
+From the repository root, run:
 
 ```sh
 export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.9.0
@@ -62,17 +65,101 @@ docker compose up -d --wait
 curl -fsS http://127.0.0.1:9000/.kooler/ready
 ```
 
-For an existing Compose project, add the service and named volume from
-[`compose.yaml`](compose.yaml). Other containers on that network can use
-`http://kooler:9000` with path-style S3 requests. Use `http://127.0.0.1:9000`
-from the host. Generate presigned URLs with the hostname clients will use.
+To add Kooler to an existing project, paste this service and volume into
+your Compose file. The repository's [compose.yaml](compose.yaml) also lets
+you override the image and set a metrics token.
 
-The `v0.9.0` Git tag builds and smoke-tests `ghcr.io/kool-dev/kooler:0.9.0`
-in GitHub Actions. Pin the digest reported by the workflow for deployments.
+```yaml
+services:
+  kooler:
+    image: ghcr.io/kool-dev/kooler:0.9.0
+    environment:
+      KOOLER_ACCESS_KEY: ${KOOLER_ACCESS_KEY:?set KOOLER_ACCESS_KEY}
+      KOOLER_SECRET_KEY: ${KOOLER_SECRET_KEY:?set KOOLER_SECRET_KEY}
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - objects:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    stop_grace_period: 35s
+volumes:
+  objects:
+```
+
+`docker compose down` keeps the `objects` volume. **`docker compose down -v`
+deletes the volume and its data.**
+
+## Use an existing S3 client
+
+| Setting | Value |
+| --- | --- |
+| Endpoint on the host | `http://127.0.0.1:9000` |
+| Endpoint on the Compose network | `http://kooler:9000` |
+| Region | `us-east-1` |
+| Signing and addressing | Signature V4, path-style |
+| Credentials | `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` |
+
+With AWS CLI v2, run this in the shell where you exported the credentials.
+The final command prints `hello from Kooler`.
+
+```sh
+export AWS_ACCESS_KEY_ID="$KOOLER_ACCESS_KEY"
+export AWS_SECRET_ACCESS_KEY="$KOOLER_SECRET_KEY"
+export AWS_DEFAULT_REGION=us-east-1
+export AWS_ENDPOINT_URL_S3=http://127.0.0.1:9000
+aws s3 mb s3://example
+printf 'hello from Kooler\n' | aws s3 cp - s3://example/hello.txt
+aws s3 cp s3://example/hello.txt -
+```
+
+Generate presigned URLs with the hostname the recipient will use. For
+example, a browser on your laptop usually can't resolve `kooler:9000`.
+See [presigned uploads and downloads](#presigned-uploads-and-downloads).
+
+## Kubernetes with Helm
+
+Use the [chart in this repository](deploy/kooler/README.md) with Linux
+amd64 nodes. Choose a profile before creating the storage claims:
+
+| Profile | Storage | What happens if a pod fails |
+| --- | --- | --- |
+| [Small](deploy/kooler/values-small.yaml) | One 10 GiB PVC | Kubernetes restarts the pod on the same storage. |
+| [Replicated CSI](deploy/kooler/values-replicated.yaml) | One 100 GiB PVC | The CSI driver reattaches the replicated volume after fencing the old writer. |
+| [HA](deploy/kooler/values-ha.yaml) | Three independent 100 GiB PVCs | Two surviving voters can elect a leader. Each voter stores a full copy. |
+
+For a new single-pod installation, use a cluster with a default StorageClass.
+Run from the repository root with the credentials exported above. For a
+shared cluster, provision `kooler-credentials` with your secret manager.
+
+```sh
+IMAGE=ghcr.io/kool-dev/kooler:0.9.0
+kubectl create namespace storage
+printf 'KOOLER_ACCESS_KEY=%s\nKOOLER_SECRET_KEY=%s\n' \
+  "${KOOLER_ACCESS_KEY:?}" "${KOOLER_SECRET_KEY:?}" |
+  kubectl -n storage create secret generic kooler-credentials --from-env-file=/dev/stdin
+helm upgrade --install storage deploy/kooler -n storage \
+  -f deploy/kooler/values-small.yaml --set-string image="$IMAGE" \
+  --wait --timeout 10m
+kubectl -n storage port-forward svc/storage 9000:9000
+```
+
+Pods can reach `http://storage.storage.svc:9000`. While port forwarding
+runs, you can use the local console and AWS CLI examples above.
+
+For [three-voter HA](deploy/kooler/README.md#three-voter-ha-experimental),
+start with fresh volumes and a dedicated peer TLS Secret. Follow the two-step
+bootstrap procedure before sending traffic. Never switch an existing release
+between single and HA mode. See [online backups](deploy/kooler/README.md#online-ha-backups)
+and [voter replacement](deploy/kooler/README.md#replace-one-lost-ha-volume).
+Migrating from the 0.5.0 HA format requires fresh claims.
 
 ## Configuration
 
-Optional settings:
+Pass these settings as environment variables. The image sets `KOOLER_DATA=/data`
+and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 
 | Variable | Meaning |
 | --- | --- |
@@ -93,6 +180,11 @@ Optional settings:
 
 ## Operations
 
+For a running Docker container, use `docker exec kooler /kooler health`.
+With Compose, use `docker compose exec kooler /kooler health`. The standalone
+examples below assume you have a local binary. Run offline recovery commands
+with the server stopped. For HA, use the [cluster procedures](deploy/kooler/README.md#online-ha-backups).
+
 ```sh
 ./kooler health    # probe the running local server and its staging directory
 ./kooler stats     # count committed buckets, objects and payload bytes
@@ -111,18 +203,12 @@ KOOLER_DATA=/mnt/new-store ./kooler restore /mnt/backups/kooler-001
 `stats`, `verify`, backup and maintenance hold exclusive locks during their scans.
 See [OPERATIONS.md](OPERATIONS.md) for replication, monitoring and recovery.
 
-## Use an existing S3 client
+## Presigned uploads and downloads
 
-Configure the client with the same credentials, endpoint `http://127.0.0.1:9000`,
-region `us-east-1`, Signature Version 4 and path-style addressing. In a shell
-with the server credentials available:
+From a checkout, use the `example` bucket you created above to upload this
+README and generate a five-minute download link:
 
 ```sh
-export AWS_ACCESS_KEY_ID="$KOOLER_ACCESS_KEY"
-export AWS_SECRET_ACCESS_KEY="$KOOLER_SECRET_KEY"
-export AWS_DEFAULT_REGION=us-east-1
-export AWS_ENDPOINT_URL_S3=http://127.0.0.1:9000
-aws s3 mb s3://example
 aws s3 cp README.md s3://example/docs/readme.md
 aws s3 ls s3://example/ --recursive
 aws s3 presign s3://example/docs/readme.md --expires-in 300
@@ -146,6 +232,14 @@ The HTTP method, host, path, query and signed headers must match. Treat the
 URL as a bearer credential. URLs can be valid for up to seven days.
 
 ## Compatibility and limits
+
+Check the [S3 operation matrix](COMPATIBILITY.md) for your client's API calls.
+It covers `main`. The `0.9.0` image predates the multipart index, expanded
+checksum responses and conditional delete fixes. **Do not rely on conditional
+deletes in `0.9.0`.**
+
+<details>
+<summary>Storage limits, checksums, authentication and feature details</summary>
 
 - Buckets: create, list, head, location, delete when empty. Recreating an
   existing owned bucket is idempotent. Deleting a bucket discards pending
@@ -197,6 +291,30 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   erasure coding. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.
 
+</details>
+
+## Build from source
+
+Install Blood 0.0.26, Clang 16+, OpenSSL 3, SQLite and libcurl development
+headers (`libssl-dev libsqlite3-dev libcurl4-openssl-dev` on Ubuntu 24.04).
+Native bindings handle process supervision, socket timeouts, shared counters,
+file MD5, TLS, catalog transactions and signed replication transport.
+
+```sh
+blood pkg fetch
+blood build --release -o kooler
+export KOOLER_ACCESS_KEY=local
+export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
+./kooler serve
+```
+
+The binary listens on `127.0.0.1:9000` and writes to `./data` by default.
+Give each standalone server its own data directory. To try a local image,
+run `make image` and `KOOLER_IMAGE=kooler:local docker compose up -d --wait`.
+Review the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
+before using an existing volume. For deployments, pin the registry digest
+from the [release checklist](ROADMAP.md#1-release-verification).
+
 ## Verify
 
 ```sh
@@ -211,7 +329,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 226 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 266 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

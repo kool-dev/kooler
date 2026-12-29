@@ -7,6 +7,7 @@ test: build
 	blood check
 	blood test
 	blood lint
+	uv run --with botocore==1.45.9 python tests/compatibility_test.py
 	uv run --with boto3 python tests/s3.py
 	uv run --with boto3 --with awscrt python tests/checksum_test.py
 	uv run --with boto3 python tests/system_test.py

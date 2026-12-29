@@ -22,9 +22,9 @@ for the SQLite WAL.
 
 ## Install
 
-Build with `make image` from the repository root and publish `kooler:local`
-to a private registry accessible to the cluster. Set `IMAGE` to its immutable
-image reference. Create the namespace and provision a Secret named
+For Linux amd64, use the public `ghcr.io/kool-dev/kooler:0.9.0` image.
+To run a local build, run `make image` and publish `kooler:local` to a
+registry the cluster can reach. Create the namespace and provision a Secret named
 `kooler-credentials` with `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` using
 your secret manager. Keep credentials out of Helm values. For a private
 registry, supply `imagePullSecrets` as a list of `{name: ...}` entries.
@@ -70,8 +70,8 @@ CSI replication. Restart the StatefulSet after changing Secret values.
 
 Use Kubernetes 1.32+ with three schedulable Linux nodes and a StorageClass
 providing durable independent filesystems, preferably with `WaitForFirstConsumer`.
-Build and publish the same `make image` artifact used by single-node mode.
-Set `IMAGE` to its private immutable reference. Provision the namespace and credentials
+Use the same image as single-node mode. Set `IMAGE` to its immutable
+registry reference. Provision the namespace and credentials
 as above. Create a unique self-signed peer identity per cluster. All three
 voters must share this Secret. Protect the private key like a root credential.
 

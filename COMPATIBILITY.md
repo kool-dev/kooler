@@ -1,0 +1,177 @@
+# S3 compatibility
+
+This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
+**Core** means the ordinary request works within the [documented limits](README.md#compatibility-and-limits).
+**Partial** means the operation has a specific restriction listed below.
+**No** means the API is unavailable. A successful request does not establish
+support for every optional header. The same S3 handler serves standalone and
+experimental HA deployments.
+
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
+GetObjectAttributes, numbered part reads, multipart checksum responses,
+matching XML/header request IDs and the conditional write fixes below.
+In particular, a stale condition can be ignored on version and batch deletes
+in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
+before switching to a newer build.
+
+## Buckets and listings
+
+| Operation | Status | Behavior |
+| --- | --- | --- |
+| CreateBucket | Partial | Local namespace, idempotent for an existing owned bucket. No regional placement. |
+| HeadBucket | Core | Reports `us-east-1`. |
+| ListBuckets | Partial | Lists all local buckets without pagination or region filters. |
+| GetBucketLocation | Core | Empty location constraint for `us-east-1`. |
+| DeleteBucket | Core | Requires an empty bucket. Discards pending uploads. |
+| ListObjects | Core | Prefix, delimiter, marker and URL encoding. |
+| ListObjectsV2 | Core | Continuation token, start-after, owner, prefix and delimiter. |
+| ListObjectVersions | Core | Version and key markers, delete markers, delimiter and URL encoding. |
+| GetBucketVersioning | Core | Returns current status. |
+| PutBucketVersioning | Partial | Enable or suspend. No MFA Delete. Object Lock prevents suspension. |
+| GetBucketTagging | Core | Returns the tag set or `NoSuchTagSet`. |
+| PutBucketTagging | Core | Replaces up to 50 tags. |
+| DeleteBucketTagging | Core | Clears the tag set. |
+| GetBucketAcl | Partial | Fixed private ownership. |
+| PutBucketAcl | No | No mutable ACLs. |
+| GetBucketPolicy | Partial | Primary credentials only. |
+| PutBucketPolicy | Partial | Authenticated principals, explicit denies, trailing wildcards and secure transport. See [policy tests](tests/policy_test.py). |
+| DeleteBucketPolicy | Partial | Primary credentials only. |
+| GetBucketEncryption | Partial | Reports server-wide local AES256 encryption when configured. |
+| PutBucketEncryption | No | Configure `KOOLER_SSE_KEY_FILE` outside S3. |
+| DeleteBucketEncryption | No | No per-bucket encryption switch. |
+
+## Objects and multipart uploads
+
+| Operation | Status | Behavior |
+| --- | --- | --- |
+| PutObject | Partial | Streaming, metadata, checksums, conditional writes and local AES256. No SSE-C or KMS. |
+| GetObject | Partial | Full body, one range or numbered part, versions, conditions and signed overrides. |
+| HeadObject | Partial | Metadata, conditionals, range and part lengths. Errors have no XML body. |
+| GetObjectAttributes | Partial | Selected size, ETag, storage class, checksum and paginated parts. Old multipart files lack the index. |
+| CopyObject | Partial | Local source, version selection, metadata replacement, conditional source and destination. Creates one flat object. |
+| DeleteObject | Core | Idempotent missing targets, version removal, delete markers and conditional deletes. |
+| DeleteObjects | Core | Up to 1,000 keys. Conditions apply per entry. Quiet mode retains errors. |
+| GetObjectAcl | Partial | Fixed private ownership. |
+| PutObjectAcl | No | Public and custom grants unavailable. |
+| GetObjectTagging | Core | Current or specified version. |
+| PutObjectTagging | Core | Replaces up to 10 tags. |
+| DeleteObjectTagging | Core | Clears tags on the selected version. |
+| CreateMultipartUpload | Partial | Negotiates checksum algorithm and type. Local encryption only. |
+| UploadPart | Core | Replaceable parts, numbers 1–10,000. |
+| UploadPartCopy | Core | Local object or version, optional inclusive byte range. |
+| ListParts | Core | Part-number marker, checksums and up to 1,000 parts per page. |
+| ListMultipartUploads | Partial | Prefix, delimiter and paired markers. Deleting an older random upload ID can invalidate its marker. |
+| CompleteMultipartUpload | Partial | Ordered parts, conditional writes and checksums. Identical retries work while the completed version remains current. |
+| AbortMultipartUpload | Core | Removes pending parts. |
+| GetPart | No | The separate `?part` operation differs from `GetObject?partNumber=N`. |
+
+Browser POST uses SigV4 policies and a 4 MiB form limit. This HTML form
+operation is outside the SDK list. See [POST tests](tests/post_test.py).
+
+## Retention and lifecycle
+
+| Operation | Status | Behavior |
+| --- | --- | --- |
+| GetObjectLockConfiguration | Core | Returns lock status and optional default rule. |
+| PutObjectLockConfiguration | Partial | Requires versioning. Defaults use days or calendar years. |
+| GetObjectLegalHold | Core | Reads hold status for a version. |
+| PutObjectLegalHold | Core | Sets ON or OFF. Governance bypass cannot remove a hold. |
+| GetObjectRetention | Core | Mode and expiration for the selected version. |
+| PutObjectRetention | Partial | GOVERNANCE and COMPLIANCE. Bypass requires a signed header and permission. No compliance certification. |
+| GetBucketLifecycle | Partial | Legacy view of the stored rule document. |
+| PutBucketLifecycle | Partial | Legacy prefix rules share the lifecycle parser. |
+| GetBucketLifecycleConfiguration | Partial | Returns the stored document. No generated rule IDs. |
+| PutBucketLifecycleConfiguration | Partial | Single prefix, tag or size filter. No transitions. HA stores rules; only standalone maintenance runs them. |
+| DeleteBucketLifecycle | Core | Idempotent removal. |
+
+## Other SDK operations
+
+| Operation | Status | Area |
+| --- | --- | --- |
+| CreateBucketMetadataConfiguration | No | Metadata tables |
+| CreateBucketMetadataTableConfiguration | No | Metadata tables |
+| CreateSession | No | Directory buckets |
+| DeleteBucketAnalyticsConfiguration | No | Analytics |
+| DeleteBucketCors | No | Server-wide `KOOLER_CORS_ORIGIN` only |
+| DeleteBucketIntelligentTieringConfiguration | No | Tiering |
+| DeleteBucketInventoryConfiguration | No | Inventory |
+| DeleteBucketMetadataConfiguration | No | Metadata tables |
+| DeleteBucketMetadataTableConfiguration | No | Metadata tables |
+| DeleteBucketMetricsConfiguration | No | Metrics |
+| DeleteBucketOwnershipControls | No | Ownership controls |
+| DeleteBucketReplication | No | S3 replication rules |
+| DeleteBucketWebsite | No | Website hosting |
+| DeleteObjectAnnotation | No | Annotations |
+| DeletePublicAccessBlock | No | Public access |
+| GetBucketAbac | No | Attribute-based access |
+| GetBucketAccelerateConfiguration | No | Transfer acceleration |
+| GetBucketAnalyticsConfiguration | No | Analytics |
+| GetBucketCors | No | Bucket CORS |
+| GetBucketDefaultStorageClass | No | Storage classes |
+| GetBucketIntelligentTieringConfiguration | No | Tiering |
+| GetBucketInventoryConfiguration | No | Inventory |
+| GetBucketLogging | No | Bucket logging |
+| GetBucketMetadataConfiguration | No | Metadata tables |
+| GetBucketMetadataTableConfiguration | No | Metadata tables |
+| GetBucketMetricsConfiguration | No | Metrics |
+| GetBucketNotification | No | Events |
+| GetBucketNotificationConfiguration | No | Events |
+| GetBucketOwnershipControls | No | Ownership controls |
+| GetBucketPolicyStatus | No | Policy analysis |
+| GetBucketReplication | No | S3 replication rules |
+| GetBucketRequestPayment | No | Requester pays |
+| GetBucketWebsite | No | Website hosting |
+| GetObjectAnnotation | No | Annotations |
+| GetObjectTorrent | No | BitTorrent |
+| GetPublicAccessBlock | No | Public access |
+| ListBucketAnalyticsConfigurations | No | Analytics |
+| ListBucketIntelligentTieringConfigurations | No | Tiering |
+| ListBucketInventoryConfigurations | No | Inventory |
+| ListBucketMetricsConfigurations | No | Metrics |
+| ListDirectoryBuckets | No | Directory buckets |
+| ListObjectAnnotations | No | Annotations |
+| PutBucketAbac | No | Attribute-based access |
+| PutBucketAccelerateConfiguration | No | Transfer acceleration |
+| PutBucketAnalyticsConfiguration | No | Analytics |
+| PutBucketCors | No | Bucket CORS |
+| PutBucketDefaultStorageClass | No | Storage classes |
+| PutBucketIntelligentTieringConfiguration | No | Tiering |
+| PutBucketInventoryConfiguration | No | Inventory |
+| PutBucketLogging | No | Use `KOOLER_AUDIT` for local events |
+| PutBucketMetricsConfiguration | No | Prometheus endpoint available separately |
+| PutBucketNotification | No | Events |
+| PutBucketNotificationConfiguration | No | Events |
+| PutBucketOwnershipControls | No | Ownership controls |
+| PutBucketReplication | No | Standalone mirrors and HA use separate configuration |
+| PutBucketRequestPayment | No | Requester pays |
+| PutBucketWebsite | No | Website hosting |
+| PutObjectAnnotation | No | Annotations |
+| PutPublicAccessBlock | No | Public access |
+| RenameObject | No | Directory buckets |
+| RestoreObject | No | Archive retrieval |
+| SelectObjectContent | No | S3 Select |
+| UpdateBucketMetadataAnnotationTableConfiguration | No | Metadata tables |
+| UpdateBucketMetadataInventoryTableConfiguration | No | Metadata tables |
+| UpdateBucketMetadataJournalTableConfiguration | No | Metadata tables |
+| UpdateObjectEncryption | No | In-place encryption API |
+| WriteGetObjectResponse | No | Object Lambda |
+
+## Regression coverage and open cases
+
+The [selected Ceph suite](tests/ceph.txt) runs against the standalone server.
+Some upstream cases target Ceph extensions, including delete conditions on
+size and modification time. AWS limits those headers to directory buckets.
+Passing those cases does not imply support for directory buckets.
+
+| Area | Covered | Still missing or unverified |
+| --- | --- | --- |
+| Conditional reads | GET date and ETag checks, 304 responses, copy source ETags | Multiple ETags, weak validators, mixed date/ETag precedence across HEAD and copy |
+| Conditional writes | Quoted and bare ETags, `*`, absent keys, delete markers, multipart completion | Competing conditional completions during leader loss |
+| Conditional deletes | Current and explicit versions, size, time and ETag; [mixed quiet batches](tests/version_test.py) | Concurrent replacement during conditional batch deletes |
+| Headers | Empty and replaced metadata, response overrides, request ID matches error XML | Lifecycle `x-amz-expiration`, `x-amz-expected-bucket-owner`, duplicate override headers |
+| Errors | Missing key with `If-Match` returns 404; stale values return 412; failed batch entries report errors individually | More specific XML messages, malformed date and digest errors, `Content-Range` on 416 |
+| Pagination | [Paired upload markers](tests/system_test.py), grouped keys, [part attributes](tests/checksum_test.py) | Listing during concurrent abort and completion with mixed legacy IDs |
+
+Run `make test` for the SDK and matrix checks. To run Ceph, set `S3_TESTS`
+to the checkout pinned in [CI](.github/workflows/conformance.yml), then run
+`uv run --with boto3 python tests/clients.py ceph`.

@@ -4,9 +4,9 @@ Goal: one lightweight Blood server that works on a single Linux machine or
 as a highly available Kubernetes cluster. Keep standalone setup independent
 of cluster services. Protect acknowledged writes in both modes.
 
-**Completed on main:** GetObjectAttributes and multipart GET/HEAD by part
-number. **Next:** publish the S3 compatibility table and identify missing
-conditional request, header and error cases. HA remains experimental.
+**Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
+deletes and matching request IDs. **Next:** test mixed date and ETag conditions,
+response headers and error details. HA remains experimental.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -27,7 +27,7 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
-- [x] Pass 226 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
+- [x] Pass 266 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
   and 14 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
 - [x] Test bucket defaults, retention bypass permissions, legal holds and
@@ -40,9 +40,10 @@ tag identifies a build; production readiness requires the checks below.
   upstream tests passed. Encrypted restart tests check seven checksum modes.
   The [HA restore test](tests/ha_test.py) reads both parts and validates
   their SHA-256 checksums from an archived generation after failover.
-- [ ] Publish an operation-by-operation compatibility table. Map partial
-  coverage to failing or missing tests, starting with multipart pagination,
-  conditional requests, response headers and S3 error codes.
+- [x] Publish the [operation matrix](COMPATIBILITY.md) and check it against all
+  119 SDK operations with [a model comparison](tests/compatibility_test.py).
+- [x] Add 40 upstream regression cases. Fix missing-key responses, bare ETags,
+  request IDs and single, batch and version-specific delete conditions.
 - [ ] Close those gaps with upstream cases and SDK regressions. Track
   unsupported features explicitly, including KMS, SSE-C and broader IAM.
 
