@@ -129,6 +129,34 @@ requires a nonexistent destination. A failed copy can leave a `.partial`
 directory. Back up credentials separately. Snapshots exclude pending uploads,
 the catalog and replication state. First startup rebuilds the catalog.
 
+New snapshots include a SHA-256 digest of the copied tree, covering bucket
+settings, object headers, version history and file names. Restore checks the
+source and staged output before publishing. Older `kooler-v1` snapshots lack
+this inventory check. Protect the snapshot and its marker from tampering;
+the digest detects accidental damage and provides no proof of origin.
+
+### Erasure-coded backups
+
+`split` takes an immutable v2 snapshot and three new destination paths.
+Put each on a separate failure domain. `recover` reconstructs the snapshot
+from any two distinct shards. Both commands operate on the stored bytes
+and can run without the encryption key.
+
+```sh
+kooler split /backups/001 /disk-a/001 /disk-b/001 /disk-c/001
+kooler recover /disk-c/001 /disk-a/001 /backups/recovered
+KOOLER_DATA=/stores/recovered kooler restore /backups/recovered
+```
+
+Each file is split into two equal halves with one optional padding byte.
+The third shard contains XOR parity. Allow approximately 1.5 times the
+snapshot bytes across all three destinations, plus filesystem overhead.
+This tolerates one lost shard. Recovery verifies the reconstructed digest
+and rejects a mismatching result. Try another pair if one shard is corrupt.
+Shard placement and removal of failed `.partial` directories are manual.
+Keep all shards private; parity provides no confidentiality. The live
+storage engine continues to store full copies on each replica.
+
 ## Kubernetes and Grafana
 
 Build and push the image to your private registry. Provide an existing Secret

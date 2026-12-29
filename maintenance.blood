@@ -18,6 +18,45 @@ fn set_fence(enabled: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fai
     std.sys.Stdio.write_out("fenced=$enabled\n")?
 }
 
+// A stable digest over every directory entry and byte copied into a snapshot.
+// Delimit names with JSON encoding; exclude only the root completion marker
+// and the local inspection lock. This detects deletions as well as bit rot.
+fn snapshot_digest(dir: str, depth: u64) -> str needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if depth > 5 { fail std.sys.io(.Invalid, dir) }
+    let names = Vec.new<str>()
+    let folders = Set.new<str>()
+    for entry in std.sys.Fs.list(dir)? {
+        if depth == 0 && (entry.name == ".snapshot" || entry.name == ".lock") { continue }
+        if entry.kind == .Dir { let _ = folders.insert(entry.name.clone()) }
+        else if entry.kind != .File { fail std.sys.io(.Invalid, entry.name) }
+        names.push(entry.name.clone())
+    }
+    names.sort()
+    let hash = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(262144)
+    for name in names {
+        let path = "$dir/$name"
+        if folders.contains(name) {
+            hash.update("dir:${std.json.encode(name)}:${snapshot_digest(path, depth+1)?}\n")
+            continue
+        }
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        let size = std.sys.Fs.size(fd)?
+        hash.update("file:${std.json.encode(name)}:$size\n")
+        let pos = 0u64
+        while pos < size {
+            buf.clear()
+            let n = std.sys.Fs.read_at(fd, pos, std.num.min(262144, size-pos), mut buf)?
+            if n == 0 { fail std.sys.io(.UnexpectedEof, path) }
+            hash.update(buf.view_of())
+            pos += n
+        }
+    }
+    std.enc.hex_32(hash.finish())
+}
+
 // A snapshot contains committed objects, bucket state and a completion marker.
 // It never includes credentials, temporary parts, or a live SQLite database.
 fn copy_tree(from_dir: str, to_dir: str, depth: u64)
@@ -56,15 +95,31 @@ fn snapshot(source: str, destination: str, restore: bool)
     let dst = std.sys.Fs.resolve(destination)?
     if source.is_empty() || destination.is_empty() || std.sys.Fs.exists(dst)? ||
         dst.starts_with("$src/") || src == "/" { fail std.sys.io(.Invalid, destination) }
-    if restore && std.sys.Fs.read_text("$src/.snapshot")? != "kooler-v1\n" { fail std.sys.io(.Invalid, src) }
-    let lock = std.sys.Fs.open("$src/.lock", .ReadWriteCreateNoFollow)?
-    defer close_file(move lock)
-    std.sys.Fs.lock(lock, .Exclusive)?
     let pending = "$dst.partial"
-    if !restore && std.sys.Fs.exists("$src/.catalog.sqlite")? { let _ = compare_inventory(src, [])? }
-    copy_tree(src, pending, 0)?
+    let marker = if restore { std.sys.Fs.read_text("$src/.snapshot")? } else { "" }
+    if restore {
+        if marker != "kooler-v1\n" && marker != "kooler-v2:${snapshot_digest(src, 0)?}\n" {
+            fail std.sys.io(.Invalid, "snapshot digest mismatch")
+        }
+        copy_tree(src, pending, 0)?
+    } else {
+        let lock = std.sys.Fs.open("$src/.lock", .ReadWriteCreateNoFollow)?
+        defer close_file(move lock)
+        std.sys.Fs.lock(lock, .Exclusive)?
+        if std.sys.Fs.exists("$src/.catalog.sqlite")? { let _ = compare_inventory(src, [])? }
+        copy_tree(src, pending, 0)?
+    }
     inspect_store(true, pending)?
-    if !restore { std.sys.write_text("$pending/.snapshot", "kooler-v1\n")? }
+    let digest = "kooler-v2:${snapshot_digest(pending, 0)?}\n"
+    if !restore {
+        std.sys.write_text("$pending/.snapshot", digest)?
+        let file = std.sys.Fs.open("$pending/.snapshot", .ReadNonBlockNoFollow)?
+        defer close_file(move file)
+        std.sys.Fs.sync(file, .Stable)?
+        sync_dir(pending)?
+    } else if marker != "kooler-v1\n" && marker != digest {
+        fail std.sys.io(.Invalid, "restored data differs from snapshot")
+    }
     std.sys.Fs.rename(pending, dst)?
     sync_dir(std.path.parent(dst) ?? ".")?
     std.sys.Stdio.write_out("Verified snapshot: $dst\n")?

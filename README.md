@@ -66,6 +66,8 @@ Optional settings:
 ./kooler user-list
 ./kooler user-remove app
 ./kooler backup /mnt/backups/kooler-001
+./kooler split /mnt/backups/kooler-001 /disk-a/001 /disk-b/001 /disk-c/001
+./kooler recover /disk-a/001 /disk-c/001 /mnt/backups/recovered
 KOOLER_DATA=/mnt/new-store ./kooler restore /mnt/backups/kooler-001
 ./kooler maintain --once
 ```
@@ -140,7 +142,8 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   Bucket policies for authenticated principals support explicit denies, exact or
   trailing-wildcard resources, and secure transport conditions.
   No KMS, SSE-C, general IAM, anonymous access, automatic failover,
-  erasure coding or cluster consensus. Error semantics, multipart listing filters and optional headers
+  live erasure coding or cluster consensus. Offline snapshots support 2+1
+  erasure coding. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.
 
 ## Verify

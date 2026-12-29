@@ -139,6 +139,21 @@ with tempfile.TemporaryDirectory() as directory:
                 check=True,
             )
             assert not folder.exists()
+        assert Path(backup, ".snapshot").read_text().startswith("kooler-v2:")
+        missing = next(Path(backup, bucket).glob("*.obj"))
+        saved = missing.read_bytes()
+        missing.unlink()
+        rejected_path = str(Path(scratch, "invalid"))
+        for damage in ("missing", "bucket metadata"):
+            if damage == "bucket metadata":
+                missing.write_bytes(saved)
+                Path(backup, bucket, ".created").write_text("2026-01-01T00:00:00Z")
+            result = subprocess.run(
+                ["./kooler", "restore", backup],
+                env=dict(env, KOOLER_DATA=rejected_path),
+                check=False,
+            )
+            assert result.returncode != 0 and not Path(rejected_path).exists()
     with server(directory, KOOLER_MIN_FREE_BYTES=str(2**62)) as (client, url):
         rejected(lambda: client.put_object(**obj, Body=b"x"), "InsufficientStorage")
         assert client.get_object(**obj)["Body"].read() == bytes(28)
