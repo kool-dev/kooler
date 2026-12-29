@@ -98,10 +98,10 @@ with tempfile.TemporaryDirectory() as directory:
             config=Config(signature_version="s3v4"),
         )
         assert reader.get_object(**obj)["Body"].read() == bytes(28)
-        rejected(lambda: reader.put_object(**obj, Body=b"x"), "SignatureDoesNotMatch")
+        rejected(lambda: reader.put_object(**obj, Body=b"x"), "AccessDenied")
         rejected(
             lambda: reader.get_object(Bucket="another", Key="x"),
-            "SignatureDoesNotMatch",
+            "AccessDenied",
         )
         subprocess.run(["./kooler", "user-remove", "reader"], env=env, check=True)
         rejected(lambda: reader.get_object(**obj), "SignatureDoesNotMatch")

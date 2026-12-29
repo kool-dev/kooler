@@ -47,6 +47,7 @@ shareable extern service Native {
 }
 
 struct Transfer {
+    access: str = ""
     encrypted: bool = false
     stage: str
     size: u64 = 0

@@ -1,0 +1,131 @@
+namespace kooler
+
+// Validate the entire document before replacing a policy. Unknown fields,
+// duplicate members and unsupported conditions must never broaden a grant.
+fn policy_fields(value: std.json.Value, allowed: Vec<str>) fails { std.Malformed } {
+    let .Object { keys, .. } = value else { fail std.Malformed { at: 0 } }
+    let seen = Set.new<str>()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !allowed.contains(key) || !seen.insert(key.clone()) { fail std.Malformed { at: 0 } }
+    }
+}
+
+fn policy_strings(value: std.json.Value) -> Vec<str> fails { std.Malformed } {
+    let result = Vec.new<str>()
+    if value is .Str { value: text } { result.push(text.clone()) }
+    else if value is .List { items } {
+        for i in 0..items.len() {
+            let .Str { value: text } = items[i] else { fail std.Malformed { at: 0 } }
+            result.push(text.clone())
+        }
+    }
+    if result.is_empty() { fail std.Malformed { at: 0 } }
+    for text in result {
+        if text.is_empty() || text.contains("?") || text.contains(r#"${"#) ||
+            (text.contains("*") && (text.find("*") ?? text.len()) != text.len()-1) {
+            fail std.Malformed { at: 0 }
+        }
+    }
+    result
+}
+
+fn bucket_rules(data: str, bucket: str, access: str) -> Vec<Statement> needs { Native }
+    fails { std.Malformed, std.json.Bad } {
+    let doc = std.json.decode<std.json.Value>(data)?
+    policy_fields(doc, ["Version", "Id", "Statement"])?
+    let .Str { value: version } = doc.get("Version") ?? .Null else { fail std.Malformed { at: 0 } }
+    if version != "2012-10-17" { fail std.Malformed { at: 0 } }
+    let entries = doc.get("Statement") ?? .Null
+    let rows = Vec.new<std.json.Value>()
+    if entries is .List { items } {
+        for i in 0..items.len() { rows.push(items[i].clone()) }
+    } else { rows.push(entries.clone()) }
+    if rows.is_empty() { fail std.Malformed { at: 0 } }
+    let result = Vec.new<Statement>()
+    let arn = "arn:aws:s3:::$bucket"
+    for row in rows {
+        policy_fields(row, ["Sid", "Effect", "Principal", "Resource", "Action", "Condition"])?
+        let .Str { value: effect } = row.get("Effect") ?? .Null else { fail std.Malformed { at: 0 } }
+        if effect != "Deny" && effect != "Allow" { fail std.Malformed { at: 0 } }
+        let principal = row.get("Principal") ?? .Null
+        if principal is .Object { .. } {
+            policy_fields(principal, ["AWS"])?
+            principal = principal.get("AWS") ?? .Null
+        }
+        let users = policy_strings(principal)?
+        for user in users {
+            if user.contains("*") && (user != "*" || effect != "Deny") { fail std.Malformed { at: 0 } }
+            if user.contains("/") || user.contains(":") { fail std.Malformed { at: 0 } }
+        }
+        let resources = policy_strings(row.get("Resource") ?? .Null)?
+        for resource in resources {
+            if resource != arn && !resource.starts_with("$arn/") { fail std.Malformed { at: 0 } }
+        }
+        let actions = policy_strings(row.get("Action") ?? .Null)?
+        for action in actions {
+            if !std.text.ascii_lower_str(action).starts_with("s3:") && action != "*" { fail std.Malformed { at: 0 } }
+        }
+        if (try row.get("Condition")).ok() is .Some(condition) {
+            policy_fields(condition, ["Bool"])?
+            let boolean = condition.get("Bool") ?? .Null
+            policy_fields(boolean, ["aws:SecureTransport"])?
+            let flag = boolean.get("aws:SecureTransport") ?? .Null
+            let secure = if flag is .Bool { value } { value }
+                else if flag is .Str { value } {
+                    if value != "true" && value != "false" { fail std.Malformed { at: 0 } }
+                    value == "true"
+                } else { fail std.Malformed { at: 0 } }
+            if secure != (Native.tls_active() == 1) { continue }
+        }
+        if users.contains(access) || users.contains("*") {
+            result.push(Statement { Effect: effect.clone(), Resource: resources, Action: actions })
+        }
+    }
+    result
+}
+
+fn policy_api(req: http.Request, dir: str, bucket: str) -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
+    let path = "$dir/.policy"
+    if req.method() == .Get {
+        if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchBucketPolicy") }
+        return http.Response.ok(std.sys.Fs.read_text(path)?).with_content_type("application/json")
+    }
+    if req.method() == .Put {
+        if req.body_bytes().len() > 20480 { return error_response(400, "MalformedPolicy") }
+        let data = std.text.from_utf8_slice(req.body_bytes())?
+        let validated: Option<Vec<Statement>> = try bucket_rules(data, bucket, "")
+        if validated.is_none() { return error_response(400, "MalformedPolicy") }
+        std.sys.write_text(path, data)?
+    } else if req.method() == .Delete {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    } else { return error_response(405, "MethodNotAllowed") }
+    sync_dir(dir)?
+    http.Response.no_content()
+}
+
+fn effective_rules(access: str, bucket: str) -> Vec<Statement>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let rules = Vec.new<Statement>()
+    if access == access_key() {
+        rules.push(Statement { Effect: "Allow", Action: ["s3:*"], Resource: ["*"] })
+    } else {
+        let found = false
+        for user in identities()? {
+            if user.access != access { continue }
+            if user.expires != 0 && std.sys.Clock.wall().ns / 1000000000 >= user.expires { return [] }
+            for rule in user.Statement { rules.push(rule.clone()) }
+            found = true
+        }
+        if !found { return [] }
+    }
+    if valid_bucket(bucket) {
+        let path = "${root()}/$bucket/.policy"
+        if std.sys.Fs.exists(path)? {
+            for rule in bucket_rules(std.sys.Fs.read_text(path)?, bucket, access)? { rules.push(rule.clone()) }
+        }
+    }
+    rules
+}

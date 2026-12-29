@@ -27,7 +27,7 @@ fn canonical_query(q: Map<str, str>) -> str {
 
 fn authorized(req: http.Request, q: Map<str, str>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let ctx = StreamAuth {}
-    authenticate(req, q, mut ctx)
+    authenticate(req, q, mut ctx) && ctx.access == access_key()
 }
 
 fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
@@ -95,6 +95,7 @@ fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> boo
     let key = signing_key(secret, parts[1], parts[2])
     let .Some(tag) = (try std.enc.hex_decode_vec(signature)).ok() else { return false }
     if !std.crypto.hmac_sha256_verify(key, to_sign, tag) { return false }
+    ctx.access = parts[0].clone()
     if stream_mode(payload) {
         if req.method() != .Put || req.header("content-encoding") != .Some("aws-chunked") { return false }
         ctx.signed = payload != "STREAMING-UNSIGNED-PAYLOAD-TRAILER"

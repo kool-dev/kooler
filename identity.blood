@@ -29,7 +29,9 @@ fn permits(statements: Vec<Statement>, action: str, resource: str) -> bool {
     for rule in statements {
         let act = false
         let target = false
-        for pattern in rule.Action { if matches(pattern, action) { act = true } }
+        for pattern in rule.Action {
+            if matches(std.text.ascii_lower_str(pattern), std.text.ascii_lower_str(action)) { act = true }
+        }
         for pattern in rule.Resource { if matches(pattern, resource) { target = true } }
         if act && target {
             if rule.Effect != "Allow" { return false }
@@ -39,26 +41,54 @@ fn permits(statements: Vec<Statement>, action: str, resource: str) -> bool {
     allow
 }
 
-fn allowed_request(user: Identity, req: http.Request, q: Map<str, str>) -> bool needs { std.sys.Env } {
+fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, Native } {
     let path = request_path(req) ?? ""
-    if path == "/" { return req.method() == .Get && permits(user.Statement, "s3:ListAllMyBuckets", "*") }
+    if path == "/" { return req.method() == .Get && permits(effective_rules(access, "") ?? [], "s3:ListAllMyBuckets", "*") }
     if !path.starts_with("/") || path.starts_with("/.kooler/") { return false }
     let end = path.find_from("/", 1) ?? path.len()
     let bucket = path[1..end].clone()
     if !valid_bucket(bucket) { return false }
     let has_key = end+1 < path.len()
+    if q.contains("policy") { return access == access_key() && !has_key }
+    let rules = effective_rules(access, bucket) ?? []
     let arn = if has_key { "arn:aws:s3:::${path[1..path.len()]}" } else { "arn:aws:s3:::$bucket" }
     if req.header("x-amz-copy-source") is .Some(raw) {
-        if raw.contains("?") { return false }
-        let .Some(value) = (try std.enc.percent_decode_bytes(raw)).ok() else { return false }
+        let split = raw.find("?") ?? raw.len()
+        let .Some(value) = (try std.enc.percent_decode_bytes(raw[0..split])).ok() else { return false }
         let source = std.text.from_utf8(value) ?? ""
         let start = if source.starts_with("/") { 1u64 } else { 0u64 }
-        if !permits(user.Statement, "s3:GetObject", "arn:aws:s3:::${source[start..source.len()]}") { return false }
+        let stop = source.find_from("/", start) ?? source.len()
+        let origin = source[start..stop].clone()
+        if !valid_bucket(origin) { return false }
+        let read = if split < raw.len() { "s3:GetObjectVersion" } else { "s3:GetObject" }
+        if !permits(effective_rules(access, origin) ?? [], read, "arn:aws:s3:::${source[start..source.len()]}") { return false }
     }
-    if q.contains("delete") || q.contains("lifecycle") || q.contains("encryption") { return false }
-    if q.contains("object-lock") || q.contains("legal-hold") || q.contains("retention") || q.contains("tagging") ||
-        req.header("x-amz-object-lock-mode").is_some() || req.header("x-amz-object-lock-legal-hold").is_some() { return false }
-    if q.contains("versioning") || q.contains("versions") || q.contains("versionId") { return false }
+    if q.contains("delete") {
+        let .Some((rows, _)) = (try records(req.body_bytes(), "Delete", "Object")).ok() else { return access == access_key() }
+        for row in rows {
+            let action = if row.contains("VersionId") { "s3:DeleteObjectVersion" } else { "s3:DeleteObject" }
+            if !permits(rules, action, "$arn/${row.get("Key") ?? ""}") { return false }
+        }
+        return true
+    }
+    let get = req.method() == .Get
+    if q.contains("lifecycle") { return permits(rules, if get { "s3:GetLifecycleConfiguration" } else { "s3:PutLifecycleConfiguration" }, arn) }
+    if q.contains("encryption") { return permits(rules, "s3:GetEncryptionConfiguration", arn) }
+    if q.contains("versioning") { return permits(rules, if get { "s3:GetBucketVersioning" } else { "s3:PutBucketVersioning" }, arn) }
+    if q.contains("versions") { return permits(rules, "s3:ListBucketVersions", arn) }
+    if q.contains("object-lock") { return permits(rules, "s3:GetBucketObjectLockConfiguration", arn) }
+    if q.contains("legal-hold") { return permits(rules, if get { "s3:GetObjectLegalHold" } else { "s3:PutObjectLegalHold" }, arn) }
+    if q.contains("retention") { return permits(rules, if get { "s3:GetObjectRetention" } else { "s3:PutObjectRetention" }, arn) }
+    if q.contains("tagging") {
+        let target = if !has_key { "Bucket" } else if q.contains("versionId") { "ObjectVersion" } else { "Object" }
+        let op = if get { "Get" } else if has_key && req.method() == .Delete { "Delete" } else { "Put" }
+        return permits(rules, "s3:$op${target}Tagging", arn)
+    }
+    if q.contains("versionId") { return permits(rules, if req.method() == .Delete { "s3:DeleteObjectVersion" } else { "s3:GetObjectVersion" }, arn) }
+    if req.header("x-amz-object-lock-mode").is_some() && !permits(rules, "s3:PutObjectRetention", arn) { return false }
+    if req.header("x-amz-object-lock-legal-hold").is_some() && !permits(rules, "s3:PutObjectLegalHold", arn) { return false }
+    if req.header("x-amz-tagging").is_some() && !permits(rules, "s3:PutObjectTagging", arn) { return false }
     let action = if has_key {
         match req.method() {
             .Get => if q.contains("uploadId") { "s3:ListMultipartUploadParts" } else { "s3:GetObject" },
@@ -78,7 +108,7 @@ fn allowed_request(user: Identity, req: http.Request, q: Map<str, str>) -> bool 
             _ => "",
         }
     }
-    permits(user.Statement, action, arn)
+    permits(rules, action, arn)
 }
 
 fn identities() -> Vec<Identity> needs { std.sys.Fs, std.sys.Env }
@@ -95,12 +125,16 @@ fn identities() -> Vec<Identity> needs { std.sys.Fs, std.sys.Env }
 fn request_secret(access: str, req: http.Request, q: Map<str, str>) -> str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let token = req.header("x-amz-security-token") ?? (q.get("X-Amz-Security-Token") ?? "")
-    if access == access_key() && token.is_empty() { return secret_key() }
+    principal_secret(access, token)
+}
+
+fn principal_secret(access: str, token: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    if access == access_key() { return if token.is_empty() { secret_key() } else { "" } }
     let users = identities() ?? []
     for user in users {
         if user.access != access || user.secret.is_empty() || !std.crypto.ct_eq(token, user.token) { continue }
         if user.expires != 0 && std.sys.Clock.wall().ns / 1000000000 >= user.expires { return "" }
-        if allowed_request(user, req, q) { return user.secret.clone() }
+        return user.secret.clone()
     }
     ""
 }

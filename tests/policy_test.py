@@ -1,0 +1,142 @@
+import json
+import os
+import subprocess
+import tempfile
+
+import boto3
+import requests
+from botocore.config import Config
+from botocore.exceptions import ClientError
+from s3 import bucket, server
+
+
+def denied(call, code="AccessDenied"):
+    try:
+        call()
+    except ClientError as error:
+        assert error.response["Error"]["Code"] == code, error
+    else:
+        raise AssertionError(f"expected {code}")
+
+
+with tempfile.TemporaryDirectory() as data:
+    with server(data) as (admin, url):
+        admin.create_bucket(Bucket=bucket)
+        admin.create_bucket(Bucket="other-bucket")
+        env = dict(os.environ, KOOLER_DATA=data)
+        identity = json.loads(
+            subprocess.check_output(
+                ["./kooler", "user-add", "app", "other-bucket", "write"], env=env
+            )
+        )
+        app = boto3.client(
+            "s3",
+            endpoint_url=url,
+            region_name="us-east-1",
+            aws_access_key_id="app",
+            aws_secret_access_key=identity["secret"],
+            config=Config(signature_version="s3v4"),
+        )
+        open_obj = {"Bucket": bucket, "Key": "docs/read"}
+        locked = {"Bucket": bucket, "Key": "docs/private/file"}
+        admin.put_object(**open_obj, Body=b"allowed")
+        admin.put_object(**locked, Body=b"private")
+        denied(lambda: app.get_object(**open_obj))
+        signed = admin.generate_presigned_url("get_object", Params=locked)
+        form = admin.generate_presigned_post(bucket, "docs/private/${filename}")
+        arn = "arn:aws:s3:::" + bucket
+        allow = {
+            "Effect": "Allow",
+            "Principal": {"AWS": ["app"]},
+            "Resource": arn + "/docs/*",
+            "Action": ["s3:GetObject", "s3:PutObject"],
+        }
+        deny = {
+            "Effect": "Deny",
+            "Principal": "*",
+            "Resource": [arn + "/docs/private/*"],
+            "Action": "s3:*",
+        }
+        secure = {
+            "Effect": "Deny",
+            "Principal": "*",
+            "Action": "s3:PutObject",
+            "Resource": arn + "/secure/*",
+            "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+        }
+        policy = {"Version": "2012-10-17", "Statement": [allow, deny, secure]}
+        admin.put_bucket_policy(Bucket=bucket, Policy=json.dumps(policy))
+        assert json.loads(admin.get_bucket_policy(Bucket=bucket)["Policy"]) == policy
+        assert app.get_object(**open_obj)["Body"].read() == b"allowed"
+        app.put_object(**open_obj, Body=b"changed")
+        scoped = app.generate_presigned_post(bucket, "docs/${filename}")
+        for filename, expected in [("uploaded", 204), ("private", 204)]:
+            response = requests.post(
+                scoped["url"],
+                data=scoped["fields"],
+                files={"file": (filename, b"allowed")},
+                timeout=5,
+            )
+            assert response.status_code == expected
+        restricted = app.generate_presigned_post(bucket, "docs/private/${filename}")
+        assert (
+            requests.post(
+                restricted["url"],
+                data=restricted["fields"],
+                files={"file": ("file", b"no")},
+                timeout=5,
+            ).status_code
+            == 403
+        )
+        denied(lambda: app.delete_object(**open_obj))
+        denied(lambda: app.delete_bucket_policy(Bucket=bucket))
+        denied(lambda: app.get_object(**locked))
+        denied(lambda: admin.get_object(**locked))
+        denied(lambda: admin.put_object(Bucket=bucket, Key="secure/x", Body=b"bad"))
+        denied(
+            lambda: app.copy_object(
+                Bucket="other-bucket", Key="dest", CopySource=locked
+            )
+        )
+        denied(
+            lambda: admin.delete_objects(
+                Bucket=bucket,
+                Delete={
+                    "Objects": [{"Key": item["Key"]} for item in (open_obj, locked)]
+                },
+            )
+        )
+        assert admin.get_object(**open_obj)["Body"].read() == b"changed"
+        assert requests.get(signed, timeout=5).status_code == 403
+        assert (
+            requests.post(
+                form["url"],
+                data=form["fields"],
+                files={"file": ("file", b"bad")},
+                timeout=5,
+            ).status_code
+            == 403
+        )
+        for bad in (
+            {"Condition": {"StringLike": {}}},
+            {"NotPrincipal": "app"},
+            {"Principal": "*"},
+            {"Resource": "arn:aws:s3:::another/*"},
+            {"Action": "s3:*Object"},
+        ):
+            invalid = {**policy, "Statement": [{**allow, **bad}]}
+            denied(
+                lambda invalid=invalid: admin.put_bucket_policy(
+                    Bucket=bucket, Policy=json.dumps(invalid)
+                ),
+                "MalformedPolicy",
+            )
+        denied(lambda: admin.get_object(**locked))
+    with server(data) as (admin, _):
+        denied(lambda: admin.get_object(**locked))
+        admin.delete_bucket_policy(Bucket=bucket)
+        assert admin.get_object(**locked)["Body"].read() == b"private"
+        denied(lambda: admin.get_bucket_policy(Bucket=bucket), "NoSuchBucketPolicy")
+print(
+    "Bucket policy persistence, grants, explicit denies, TLS condition and request paths passed"
+)

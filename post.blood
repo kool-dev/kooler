@@ -60,17 +60,18 @@ fn parse_form(req: http.Request, bucket: str) -> Form fails { std.Malformed } {
     fail std.Malformed { at: pos }
 }
 
-fn check_policy(form: Form) -> bool needs { std.sys.Env, std.sys.Clock } {
+fn check_policy(form: Form) -> bool needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
     let policy = form.fields.get("policy") ?? ""
     let credential = form.fields.get("x-amz-credential") ?? ""
     let date = form.fields.get("x-amz-date") ?? ""
     let scope = credential.split("/")
-    if scope.len() != 5 || scope[0] != access_key() || scope[3] != "s3" || scope[4] != "aws4_request" ||
+    if scope.len() != 5 || scope[0].is_empty() || scope[3] != "s3" || scope[4] != "aws4_request" ||
         !date.starts_with(scope[1]) || scope[1].len() != 8 || form.fields.lookup("x-amz-algorithm") != .Some("AWS4-HMAC-SHA256") {
         return false
     }
     let .Some(sig) = (try std.enc.hex_decode_vec(form.fields.get("x-amz-signature") ?? "")).ok() else { return false }
-    if !std.crypto.hmac_sha256_verify(signing_key(secret_key(), scope[1], scope[2]), policy, sig) { return false }
+    let secret = principal_secret(scope[0], form.fields.get("x-amz-security-token") ?? "")
+    if secret.is_empty() || !std.crypto.hmac_sha256_verify(signing_key(secret, scope[1], scope[2]), policy, sig) { return false }
     let raw = std.enc.base64_decode_vec(policy, .Standard) ?? []
     let json = std.json.Cursor.new(raw)
     let .Some(expiry) = (try json.opt_str("expiration")).ok() else { return false }
@@ -128,6 +129,11 @@ fn post_upload(req: http.Request, dir: str, bucket: str, stage: str) -> http.Res
     }
     let key = form.fields.get("key") ?? ""
     if key.is_empty() || key.len() > 1024 { return error_response(400, "InvalidArgument") }
+    let credential = form.fields.get("x-amz-credential") ?? ""
+    let principal = credential.split("/")
+    if !permits(effective_rules(principal[0], bucket) ?? [], "s3:PutObject", "arn:aws:s3:::$bucket/$key") {
+        return error_response(403, "AccessDenied")
+    }
     for c in key.chars() { if c < 32 { return error_response(400, "InvalidArgument") } }
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
     let headers = Map.new<str, str>()

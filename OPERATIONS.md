@@ -77,12 +77,40 @@ still requires independent security review.
 
 `kooler user-add ACCESS BUCKET read|write [TTL_SECONDS]` generates a random
 secret. A TTL of 1–86400 also generates a required session token. Write access
-includes read and delete. Scoped users cannot administer buckets, bulk delete,
-or manage versions, tags and locks. Protect `.users.json` as plaintext secrets.
+includes read, delete and bulk delete. Scoped users need additional grants
+to administer buckets or manage versions, tags and locks. Protect `.users.json`
+as plaintext secrets.
 `user-remove ACCESS` revokes future requests. Set both `KOOLER_TLS_CERT` and
 `KOOLER_TLS_KEY` for TLS 1.2 or later. Restart after replacing certificates.
-`KOOLER_AUDIT=1` logs status and a hashed target at dispatch; early authentication
-failures and final transfer outcomes are outside these events.
+`KOOLER_AUDIT=1` logs status, bucket and hashed target and principal at dispatch,
+including failed signatures and rejected bodies. Final transfer outcomes are
+outside these events.
+
+### Bucket policies
+
+Use `put-bucket-policy`, `get-bucket-policy`, and `delete-bucket-policy` with
+the primary credential. Only this credential manages policies, even when
+a policy denies all data access. Example granting an existing user read
+access while blocking insecure transport for everyone:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect":"Allow","Principal":{"AWS":"app"},"Action":"s3:GetObject","Resource":"arn:aws:s3:::example/docs/*"},
+    {"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":["arn:aws:s3:::example","arn:aws:s3:::example/*"],"Condition":{"Bool":{"aws:SecureTransport":"false"}}}
+  ]
+}
+```
+
+Principals are local access IDs. Wildcard principals are accepted only for
+denies. A matching deny overrides identity and bucket grants, including for
+the primary credential. Actions and resources accept a single final `*`.
+`Bool` on `aws:SecureTransport` tests Kooler's own TLS connection, ignoring
+proxy headers. No other conditions are supported. Policies apply to S3
+requests, including presigned requests. Local administrative commands and
+scheduled lifecycle operations run with filesystem privileges. Policy
+documents are limited to 20 KiB and must be configured independently on peers.
 
 Run `kooler maintain` separately with the same data and replication settings
 as the server. It runs immediately and every `KOOLER_SCRUB_SECONDS` (86400).

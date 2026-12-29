@@ -52,7 +52,7 @@ Optional settings:
 | `KOOLER_SSE_KEY_FILE` | Path to 32 raw random bytes. Encrypts new payloads with AES-256-GCM. See [key handling and migration](OPERATIONS.md#payload-encryption). |
 | `KOOLER_BUCKET_QUOTA` | Maximum current payload bytes per bucket; zero disables |
 | `KOOLER_MIN_FREE_BYTES` | Stop streamed uploads below this free-space threshold; zero disables |
-| `KOOLER_AUDIT` | Set to `1` for JSON events on stderr for requests reaching S3 dispatch |
+| `KOOLER_AUDIT` | Set to `1` for JSON events on stderr for S3 dispatch, authentication denials and rejected bodies |
 | `KOOLER_PEERS`, `KOOLER_WRITE_QUORUM` | Replica destinations and minimum acknowledgements including the primary; see [operations](OPERATIONS.md) |
 
 ## Operations
@@ -118,7 +118,7 @@ URL as a bearer credential. URLs can be valid for up to seven days.
 - Bucket and object tags, versioning, delete markers, prefix lifecycle rules,
   legal holds and per-version COMPLIANCE retention on lock-enabled buckets.
   These features have partial S3 coverage and no compliance certification.
-- SigV4 browser POST using the primary credential, exact and prefix conditions
+- SigV4 browser POST using primary or scoped credentials, exact and prefix conditions
   and content length ranges. The file must come last. The whole form must fit
   in 4 MiB; use presigned PUT or multipart for larger files.
 - Multipart: initiate, upload or replace parts, copy part ranges, paginate uploads and parts, complete
@@ -133,7 +133,9 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   checksums. `x-kooler-sha256` reports the full stored payload digest on new
   objects. Composite S3 checksum responses are incomplete.
 - Server-side encryption with a locally managed key and `AES256` responses.
-  No KMS, SSE-C, general IAM or bucket policies, automatic failover,
+  Bucket policies for authenticated principals support explicit denies, exact or
+  trailing-wildcard resources, and secure transport conditions.
+  No KMS, SSE-C, general IAM, anonymous access, automatic failover,
   erasure coding or cluster consensus. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.
 

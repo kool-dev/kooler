@@ -64,6 +64,17 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
                 req.header(name) != .Some("AES256") { return error_response(501, "NotImplemented") }
         }
     }
+    let controls = 0u64
+    for name in ["policy", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
+        "delete", "lifecycle", "encryption", "uploads", "uploadId", "location"] {
+        if params.contains(name) { controls += 1 }
+    }
+    if controls > 1 || (params.contains("versionId") && controls > 0 && !params.contains("tagging") &&
+        !params.contains("legal-hold") && !params.contains("retention")) ||
+        (params.contains("partNumber") && !params.contains("uploadId")) { return error_response(400, "InvalidRequest") }
+    if !browser_post(req) && !allowed_request(transfer.access, req, params) {
+        return error_response(403, "AccessDenied")
+    }
     if path == "/" && method == .Get { return buckets(base)? }
     if !path.starts_with("/") { return error_response(400, "InvalidURI") }
     let end = path.find_from("/", 1) ?? path.len()
@@ -71,6 +82,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    if !has_key && params.contains("policy") { return policy_api(req, dir, bucket)? }
     if !has_key && params.contains("encryption") {
         if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
         if method != .Get { return error_response(501, "NotImplemented") }
@@ -188,7 +200,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     }
     if method == .Delete {
         for entry in std.sys.Fs.list(dir)? {
-            if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" {
+            if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" && entry.name != ".policy" {
                 return error_response(409, "BucketNotEmpty")
             }
         }

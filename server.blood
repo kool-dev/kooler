@@ -262,16 +262,23 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         return send_reply(peer, handle(req, params, mut transfer), false)?
     }
     let ctx = StreamAuth {}
-    if !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
-        return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
-    }
-    let transfer = Transfer { stage: stage.clone() }
     let target = request_path(req) ?? ""
     let components = target.split("/")
     let bucket = if components.len() > 1 { components[1].clone() } else { "" }
+    if !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
+        audit_request(req, bucket, target, "", 403, 0, 0)
+        return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
+    }
+    let transfer = Transfer { stage: stage.clone(), access: ctx.access.clone() }
     let object_request = valid_bucket(bucket) && target.len() > bucket.len()+2
     let stream = head.method == .Put && object_request && req.header("x-amz-copy-source").is_none() &&
         !params.contains("tagging") && !params.contains("acl") && !params.contains("retention") && !params.contains("legal-hold")
+    // Refuse unauthorized large uploads before creating a staging file.
+    // Dispatch checks again under lock so policy changes take effect mid-upload.
+    if stream && !allowed_request(ctx.access, req, params) {
+        audit_request(req, bucket, target, ctx.access, 403, 0, 0)
+        return send_reply(peer, error_response(403, "AccessDenied"), head_only)?
+    }
     let out: Option<std.os.Fd> = if stream {
         let .Some(file) = (try new_stage(stage)).ok() else {
             return send_reply(peer, error_response(500, "InternalError"), head_only)?
@@ -281,6 +288,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer { match move out { .Some(file) => close_file(move file), .None => () } }
     let status = receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500
     if status != 200 {
+        audit_request(req, bucket, target, ctx.access, status, transfer.size, 0)
         let code = if status == 413 { "EntityTooLarge" } else if status == 507 { "InsufficientStorage" } else if status == 500 { "InternalError" } else { "BadDigest" }
         return send_reply(peer, error_response(status, code), head_only)?
     }
@@ -302,12 +310,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer close_file(move key_lock)
     std.sys.Fs.lock(key_lock, if head.method == .Get || head_only { .Shared } else { .Exclusive })?
     let reply = handle(req, params, mut transfer)
-    if std.sys.Env.var("KOOLER_AUDIT") == .Some("1") {
-        let audit = Audit { time: std.time.format_rfc3339(std.sys.Clock.wall()),
-            method: std.text.show(head.method), bucket: bucket.clone(), target_hash: key_hash.clone(),
-            status: reply.status, received: transfer.size, response_bytes: transfer.length }
-        std.sys.Stdio.eprintln(std.json.encode(audit))
-    }
+    audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
     if transfer.download.is_empty() {
         std.sys.Fs.lock(key_lock, .Unlock)?
         std.sys.Fs.lock(bucket_lock, .Unlock)?
@@ -338,6 +341,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
 
 @derive(std.Json)
 struct Audit {
+    principal_hash: str
     time: str
     method: str
     bucket: str
@@ -345,4 +349,15 @@ struct Audit {
     status: u16
     received: u64
     response_bytes: u64
+}
+
+fn audit_request(req: http.Request, bucket: str, target: str, principal: str, status: u16, received: u64, length: u64)
+    needs { std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    if std.sys.Env.var("KOOLER_AUDIT") != .Some("1") { return }
+    let audit = Audit { time: std.time.format_rfc3339(std.sys.Clock.wall()),
+        method: std.text.show(req.method()), bucket: if valid_bucket(bucket) { bucket.clone() } else { "" },
+        principal_hash: if principal.is_empty() { "" } else { std.enc.hex_32(std.crypto.sha256(principal)) },
+        target_hash: std.enc.hex_32(std.crypto.sha256(target)),
+        status, received, response_bytes: length }
+    std.sys.Stdio.eprintln(std.json.encode(audit))
 }
