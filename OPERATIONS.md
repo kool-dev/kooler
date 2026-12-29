@@ -145,6 +145,27 @@ Set both `KOOLER_TLS_CERT` and
 including failed signatures and rejected bodies. Final transfer outcomes are
 outside these events.
 
+### Bucket request payment
+
+On `main`, use the administrator key to read or change the payer. New
+buckets use `BucketOwner`. Setting `Requester` makes every anonymous
+website GET and HEAD return 403, including redirects and error pages.
+The website configuration and public policy stay in place.
+
+```sh
+aws s3api put-bucket-request-payment --bucket example \
+  --request-payment-configuration Payer=Requester
+aws s3api get-bucket-request-payment --bucket example
+aws s3api put-bucket-request-payment --bucket example \
+  --request-payment-configuration Payer=BucketOwner
+```
+
+Check the website policy before resetting to `BucketOwner`: the reset
+can make the site public again immediately. Kooler has one account, so
+authorized signed requests and presigned URLs still work without a payer
+header. Kooler does not charge requesters or emit `x-amz-request-charged`.
+Scoped keys cannot manage the setting, even with a bucket policy grant.
+
 ### Bucket website configuration
 
 On `main`, you can keep a site's index, error document and redirect rules

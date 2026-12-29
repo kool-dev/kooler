@@ -135,6 +135,20 @@ with tempfile.TemporaryDirectory() as data:
             "Condition": {"Bool": {"aws:SecureTransport": "false"}},
         }
         policy = {"Version": "2012-10-17", "Statement": [allow, deny, secure]}
+        payment = {
+            **allow,
+            "Resource": arn,
+            "Action": ["s3:GetBucketRequestPayment", "s3:PutBucketRequestPayment"],
+        }
+        admin.put_bucket_policy(
+            Bucket=bucket, Policy=json.dumps({**policy, "Statement": [payment]})
+        )
+        denied(lambda: app.get_bucket_request_payment(Bucket=bucket))
+        denied(
+            lambda: app.put_bucket_request_payment(
+                Bucket=bucket, RequestPaymentConfiguration={"Payer": "Requester"}
+            )
+        )
         upload = dict(
             **open_obj, UploadId=admin.create_multipart_upload(**open_obj)["UploadId"]
         )

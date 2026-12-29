@@ -5,6 +5,7 @@ import json
 import tempfile
 from urllib.parse import urlsplit
 
+import request_payment_test as payment
 import website_test as settings
 from public_access_test import DEFAULTS, expect
 from s3 import server
@@ -272,6 +273,16 @@ def standalone():
             block(client, DEFAULTS)
         with server(data, KOOLER_WEBSITE=ENDPOINT) as (client, _):
             publish(client)
+            payment.configure(client, BUCKET)
+            request(client, status=403)
+            request(client, "/index.html", 403, method="HEAD")
+            request(client, "/docs", 403, **{"x-amz-request-payer": "requester"})
+            assert (
+                client.get_object(Bucket=BUCKET, Key="index.html")["Body"].read()
+                == HOME
+            )
+            payment.configure(client, BUCKET, payment.OWNER)
+            verify(client)
             standalone_redirects(client)
             for method in ["PUT", "POST", "DELETE", "OPTIONS"]:
                 request(client, "/index.html", 405, method=method)

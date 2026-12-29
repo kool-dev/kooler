@@ -30,6 +30,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Add signed [bucket request payment APIs](tests/request_payment_test.py)
+  on `main`. Verified administrator access, anonymous website denial,
+  presigned reads, reset and bucket recreation. [HA tests](tests/ha_test.py)
+  verified leader loss, minority refusal, restart and restoration at commit
+  326. Kooler has one account and does not bill requesters.
 - [x] Add signed [bucket storage class defaults](tests/default_class_test.py)
   on `main`. Verified COPY, PUT, browser POST, multipart initiation,
   explicit overrides and reset. [HA tests](tests/ha_test.py) covered leader

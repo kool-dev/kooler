@@ -46,6 +46,8 @@ allowed prefix returns `404`. A matching explicit deny always wins.
 
 ## Routing and access
 
+- The bucket must use `BucketOwner`, the default [request payment setting](OPERATIONS.md#bucket-request-payment).
+  `Requester` blocks anonymous reads and redirects, even with a public policy.
 - The website accepts GET and HEAD for current objects. It ignores query
   parameters, including version IDs and signed response overrides. It
   supports byte ranges and conditional reads. It never lists a directory.

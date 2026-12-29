@@ -75,6 +75,10 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("requestPayment") {
+        let action=if get { "s3:GetBucketRequestPayment" } else { "s3:PutBucketRequestPayment" }
+        return access==access_key() && !has_key && permits(rules,action,arn)
+    }
     if q.contains("default-storage-class") {
         let action=if get { "s3:GetBucketDefaultStorageClass" } else { "s3:PutBucketDefaultStorageClass" }
         return !has_key && permits(rules,action,arn)

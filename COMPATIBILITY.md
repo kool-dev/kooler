@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -123,7 +123,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketNotification | Partial | Legacy view of the local queue rule. |
 | GetBucketNotificationConfiguration | Partial | Reads a single local queue rule, including prefix and suffix filters. |
 | GetBucketReplication | Core | Returns the saved role and rules or `404 ReplicationConfigurationNotFoundError`. |
-| GetBucketRequestPayment | No | Requester pays |
+| GetBucketRequestPayment | Core | The administrator can read the saved payer. Defaults to `BucketOwner`. |
 | GetBucketWebsite | Core | Returns the saved configuration or `404 NoSuchWebsiteConfiguration`. |
 | GetObjectAnnotation | No | Annotations |
 | GetObjectTorrent | No | BitTorrent |
@@ -144,7 +144,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketNotification | Partial | Legacy queue configuration with a Kooler destination. |
 | PutBucketNotificationConfiguration | Partial | [Local event delivery](https://kool-dev.github.io/kooler/notifications/) for object creation and removal. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |
-| PutBucketRequestPayment | No | Requester pays |
+| PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website requests. Administrator only. No cross-account billing or `RequestCharged` response. |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
 | PutObjectAnnotation | No | Annotations |
 | RenameObject | No | Directory buckets |

@@ -47,8 +47,10 @@ at the backup point.
 
 The optional [website hostname](/kooler/hosting/) shares the same listener.
 Kooler selects the host before console or S3 dispatch. Each website request
-checks quorum in HA, then reads the policy and resolves the object under
-the bucket lock. The worker opens the file before releasing the lock and
+checks quorum in HA, then checks the [request payment setting](OPERATIONS.md#bucket-request-payment)
+and public access rules under the bucket lock. Raft and backups preserve
+the `.request-payment` marker that blocks anonymous requests.
+The worker opens the file before releasing the lock and
 streams it through the same download path as S3. The hostname mapping comes
 from the environment and stays outside backups.
 

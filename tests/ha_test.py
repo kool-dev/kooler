@@ -28,6 +28,7 @@ import logging_test as logs
 import notifications_test as events
 import ownership_test as ownership
 import public_access_test as access_block
+import request_payment_test as payment
 import site_test as site
 import transitions_test as tiers
 import website_test as website
@@ -752,6 +753,7 @@ def online_backup():
         saved_log = logs.read(s3)
         defaults.configure(s3, "empty-bucket")
         classes.configure(s3, "empty-bucket")
+        payment.configure(s3, "empty-bucket")
         access_block.configure(s3, "empty-bucket")
         s3.put_bucket_cors(
             Bucket="empty-bucket", CORSConfiguration={"CORSRules": RULES}
@@ -934,6 +936,8 @@ def online_backup():
         )
         defaults.check(s3, "empty-bucket")
         classes.check(s3, "empty-bucket")
+        payment.check(s3, "empty-bucket")
+        print("Restored request payment configuration passed", flush=True)
         print("Restored bucket default storage class passed", flush=True)
         defaults.blocked(s3, "empty-bucket")
         print("Restored bucket encryption rule and SSE-C blocking passed", flush=True)
@@ -1190,6 +1194,9 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             site.publish(s3)
             redirect_upload = site.begin_redirects(s3)
+            payment.check(s3, site.BUCKET, payment.OWNER)
+            payment.configure(s3, site.BUCKET)
+            site.request(s3, status=403)
             viewer = keys.command(s3, "user-add", "viewer", logs.SOURCE, "read")
             print("Pausing leader", leader, flush=True)
             with pause(leader):
@@ -1217,6 +1224,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     "HA sender recovered encrypted pending data after failover without replaying the healthy destination",
                     flush=True,
                 )
+                payment.check(clients[b], site.BUCKET)
+                site.request(clients[b], status=403)
+                payment.configure(s3, site.BUCKET, payment.OWNER)
                 site.verify(clients[b])
                 site.check_redirects(clients[b], complete=False)
                 s3.complete_multipart_upload(**redirect_upload)
@@ -1290,6 +1300,13 @@ with tempfile.TemporaryDirectory() as tmp:
             assert backlog(s3) == 1
             with pause(*(p for p in clients if p != new)):
                 keys.command(clients[new], "user-remove", "viewer", status=503)
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].put_bucket_request_payment,
+                    Bucket=site.BUCKET,
+                    RequestPaymentConfiguration={"Payer": payment.REQUESTER},
+                )
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1451,6 +1468,11 @@ with tempfile.TemporaryDirectory() as tmp:
             logs.record(s3, second_log, "GET.OBJECT", 200, encrypted=True)
             logs.disable(s3)
             website.check(s3, website.REDIRECT)
+            payment.check(s3, site.BUCKET, payment.OWNER)
+            print(
+                "HA request payment: website denial, leader loss, reset, minority refusal and restart passed",
+                flush=True,
+            )
             site.redirect(s3)
             site.check_redirects(s3, website=False)
             website.remove(s3)
