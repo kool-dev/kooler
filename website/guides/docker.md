@@ -3,6 +3,9 @@
 The public image runs on Linux amd64. You can pull it without a GitHub
 account or a checkout of this repository.
 
+For a quick trial, run `docker pull ghcr.io/kool-dev/kooler`. Docker uses
+the `latest` tag. Pin a version as shown below to keep deployments repeatable.
+
 ```sh
 export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.9.0
 export KOOLER_ACCESS_KEY=local

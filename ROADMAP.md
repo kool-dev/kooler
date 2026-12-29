@@ -14,6 +14,10 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
 
+- [x] Verify the untagged Docker image anonymously. The `latest` manifest
+  matched 0.9.0 and all three layer digests passed. A client-side dry run
+  of the unversioned Helm install selected the 0.9.0 image.
+
 - [x] Confirm anonymous pull of `ghcr.io/kool-dev/kooler:0.8.0`.
 - [x] Publish the source and [Helm repository](https://kool-dev.github.io/kooler/).
   Pulled 0.8.0 and 0.9.0 anonymously after [publication](https://github.com/kool-dev/kooler/actions/runs/52588253638)

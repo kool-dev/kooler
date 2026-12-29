@@ -53,3 +53,27 @@ jobs:
     uses: ./.github/workflows/helm.yml
     with:
       tags: ${{ github.ref_name }}
+  latest:
+    needs: helm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: kooler-image-latest
+    steps:
+      - name: Promote the highest published stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          # Recompute after acquiring the lock so a delayed release cannot roll back latest.
+          version=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
+            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          image=ghcr.io/kool-dev/kooler
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker buildx imagetools create --prefer-index=false \
+            --tag "$image:latest" "$image:${version#v}"
+          docker buildx imagetools inspect --raw "$image:${version#v}" > "$RUNNER_TEMP/source.json"
+          docker buildx imagetools inspect --raw "$image:latest" > "$RUNNER_TEMP/latest.json"
+          cmp "$RUNNER_TEMP/source.json" "$RUNNER_TEMP/latest.json"
+          echo "Published $image:latest from $version" >> "$GITHUB_STEP_SUMMARY"
