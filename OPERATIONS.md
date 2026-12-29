@@ -138,6 +138,35 @@ Set both `KOOLER_TLS_CERT` and
 including failed signatures and rejected bodies. Final transfer outcomes are
 outside these events.
 
+### Bucket website configuration
+
+On `main`, you can keep a site's index, error document and redirect rules
+with its bucket. Kooler stores these settings for S3 clients to read back.
+Your web server still needs to serve the site and handle redirects. The S3
+endpoint continues to return objects by exact key, and the bucket's access
+policy and Public Access Block settings stay in effect.
+
+With the [AWS CLI settings](https://kool-dev.github.io/kooler/clients/),
+try this on a test bucket. Each PUT replaces the whole configuration.
+
+```sh
+aws s3 mb s3://site-example
+aws s3api put-bucket-website --bucket site-example \
+  --website-configuration '{"IndexDocument":{"Suffix":"index.html"},"ErrorDocument":{"Key":"errors/404.html"}}'
+aws s3api get-bucket-website --bucket site-example
+aws s3api delete-bucket-website --bucket site-example
+```
+
+Choose an `IndexDocument` with a suffix that contains no slash, or use
+`RedirectAllRequestsTo` by itself. The index form accepts an optional
+`ErrorDocument` and up to 50 ordered `RoutingRules`. The XML request must
+fit in 64 KiB. Invalid updates leave the saved configuration intact.
+
+Object read and write keys need separate bucket policy grants for
+`s3:GetBucketWebsite`, `s3:PutBucketWebsite` and `s3:DeleteBucketWebsite`.
+After deletion, GET returns `404 NoSuchWebsiteConfiguration`. Deleting
+the settings again succeeds. Deleting the bucket also removes its settings.
+
 ### Bucket notifications
 
 On `main`, [route create and delete events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).

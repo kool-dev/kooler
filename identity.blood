@@ -75,6 +75,10 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("website") {
+        let action = if get { "s3:GetBucketWebsite" } else if req.method()==.Delete { "s3:DeleteBucketWebsite" } else { "s3:PutBucketWebsite" }
+        return !has_key && permits(rules,action,arn)
+    }
     if q.contains("notification") {
         return !has_key && permits(rules,if get { "s3:GetBucketNotification" } else { "s3:PutBucketNotification" },arn)
     }

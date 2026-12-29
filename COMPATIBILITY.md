@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -108,7 +108,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | DeleteBucketMetadataTableConfiguration | No | Metadata tables |
 | DeleteBucketMetricsConfiguration | No | Metrics |
 | DeleteBucketReplication | No | S3 replication rules |
-| DeleteBucketWebsite | No | Website hosting |
+| DeleteBucketWebsite | Core | Idempotent removal. Leaves objects and access settings intact. |
 | DeleteObjectAnnotation | No | Annotations |
 | GetBucketAbac | No | Attribute-based access |
 | GetBucketAccelerateConfiguration | No | Transfer acceleration |
@@ -124,7 +124,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketNotificationConfiguration | Partial | Reads a single local queue rule, including prefix and suffix filters. |
 | GetBucketReplication | No | S3 replication rules |
 | GetBucketRequestPayment | No | Requester pays |
-| GetBucketWebsite | No | Website hosting |
+| GetBucketWebsite | Core | Returns the saved configuration or `404 NoSuchWebsiteConfiguration`. |
 | GetObjectAnnotation | No | Annotations |
 | GetObjectTorrent | No | BitTorrent |
 | ListBucketAnalyticsConfigurations | No | Analytics |
@@ -145,7 +145,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketNotificationConfiguration | Partial | [Local event delivery](https://kool-dev.github.io/kooler/notifications/) for object creation and removal. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | No | Standalone mirrors and HA use separate configuration |
 | PutBucketRequestPayment | No | Requester pays |
-| PutBucketWebsite | No | Website hosting |
+| PutBucketWebsite | Partial | Stores [website settings](OPERATIONS.md#bucket-website-configuration) with up to 50 routing rules. No website endpoint or redirect execution. |
 | PutObjectAnnotation | No | Annotations |
 | RenameObject | No | Directory buckets |
 | RestoreObject | No | Archive retrieval |

@@ -26,6 +26,7 @@ import notifications_test as events
 import ownership_test as ownership
 import public_access_test as access_block
 import transitions_test as tiers
+import website_test as website
 from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 from buckets_test import first_page, resume
@@ -621,6 +622,8 @@ def online_backup():
         logs.configure(s3)
         keys.command(s3, "user-add", "backup-excluded", "*", "read")
         events.configure(s3)
+        website.absent(s3)
+        website.configure(s3)
         archived_event = events.put(s3)
         saved_log = logs.read(s3)
         defaults.configure(s3, "empty-bucket")
@@ -779,6 +782,8 @@ def online_backup():
         s3.head_bucket(Bucket="empty-bucket")
         assert keys.command(s3) == []
         tiers.verify(s3, s3.head_object(**tiers.OBJ, ChecksumMode="ENABLED"))
+        website.check(s3)
+        print("Restored website documents and routing rules passed", flush=True)
         events.check(s3)
         events.receive(s3, archived_event, encrypted=True)
         events.receive(s3, events.put(s3), encrypted=True)
@@ -997,12 +1002,15 @@ with tempfile.TemporaryDirectory() as tmp:
             access_block.install_private_policy(s3, bucket)
             first_log = logs.start(s3)
             first_event = events.start(s3)
+            website.start(s3)
             viewer = keys.command(s3, "user-add", "viewer", logs.SOURCE, "read")
             print("Pausing leader", leader, flush=True)
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
                 events.check(s3)
+                website.check(clients[b])
+                website.configure(s3, website.REDIRECT)
                 events.receive(clients[b], first_event, encrypted=True)
                 next_event = events.put(s3)
                 events.receive(clients[b], next_event, encrypted=True)
@@ -1055,6 +1063,12 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             with pause(*(p for p in clients if p != new)):
                 keys.command(clients[new], "user-remove", "viewer", status=503)
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
+                    clients[new].delete_bucket_website,
+                    Bucket=website.BUCKET,
+                )
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
@@ -1143,6 +1157,12 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             logs.record(s3, second_log, "GET.OBJECT", 200, encrypted=True)
             logs.disable(s3)
+            website.check(s3, website.REDIRECT)
+            website.remove(s3)
+            print(
+                "HA website configuration: failover, minority refusal, restart and deletion passed",
+                flush=True,
+            )
             events.check(s3)
             events.receive(s3, next_event, encrypted=True)
             events.disable(s3)

@@ -31,6 +31,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Store [S3 website configuration](tests/website_test.py) on `main`.
+  Signed tests covered 50 ordered rules, rejected replacements, separate
+  policy grants and bucket recreation. [HA tests](tests/ha_test.py) verified
+  failover, minority refusal, restart, deletion and recovery of the rules
+  from commit 287 on three fresh volumes. Website hosting remains unsupported.
 - [x] Apply [local storage class transitions](tests/transitions_test.py) to
   current and noncurrent versions. Verified the 128 KiB threshold, encrypted
   multipart reads and legal holds. [HA tests](tests/ha_test.py) checked the

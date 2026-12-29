@@ -33,6 +33,11 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
+On `main`, [website settings](OPERATIONS.md#bucket-website-configuration)
+live alongside the bucket's other configuration files. HA replicates updates
+and deletions through Raft. A backup includes the settings as they stood
+at the backup point.
+
 On `main`, a [storage class transition](OPERATIONS.md#storage-class-transitions)
 rewrites the file under the write lock to update its header. Kooler stages
 the complete object and preserves its version ID. In HA, the leader also

@@ -43,6 +43,14 @@ with tempfile.TemporaryDirectory() as data:
         admin.put_object(**locked, Body=b"private")
         denied(lambda: app.get_object(**open_obj))
         denied(lambda: app.get_bucket_cors(Bucket="other-bucket"))
+        site = {"IndexDocument": {"Suffix": "index.html"}}
+        denied(lambda: app.get_bucket_website(Bucket="other-bucket"))
+        denied(
+            lambda: app.put_bucket_website(
+                Bucket="other-bucket", WebsiteConfiguration=site
+            )
+        )
+        denied(lambda: app.delete_bucket_website(Bucket="other-bucket"))
         denied(lambda: app.get_public_access_block(Bucket="other-bucket"))
         denied(lambda: app.get_bucket_logging(Bucket="other-bucket"))
         denied(lambda: app.get_bucket_notification_configuration(Bucket="other-bucket"))
@@ -119,6 +127,28 @@ with tempfile.TemporaryDirectory() as data:
             "Condition": {"Bool": {"aws:SecureTransport": "false"}},
         }
         policy = {"Version": "2012-10-17", "Statement": [allow, deny, secure]}
+        for action in ("Put", "Get", "Delete"):
+            grant = {**allow, "Resource": arn, "Action": f"s3:{action}BucketWebsite"}
+            admin.put_bucket_policy(
+                Bucket=bucket, Policy=json.dumps({**policy, "Statement": [grant]})
+            )
+            if action == "Put":
+                app.put_bucket_website(Bucket=bucket, WebsiteConfiguration=site)
+                denied(lambda: app.get_bucket_website(Bucket=bucket))
+                denied(lambda: app.delete_bucket_website(Bucket=bucket))
+            elif action == "Get":
+                assert (
+                    app.get_bucket_website(Bucket=bucket)["IndexDocument"]
+                    == site["IndexDocument"]
+                )
+                denied(lambda: app.delete_bucket_website(Bucket=bucket))
+            else:
+                app.delete_bucket_website(Bucket=bucket)
+                denied(
+                    lambda: app.put_bucket_website(
+                        Bucket=bucket, WebsiteConfiguration=site
+                    )
+                )
         read_encryption = {
             **allow,
             "Action": "s3:GetEncryptionConfiguration",

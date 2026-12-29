@@ -1,0 +1,118 @@
+namespace kooler
+
+// Only store known elements. Do not echo arbitrary XML attributes or
+// processing instructions from a configuration into a signed GET.
+fn website_xml(body: [u8]) -> str fails { std.Malformed } {
+    let base = "WebsiteConfiguration"
+    let all = "$base/RedirectAllRequestsTo"
+    let list = "$base/RoutingRules"
+    let rule = "$list/RoutingRule"
+    let condition = "$rule/Condition"
+    let redirect = "$rule/Redirect"
+    let seen = Set.new<str>()
+    let local = Set.new<str>()
+    let count = 0u64
+    let out = "<WebsiteConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+    let routes = ""
+    let when = ""
+    let then = ""
+    let host = ""
+    for field in elements(body,base)? {
+        let path = field.name
+        let value = field.value
+        if path.starts_with("$rule/") {
+            if !local.insert(path.clone()) { fail std.Malformed { at:0 } }
+        } else if path!=rule && !seen.insert(path.clone()) { fail std.Malformed { at:0 } }
+        if path=="$base/IndexDocument/Suffix" {
+            if value.is_empty() || value.len()>1024 || value.contains("/") { fail std.Malformed { at:0 } }
+            out.push("<IndexDocument><Suffix>${escape(value)}</Suffix></IndexDocument>")
+        } else if path=="$base/ErrorDocument/Key" {
+            if value.is_empty() || value.len()>1024 { fail std.Malformed { at:0 } }
+            out.push("<ErrorDocument><Key>${escape(value)}</Key></ErrorDocument>")
+        } else if path=="$all/HostName" || path=="$redirect/HostName" {
+            if value.is_empty() || value.len()>255 || value.contains("/") || value.contains(" ") ||
+                value.contains("\n") || value.contains("\r") || value.contains("\t") { fail std.Malformed { at:0 } }
+            let tag="<HostName>${escape(value)}</HostName>"
+            if path=="$all/HostName" { host.push(tag) } else { then.push(tag) }
+        } else if path=="$all/Protocol" || path=="$redirect/Protocol" {
+            if value!="http" && value!="https" { fail std.Malformed { at:0 } }
+            let tag="<Protocol>$value</Protocol>"
+            if path=="$all/Protocol" { host.push(tag) } else { then.push(tag) }
+        } else if path=="$condition/HttpErrorCodeReturnedEquals" {
+            let code=std.num.parse_u64(value) ?? 0
+            if value.len()!=3 || code<400 || code>599 { fail std.Malformed { at:0 } }
+            when.push("<HttpErrorCodeReturnedEquals>$value</HttpErrorCodeReturnedEquals>")
+        } else if path=="$condition/KeyPrefixEquals" {
+            if value.len()>1024 { fail std.Malformed { at:0 } }
+            when.push("<KeyPrefixEquals>${escape(value)}</KeyPrefixEquals>")
+        } else if path=="$redirect/HttpRedirectCode" {
+            let code=std.num.parse_u64(value) ?? 0
+            if value.len()!=3 || code<300 || code>399 { fail std.Malformed { at:0 } }
+            then.push("<HttpRedirectCode>$value</HttpRedirectCode>")
+        } else if path=="$redirect/ReplaceKeyPrefixWith" || path=="$redirect/ReplaceKeyWith" {
+            if value.len()>1024 || (local.contains("$redirect/ReplaceKeyPrefixWith") &&
+                local.contains("$redirect/ReplaceKeyWith")) { fail std.Malformed { at:0 } }
+            let tag=leaf(path)
+            then.push("<$tag>${escape(value)}</$tag>")
+        } else {
+            if !value.trim().is_empty() { fail std.Malformed { at:0 } }
+            if path==rule {
+                if then.is_empty() || count>=50 { fail std.Malformed { at:0 } }
+                routes.push("<RoutingRule>")
+                if !when.is_empty() { routes.push("<Condition>$when</Condition>") }
+                routes.push("<Redirect>$then</Redirect></RoutingRule>")
+                count+=1
+                local=Set.new<str>()
+                when=""
+                then=""
+            } else if path==list {
+                if count==0 { fail std.Malformed { at:0 } }
+                out.push("<RoutingRules>$routes</RoutingRules>")
+            } else if path==all {
+                if !seen.contains("$all/HostName") { fail std.Malformed { at:0 } }
+                out.push("<RedirectAllRequestsTo>$host</RedirectAllRequestsTo>")
+            } else if path=="$base/IndexDocument" || path=="$base/ErrorDocument" {
+                let child=if path=="$base/IndexDocument" { "Suffix" } else { "Key" }
+                if !seen.contains("$path/$child") { fail std.Malformed { at:0 } }
+            } else if path==condition {
+                if when.is_empty() { fail std.Malformed { at:0 } }
+            } else if path!=redirect && path!=base { fail std.Malformed { at:0 } }
+        }
+    }
+    if seen.contains(all) {
+        if seen.contains("$base/IndexDocument") || seen.contains("$base/ErrorDocument") || count>0 {
+            fail std.Malformed { at:0 }
+        }
+    } else if !seen.contains("$base/IndexDocument") { fail std.Malformed { at:0 } }
+    out.push("</WebsiteConfiguration>")
+    out
+}
+
+fn bucket_website(req: http.Request, dir: str) -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path="$dir/.website"
+    if req.method()==.Get {
+        if !std.sys.Fs.exists(path)? { return error_response(404,"NoSuchWebsiteConfiguration") }
+        return xml(std.sys.Fs.read_text(path)?)
+    }
+    if req.method()==.Put {
+        let .Some(config)=(try website_xml(req.body_bytes())).ok() else { return error_response(400,"MalformedXML") }
+        raft_write(dir,".website",config)?
+        changed(path)?
+        return http.Response.empty(200)
+    }
+    if req.method()!=.Delete { return error_response(405,"MethodNotAllowed") }
+    if std.sys.Fs.exists(path)? {
+        std.sys.Fs.remove(path)?
+        changed(path)?
+        sync_dir(dir)?
+    }
+    http.Response.no_content()
+}
+
+test "website configuration rejects duplicate documents and unknown routing fields" {
+    let index="<IndexDocument><Suffix>index.html</Suffix></IndexDocument>"
+    assert (try website_xml("<WebsiteConfiguration>$index$index</WebsiteConfiguration>")).is_err()
+    assert (try website_xml("<WebsiteConfiguration>$index<RoutingRules><RoutingRule><Redirect><Unknown/></Redirect></RoutingRule></RoutingRules></WebsiteConfiguration>")).is_err()
+}
