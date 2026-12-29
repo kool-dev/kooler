@@ -132,7 +132,7 @@ fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
         for meta in items {
             if skip { skip = meta.version != version; continue }
             if count == limit { more = limit > 0; break }
-            let common = "<Key>${escape(key)}</Key><VersionId>${meta.version}</VersionId><IsLatest>${meta.version == current.version}</IsLatest><LastModified>${meta.modified}</LastModified>"
+            let common = "<Key>${escape(key)}</Key><VersionId>${meta.version}</VersionId><IsLatest>${meta.version == current.version}</IsLatest><LastModified>${meta.modified}</LastModified>${owner_xml()}"
             if meta.deleted { out.push("<DeleteMarker>$common</DeleteMarker>") }
             else { out.push("<Version>$common<ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>STANDARD</StorageClass></Version>") }
             next_key = key.clone()

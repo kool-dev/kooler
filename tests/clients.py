@@ -105,20 +105,7 @@ with tempfile.TemporaryDirectory() as tmp, server(tmp) as (client, url):
             ]
             Path(tmp, ".users.json").write_text(json.dumps(users))
             env["S3TEST_CONF"] = str(path)
-            cases = [
-                "bucket_list_empty",
-                "bucket_list_delimiter_basic",
-                "bucket_listv2_prefix_basic",
-                "object_write_to_nonexist_bucket",
-                "object_read_not_exist",
-                "object_head_zero_bytes",
-                "object_write_check_etag",
-                "object_write_cache_control",
-                "object_write_read_update_read_delete",
-                "object_copy_zero_size",
-                "object_copy_same_bucket",
-                "object_copy_diff_bucket",
-            ]
+            cases = Path("tests/ceph.txt").read_text().split()
             subprocess.run(
                 [
                     "uv",

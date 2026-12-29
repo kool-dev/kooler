@@ -163,8 +163,9 @@ scrape_configs:
 ```
 
 Shared counters reset on restart. Monitor the rate of `kooler_http_5xx_total`
-and `kooler_io_errors_total`, readiness, free space and inodes. I/O failures
-can also reflect a client disconnect. `kooler_received_bytes_total` includes
+and `kooler_io_errors_total`, readiness, free space and inodes. Broken pipes
+and connection resets are counted in `kooler_client_disconnects_total`.
+`kooler_received_bytes_total` includes
 control request bodies. `kooler_sent_object_bytes_total` counts file downloads.
 
 ## Native replication

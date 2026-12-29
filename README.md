@@ -109,9 +109,11 @@ URL as a bearer credential. URLs can be valid for up to seven days.
 
 ## Compatibility and limits
 
-- Buckets: create, list, head, location, delete when empty.
+- Buckets: create, list, head, location, delete when empty. Recreating an
+  existing owned bucket is idempotent. Deleting a bucket discards pending
+  multipart uploads. ACL reads report private ownership; public grants are rejected.
 - Objects: put, get, head, copy, delete, bulk delete, single byte ranges,
-  ETags, `If-Match` and `If-None-Match` on ordinary object requests, user
+  ETags, conditional reads by date, `If-Match` and `If-None-Match` on ordinary object requests, user
   metadata, common content headers and signed download response overrides.
 - Listings: ListObjects and ListObjectsV2 with prefix, delimiter, URL encoding,
   markers and continuation tokens. SQLite indexes current keys. Version
@@ -123,7 +125,8 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   and content length ranges. The file must come last. The whole form must fit
   in 4 MiB; use presigned PUT or multipart for larger files.
 - Multipart: initiate, upload or replace parts, copy part ranges, paginate uploads and parts, complete
-  and abort. Uploads survive restarts. Abort unfinished uploads to free disk space.
+  and abort. Uploads survive restarts. Retrying completion with the same
+  upload ID and body returns the original result while that generation is current.
 - Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
   10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.
   HTTP `Transfer-Encoding: chunked` remains limited to 4 GiB minus one byte.
@@ -153,7 +156,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph
+uv run --with boto3 python tests/clients.py ceph  # 133 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

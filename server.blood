@@ -57,9 +57,14 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64)
             let keep = false
             let result = try exchange(peer, stage, mut pending, mut keep, i == 99, reserve)
             if std.sys.Fs.exists(stage) ?? true { discard(stage) }
-            if result.is_err() {
-                let _ = Native.count(4, 1)
-                std.sys.Stdio.eprintln("Kooler: connection or storage I/O failed")
+            if result is .Err { error } {
+                let std.sys.IoError { kind, .. } = error
+                if kind == .BrokenPipe || kind == (std.sys.IoKind.Other { code: 104 }) {
+                    let _ = Native.count(7, 1)
+                } else {
+                    let _ = Native.count(4, 1)
+                    std.sys.Stdio.eprintln("Kooler: connection or storage I/O failed")
+                }
                 break
             }
             if !keep || Native.stopping() != 0 { break }

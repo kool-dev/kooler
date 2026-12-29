@@ -2,6 +2,7 @@ namespace kooler
 
 @derive(std.Json)
 struct Metadata {
+    completion: str = ""
     encrypted: bool = false
     key: str
     size: u64
@@ -148,16 +149,31 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
         }
     }
     if !std.sys.Fs.exists(src)? { return error_response(404, "NoSuchKey") }
+    if src == dest && req.header("x-amz-metadata-directive") != .Some("REPLACE") &&
+        req.header("x-amz-tagging-directive") != .Some("REPLACE") && req.header("x-amz-server-side-encryption").is_none() {
+        return error_response(400, "InvalidRequest")
+    }
     let meta = metadata(src)?
+    meta.completion = ""
     if meta.deleted { return error_response(404, "NoSuchKey") }
     meta.legal = false
     meta.until = ""
     let length = std.sys.Fs.stat(src)?.len - overhead(meta)
     if length < meta.size { return error_response(500, "InternalError") }
     if req.header("x-amz-copy-source-if-match") is .Some(expected) {
-        if meta.etag != expected { return error_response(412, "PreconditionFailed") }
+        if expected != "*" && meta.etag != expected { return error_response(412, "PreconditionFailed") }
     }
+    if req.header("x-amz-copy-source-if-none-match") is .Some(excluded) {
+        if excluded == "*" || meta.etag == excluded { return error_response(412, "PreconditionFailed") }
+    }
+    if date_condition(req, meta, "x-amz-copy-source-")? != 200 { return error_response(412, "PreconditionFailed") }
     let (start_at, end_at) = if req.header("x-amz-copy-source-range") is .Some(spec) {
+        if !part || !spec.starts_with("bytes=") { return error_response(400, "InvalidArgument") }
+        let limits = spec[6..spec.len()].clone().split("-")
+        if limits.len() != 2 { return error_response(400, "InvalidArgument") }
+        let .Some(first) = (try std.num.parse_u64(limits[0])).ok() else { return error_response(400, "InvalidArgument") }
+        let .Some(last) = (try std.num.parse_u64(limits[1])).ok() else { return error_response(400, "InvalidArgument") }
+        if last < first || last >= meta.size { return error_response(416, "InvalidRange") }
         let .Some(bounds) = byte_range(spec, meta.size) else { return error_response(416, "InvalidRange") }
         bounds
     } else { (0u64, meta.size) }
@@ -188,6 +204,21 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     version_header(move response, saved)
 }
 
+fn date_condition(req: http.Request, meta: Metadata, prefix: str) -> u16 fails { std.Malformed } {
+    let seconds = std.time.parse_rfc3339(meta.modified)?.ns / 1000000000
+    if req.header("${prefix}if-match").is_none() {
+        if http.parse_date(req.header("${prefix}if-unmodified-since") ?? "") is .Some(date) {
+            if seconds > date.ns / 1000000000 { return 412 }
+        }
+    }
+    if req.header("${prefix}if-none-match").is_none() {
+        if http.parse_date(req.header("${prefix}if-modified-since") ?? "") is .Some(date) {
+            if seconds <= date.ns / 1000000000 { return 304 }
+        }
+    }
+    200
+}
+
 fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str>, mut transfer: Transfer) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = object_path(dir, key)
@@ -216,7 +247,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     }
     if req.header("if-none-match") is .Some(excluded) {
         if exists && (excluded == "*" || metadata(path)?.etag == excluded) {
-            if method == .Get || method == .Head { return http.Response.empty(304) }
+            if method == .Get || method == .Head { return http.Response.empty(304).with_header("ETag", metadata(path)?.etag) }
             return error_response(412, "PreconditionFailed")
         }
     }
@@ -232,6 +263,9 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
     if !exists { return error_response(404, "NoSuchKey") }
     let meta = metadata(path)?
+    let condition = date_condition(req, meta, "")?
+    if condition == 304 { return http.Response.empty(304).with_header("ETag", meta.etag) }
+    if condition == 412 { return error_response(412, "PreconditionFailed") }
     let date = std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
     if meta.key != key || length < meta.size { return error_response(500, "InternalError") }

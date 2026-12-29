@@ -59,6 +59,8 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         return error_response(503, "ServiceUnavailable")
     }
     for name in header_names(req) {
+        if name.starts_with("x-amz-grant-") || (name == "x-amz-acl" && req.header(name) != .Some("private") &&
+            req.header(name) != .Some("bucket-owner-full-control")) { return error_response(400, "AccessControlListNotSupported") }
         if name.starts_with("x-amz-server-side-encryption") || name.starts_with("x-amz-copy-source-server-side-encryption") {
             if name != "x-amz-server-side-encryption" || Native.encrypted() != 1 ||
                 req.header(name) != .Some("AES256") { return error_response(501, "NotImplemented") }
@@ -66,11 +68,11 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     }
     let controls = 0u64
     for name in ["policy", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
-        "delete", "lifecycle", "encryption", "uploads", "uploadId", "location"] {
+        "delete", "lifecycle", "encryption", "uploads", "uploadId", "location", "acl"] {
         if params.contains(name) { controls += 1 }
     }
     if controls > 1 || (params.contains("versionId") && controls > 0 && !params.contains("tagging") &&
-        !params.contains("legal-hold") && !params.contains("retention")) ||
+        !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl")) ||
         (params.contains("partNumber") && !params.contains("uploadId")) { return error_response(400, "InvalidRequest") }
     if !browser_post(req) && !allowed_request(transfer.access, req, params) {
         return error_response(403, "AccessDenied")
@@ -82,6 +84,20 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    if params.contains("acl") {
+        if method != .Get { return error_response(400, "AccessControlListNotSupported") }
+        if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
+        if has_key {
+            let key = path[end+1..path.len()].clone()
+            let target = object_path(dir, key)
+            if params.lookup("versionId") is .Some(id) {
+                if !valid_version(id) { return error_response(400, "InvalidArgument") }
+                if !std.sys.Fs.exists(target)? || metadata(target)?.version != id { target = "${history(dir,key)}/$id.ver" }
+            }
+            if !std.sys.Fs.exists(target)? || metadata(target)?.deleted { return error_response(404, "NoSuchKey") }
+        }
+        return private_acl()
+    }
     if !has_key && params.contains("policy") { return policy_api(req, dir, bucket)? }
     if !has_key && params.contains("encryption") {
         if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
@@ -116,7 +132,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         return http.Response.no_content()
     }
     let allowed: Vec<str> = ["list-type", "prefix", "delimiter", "encoding-type",
-            "max-keys", "continuation-token", "start-after", "marker", "location"]
+            "max-keys", "continuation-token", "start-after", "marker", "location", "fetch-owner"]
     for name in params.keys_view() {
         if name == "x-id" || name.starts_with("X-Amz-") { continue }
         if params.contains("X-Amz-Signature") && (name == "x-amz-checksum-mode" ||
@@ -144,7 +160,12 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         return versions(dir, bucket, params)?
     }
     if !has_key && method == .Put && !multi && !params.contains("delete") {
-        if std.sys.Fs.exists(dir)? { return error_response(409, "BucketAlreadyOwnedByYou") }
+        if std.sys.Fs.exists("$dir/.created")? {
+            if req.header("x-amz-bucket-object-lock-enabled") == .Some("true") && !std.sys.Fs.exists("$dir/.object-lock")? {
+                return error_response(409, "InvalidBucketState")
+            }
+            return http.Response.empty(200).with_header("Location", "/$bucket")
+        }
         let pending = "$base/.staging/new-bucket"
         std.sys.Fs.remove_tree(pending)?
         std.sys.Fs.make_dir_all(pending)?
@@ -200,6 +221,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     }
     if method == .Delete {
         for entry in std.sys.Fs.list(dir)? {
+            if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
             if entry.name != ".created" && entry.name != ".versioning" && entry.name != ".object-lock" && entry.name != ".tags" && entry.name != ".lifecycle" && entry.name != ".policy" {
                 return error_response(409, "BucketNotEmpty")
             }

@@ -73,6 +73,10 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
         return true
     }
     let get = req.method() == .Get
+    if q.contains("acl") {
+        let action = if !has_key { "s3:GetBucketAcl" } else if q.contains("versionId") { "s3:GetObjectVersionAcl" } else { "s3:GetObjectAcl" }
+        return permits(rules, action, arn)
+    }
     if q.contains("lifecycle") { return permits(rules, if get { "s3:GetLifecycleConfiguration" } else { "s3:PutLifecycleConfiguration" }, arn) }
     if q.contains("encryption") { return permits(rules, "s3:GetEncryptionConfiguration", arn) }
     if q.contains("versioning") { return permits(rules, if get { "s3:GetBucketVersioning" } else { "s3:PutBucketVersioning" }, arn) }

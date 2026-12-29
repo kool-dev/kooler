@@ -175,11 +175,13 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     finish_payload(body)?
     let etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${numbers.len()}\""
     let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
+        completion: std.enc.hex_32(std.crypto.sha256("${leaf(folder)}:${transfer.sha256}")),
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
         tags: info.tags.clone(), legal: info.legal, until: info.until.clone(), sha256: file_sha256(body, 16384, total)? }
     let result = publish(transfer.stage, object_path(dir, info.key), meta)?
     if result.status != 200 { return result }
     std.sys.Fs.remove_tree(folder)?
+    sync_dir(dir)?
     version_header(xml("<CompleteMultipartUploadResult><Bucket>$bucket</Bucket><Key>${escape(info.key)}</Key><ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>"), result)
 }
 
@@ -208,6 +210,35 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
     let id = q.get("uploadId") ?? ""
     if id.len() != 48 || (try std.enc.hex_decode_vec(id)).is_err() { return error_response(404, "NoSuchUpload") }
     let folder = "$dir/upload-$id"
+    if req.method() == .Post {
+        let current = object_path(dir, key)
+        let live = false
+        let etag = ""
+        if std.sys.Fs.exists(current)? {
+            let meta = metadata(current)?
+            live = !meta.deleted
+            etag = meta.etag.clone()
+            // A client may have lost the response after rename, including
+            // before the old upload directory was removed. Return that exact
+            // generation only for the same upload ID and completion body.
+            if live && meta.completion == std.enc.hex_32(std.crypto.sha256("upload-$id:${transfer.sha256}")) {
+                if std.sys.Fs.exists(folder)? {
+                    std.sys.Fs.remove_tree(folder)?
+                    sync_dir(dir)?
+                }
+                let reply = xml("<CompleteMultipartUploadResult>$fields<ETag>${escape(etag)}</ETag></CompleteMultipartUploadResult>")
+                if meta.version != "null" { reply = reply.with_header("x-amz-version-id", meta.version) }
+                if meta.encrypted { reply = reply.with_header("x-amz-server-side-encryption", "AES256") }
+                return reply
+            }
+        }
+        if req.header("if-match") is .Some(expected) {
+            if !live || (expected != "*" && expected != etag) { return error_response(412, "PreconditionFailed") }
+        }
+        if req.header("if-none-match") is .Some(excluded) {
+            if live && (excluded == "*" || excluded == etag) { return error_response(412, "PreconditionFailed") }
+        }
+    }
     if !std.sys.Fs.exists("$folder/info")? { return error_response(404, "NoSuchUpload") }
     let info = metadata("$folder/info")?
     if info.key != key { return error_response(404, "NoSuchUpload") }

@@ -82,3 +82,32 @@ with tempfile.TemporaryDirectory() as data:
         except ClientError as error:
             assert error.response["Error"]["Code"] == "AccessDenied"
 print("Version history passed")
+
+with tempfile.TemporaryDirectory() as data:
+    with server(data) as (s3, _):
+        s3.create_bucket(Bucket=bucket)
+        s3.put_bucket_versioning(
+            Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+        )
+        upload = dict(**obj, UploadId=s3.create_multipart_upload(**obj)["UploadId"])
+        etag = s3.upload_part(**upload, PartNumber=1, Body=b"retry")["ETag"]
+        body = {"Parts": [{"PartNumber": 1, "ETag": etag}]}
+        original = s3.complete_multipart_upload(
+            **upload, MultipartUpload=body, IfNoneMatch="*"
+        )
+    with server(data) as (s3, _):
+        retry = s3.complete_multipart_upload(
+            **upload, MultipartUpload=body, IfNoneMatch="*"
+        )
+        assert (
+            retry["VersionId"] == original["VersionId"]
+            and retry["ETag"] == original["ETag"]
+        )
+        assert len(s3.list_object_versions(Bucket=bucket)["Versions"]) == 1
+        body["Parts"][0]["ETag"] = '"123"'
+        try:
+            s3.complete_multipart_upload(**upload, MultipartUpload=body)
+            raise AssertionError("accepted a different completion body")
+        except ClientError as error:
+            assert error.response["Error"]["Code"] == "NoSuchUpload"
+print("Idempotent multipart completion passed")

@@ -89,7 +89,7 @@ fn probe(port: u16) needs { std.sys.Net, std.sys.Stdio, Native } fails { std.sys
 }
 
 fn metrics() -> http.Response needs { Native } {
-    let names: Vec<str> = ["connections", "closed", "http_4xx", "http_5xx", "io_errors", "received_bytes", "sent_object_bytes"]
+    let names: Vec<str> = ["connections", "closed", "http_4xx", "http_5xx", "io_errors", "received_bytes", "sent_object_bytes", "client_disconnects"]
     let text = ""
     text.push("# TYPE kooler_replication_pending gauge\nkooler_replication_pending ${Native.backlog()}\n")
     for i in 0..names.len() {
