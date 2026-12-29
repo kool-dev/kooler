@@ -70,6 +70,7 @@ fn run_expiry() needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, N
     let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
+    if std.sys.Fs.exists("$base/.fenced")? { return }
     let today = std.sys.Clock.wall().ns / 86400000000000
     let count = 0u64
     for bucket in std.sys.Fs.list(base)? {

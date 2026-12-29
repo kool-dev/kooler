@@ -1,5 +1,21 @@
 namespace kooler
 
+test "fixed body tracks 64-bit lengths and preserves pipelined requests" {
+    let conn = http.Conn.open(http.Config {}, 0)
+    let buf = std.bytes.Bytes.new()
+    conn.rx.push_bytes("hdrdata")
+    conn.at = 3
+    let remaining = 4294967300u64
+    assert fixed_chunk(mut conn, mut buf, mut remaining) == http.BodyChunk.Data { added: 4, complete: false }
+    assert remaining == 4294967296
+    assert fixed_chunk(mut conn, mut buf, mut remaining) is .NeedMore
+    conn.rx.push_bytes("lastGET /")
+    remaining = 4
+    assert fixed_chunk(mut conn, mut buf, mut remaining) == http.BodyChunk.Data { added: 4, complete: true }
+    assert buf.to_str()? == "datalast"
+    assert std.text.from_utf8_slice(conn.rx.view_range(conn.at, conn.rx.len()))? == "GET /"
+}
+
 test "bucket paths and opaque keys" {
     assert valid_bucket("foo-1.bar")
     assert !valid_bucket("..")

@@ -135,11 +135,34 @@ fn verified(req: http.Request, params: Map<str, str>, transfer: Transfer) -> boo
         matches_checksum(req, params, "x-amz-checksum-crc32c", crc_text(transfer.crc_c))
 }
 
+// The HTTP library limits its body state to u32. For a parsed fixed length
+// keep a u64 remainder and preserve pipelined bytes after the final block.
+fn fixed_chunk(mut conn: http.Conn, mut buf: std.bytes.Bytes, mut remaining: u64) -> http.BodyChunk {
+    if remaining == 0 { return .Complete }
+    if conn.at == conn.rx.len() {
+        conn.rx.clear()
+        conn.at = 0
+        return .NeedMore
+    }
+    let n = std.num.min(remaining, conn.rx.len()-conn.at)
+    buf.push_bytes(conn.rx.view_range(conn.at, conn.at+n))
+    conn.at += n
+    remaining -= n
+    .Data { added: n, complete: remaining == 0 }
+}
+
 fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end: u64,
     params: Map<str, str>, mut transfer: Transfer, out: Option<std.os.Fd>, mut ctx: StreamAuth, reserve: u64) -> u16
     needs { std.sys.Net, std.sys.Fs, Native } fails { std.sys.IoError } {
     let config = http.Config { max_body: if out.is_some() { 4294967295 } else { 4194304 } }
-    if conn.begin_body_stream(config, req.head, end, 0) is .Refused { status } { return status }
+    let fixed = out.is_some() && !req.head.chunked
+    let remaining = req.head.content_length
+    let limit = if params.contains("uploadId") { 5368709120u64 } else { 5497558138880u64 }
+    if fixed {
+        if remaining > limit && !ctx.enabled { return 413 }
+        if remaining > limit*2+65536 { return 413 }
+        conn.at = end
+    } else if conn.begin_body_stream(config, req.head, end, 0) is .Refused { status } { return status }
     if req.head.expect_continue { send_bytes(peer, "HTTP/1.1 100 Continue\r\n\r\n")? }
     let sha = std.crypto.Sha256.new()
     let decoder = Decoder {}
@@ -154,7 +177,9 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
     let buf = std.bytes.Bytes.with_capacity(131072)
     while true {
         buf.clear()
-        match conn.take_body_chunk(config, mut buf, 0) {
+        let chunk = if fixed { fixed_chunk(mut conn, mut buf, mut remaining) }
+            else { conn.take_body_chunk(config, mut buf, 0) }
+        match chunk {
             .NeedMore => { if !receive(peer, mut conn.rx)? { return 400 } },
             .Complete => break,
             .Refused { status } => return status,
@@ -165,13 +190,17 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
                     std.mem.swap(mut buf, mut decoded)
                 }
                 transfer.size += buf.len()
+                if transfer.size > limit { return 413 }
                 sha.update(buf.view_of())
                 if want_crc64 { transfer.crc64 = Native.crc64(transfer.crc64, buf.view_of()) }
                 if want_sha1 { sha1.update(buf.view_of()) }
                 transfer.crc = std.hash.crc32_from(transfer.crc, buf.view_of())
                 transfer.crc_c = std.hash.crc32c_from(transfer.crc_c, buf.view_of())
                 if out is .Some(file) {
-                    if reserve > 0 && Native.free(file.borrow().raw_fd()) < std.num.max(reserve, buf.len()) { return 507 }
+                    if reserve > 0 {
+                        let free = Native.free(file.borrow().raw_fd())
+                        if free < reserve || free-reserve < buf.len() { return 507 }
+                    }
                     std.sys.Fs.write_all(file, buf.view_of())?
                 }
                 else { req.rx.push_bytes(buf.view_of()) }

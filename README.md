@@ -122,8 +122,9 @@ URL as a bearer credential. URLs can be valid for up to seven days.
   in 4 MiB; use presigned PUT or multipart for larger files.
 - Multipart: initiate, upload or replace parts, copy part ranges, paginate uploads and parts, complete
   and abort. Uploads survive restarts. Abort unfinished uploads to free disk space.
-- Limits: **4 GiB minus one byte per streamed PUT**, **5 TiB per multipart
-  object** in the implementation, 10,000 parts, 5 MiB minimum except the last.
+- Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
+  10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.
+  HTTP `Transfer-Encoding: chunked` remains limited to 4 GiB minus one byte.
   These are protocol limits, not tested capacity claims. Control bodies are
   buffered up to 4 MiB. Supports HTTP chunked transfer, AWS `aws-chunked`
   encoding, signed streaming payloads and trailing checksums.
@@ -143,6 +144,7 @@ make console-test  # Playwright; needs Chromium on PATH or installed by Playwrig
 make image
 python3 tests/docker_test.py
 uv run --with boto3 python tests/load.py --objects 10000
+uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml

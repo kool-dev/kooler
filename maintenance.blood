@@ -1,5 +1,23 @@
 namespace kooler
 
+// Wait for all in-flight mutations before returning. Every publication checks
+// this marker while holding the same lock, including lifecycle expiration.
+fn set_fence(enabled: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let base = root()
+    let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    let path = "$base/.fenced"
+    if enabled {
+        std.sys.write_text(path, "read-only\n")?
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer close_file(move file)
+        std.sys.Fs.sync(file, .Stable)?
+    } else if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    sync_dir(base)?
+    std.sys.Stdio.write_out("fenced=$enabled\n")?
+}
+
 // A snapshot contains committed objects, bucket state and a completion marker.
 // It never includes credentials, temporary parts, or a live SQLite database.
 fn copy_tree(from_dir: str, to_dir: str, depth: u64)
@@ -54,6 +72,7 @@ fn collect_uploads(max_age: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Env,
     let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
+    if std.sys.Fs.exists("$base/.fenced")? { return }
     let count = 0u64
     for bucket in std.sys.Fs.list(base)? {
         if !valid_bucket(bucket.name) || bucket.kind != .Dir { continue }

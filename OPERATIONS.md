@@ -115,8 +115,8 @@ The default `KOOLER_WRITE_QUORUM=1` acknowledges local publication.
 Set it to 2 for at least one synchronous remote acknowledgement. The primary
 attempts all peers sequentially. **A 503 may follow a committed write**.
 Read back and check the digest or version before retrying. Run the sender
-for failed deliveries. Only current objects up to 4 GiB minus one byte can
-be sent. Larger objects remain queued. History, retention, legal holds,
+for failed deliveries. The sender uses fixed-length PUT for current objects.
+History, retention, legal holds,
 empty buckets and bucket settings do not replicate. A replica is unsuitable
 as an independent retention archive. Adding a peer does not purge older
 destination-only keys. Synchronous acknowledgements do not provide consensus.
@@ -156,15 +156,21 @@ With asynchronous replication, a successful primary write can still be lost
 if the primary fails before the next pass. There is no leader election,
 automatic failover, erasure coding or split-brain protection.
 
-1. Stop replication and fence the old primary from all writers. Confirm
-   that it cannot accept writes before promoting another node.
+1. For planned failover run `kooler fence` against the old primary's data
+   directory. It waits for active commits, then blocks S3 mutations and
+   lifecycle cleanup across restarts. Reads and outgoing replication continue.
+   Stop the sender, drain it with `kooler replicate --once`, and verify zero
+   backlog. If the old primary is unreachable, isolate it externally before
+   promoting another node. A network partition alone cannot prove it is off.
 2. Run `kooler verify` on the replica. Compare the inventory with the last
    successful replication pass and an independent backup. Verification
    checks existing payloads; it cannot detect a missing object by itself.
 3. Update client endpoints and credentials. Regenerate presigned URLs
    because they include the old host.
 4. Rebuild the old primary from the new authority into a clean directory.
-   Verify it before configuring replication in the new direction.
+   Verify it before configuring replication in the new direction. Use
+   `kooler unfence` only when it is safe for that directory to accept writes.
+   Restored snapshots do not carry the local fence.
 
 Maintain separate versioned backups. Quiesce writes and snapshot the whole
 data filesystem, or stop the server before copying it. Restore to a new

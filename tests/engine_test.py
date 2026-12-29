@@ -105,11 +105,19 @@ with tempfile.TemporaryDirectory() as directory:
         )
         subprocess.run(["./kooler", "user-remove", "reader"], env=env, check=True)
         rejected(lambda: reader.get_object(**obj), "SignatureDoesNotMatch")
+        subprocess.run(["./kooler", "fence"], env=env, check=True)
+        rejected(
+            lambda: client.put_object(**obj, Body=b"blocked"), "ServiceUnavailable"
+        )
+        assert client.get_object(**obj)["Body"].read() == bytes(28)
     with sqlite3.connect(root / ".catalog.sqlite") as db:
         db.execute("delete from objects")
         db.execute("insert into pending values ('catalog-test','prefix/a',0)")
     with server(directory) as (client, url):
         assert client.list_objects_v2(Bucket=bucket)["KeyCount"] == 5
+        rejected(lambda: client.delete_object(**obj), "ServiceUnavailable")
+        subprocess.run(["./kooler", "unfence"], env=env, check=True)
+        client.put_object(**obj, Body=bytes(28))
     subprocess.run(["./kooler", "reindex"], env=env, check=True)
     with tempfile.TemporaryDirectory() as scratch:
         backup = str(Path(scratch, "backup"))

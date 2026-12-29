@@ -65,7 +65,7 @@ fn deliver(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.s
     let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer close_file(move file)
     let len = std.sys.Fs.size(file)?
-    if len < meta.size || meta.key != change.key || meta.size > 4294967295 { return false }
+    if len < meta.size || meta.key != change.key || meta.size > 5497558138880 { return false }
     let digest = if meta.sha256.is_empty() { file_sha256(file, len-meta.size, meta.size)? } else { meta.sha256.clone() }
     let headers = "x-amz-content-sha256: $digest\nContent-Type: ${meta.media}\n"
     if meta.tags.len() > 0 {

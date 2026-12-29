@@ -55,6 +55,9 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
     needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = request_path(req)?
     let method = req.method()
+    if method != .Get && method != .Head && std.sys.Fs.exists("$base/.fenced")? {
+        return error_response(503, "ServiceUnavailable")
+    }
     if req.header("x-amz-server-side-encryption").is_some() ||
         req.header("x-amz-server-side-encryption-customer-algorithm").is_some() { return error_response(501, "NotImplemented") }
     if path == "/" && method == .Get { return buckets(base)? }
@@ -220,6 +223,8 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
         let port = std.num.parse_u64(std.sys.Env.var("KOOLER_PORT") ?? "9000")?
         if port == 0 || port > 65535 || root().is_empty() { fail std.Malformed { at: 0 } }
         if !args.is_empty() && args[0] != "serve" {
+            if args[0] == "fence" && args.len() == 1 { return set_fence(true)? }
+            if args[0] == "unfence" && args.len() == 1 { return set_fence(false)? }
             if args[0] == "backup" && args.len() == 2 { return snapshot(root(), args[1], false)? }
             if args[0] == "restore" && args.len() == 2 { return snapshot(args[1], root(), true)? }
             if args[0] == "maintain" { return maintenance(args.len() > 1 && args[1] == "--once")? }
@@ -233,7 +238,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), true)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.3.0\nUsage: kooler [serve | health | stats | verify | reindex]\n  backup PATH | restore PATH\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
+            std.sys.Stdio.write_out("kooler 0.3.0\nUsage: kooler [serve | health | stats | verify | reindex | fence | unfence]\n  backup PATH | restore PATH\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
             if args[0] != "--help" && args[0] != "--version" { fail std.Malformed { at: 0 } }
             return
         }
