@@ -219,8 +219,13 @@ is missing while its catalog record still exists, delivery stays pending.
 Preserve the catalog and use the repair procedure below before resuming.
 `KOOLER_RESYNC=1 kooler replicate --once`
 replays every current object, overwriting matching destination keys.
-The queue coalesces changes by key, including deletions; it is populated even
-without a sender. Watch `kooler_replication_pending` on the primary.
+New standalone stores skip replication tracking. Configuring peers on the
+server or starting the first sender turns tracking on persistently. The first
+sender backfills current objects; start with empty destinations because
+deletions before activation are unavailable. Once enabled, the queue coalesces
+changes by key, including deletions, even when the sender is down. Upgrades
+preserve existing queues and receipts. Watch `kooler_replication_tracking`
+(1 when enabled) and `kooler_replication_pending` on the primary.
 
 The default `KOOLER_WRITE_QUORUM=1` acknowledges local publication.
 Set it to 2 for at least one synchronous remote acknowledgement. The primary

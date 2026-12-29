@@ -7,15 +7,16 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     defer close_file(move owner)
     std.sys.Fs.lock(owner, .ExclusiveNonBlocking)?
     check_store_key(base, true)?
-    prepare_catalog(base, false)?
     let quota = std.num.parse_u64(std.sys.Env.var("KOOLER_BUCKET_QUOTA") ?? "0")?
     let reserve = std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0")?
     let workers = std.num.parse_u64(std.sys.Env.var("KOOLER_WORKERS") ?? "8")?
     let grace = std.num.parse_u64(std.sys.Env.var("KOOLER_SHUTDOWN_SECONDS") ?? "30")?
     if grace < 1 || grace > 86400 { fail std.Malformed { at: 0 } }
     let quorum = std.num.parse_u64(std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1")?
-    if quorum == 0 || quorum > destinations()?.len()+1 { fail std.Malformed { at: 0 } }
+    let peers = destinations()?
+    if quorum == 0 || quorum > peers.len()+1 { fail std.Malformed { at: 0 } }
     if workers < 1 || workers > 128 || quota > 9223372036854775807 { fail std.Malformed { at: 0 } }
+    prepare_catalog(base, false, !peers.is_empty())?
     std.sys.Fs.make_dir_all("$base/.locks")?
     std.sys.Fs.make_dir_all("$base/.staging")?
     std.sys.Fs.remove_tree("$base/.staging/deleted-bucket")?

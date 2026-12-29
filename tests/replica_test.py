@@ -26,9 +26,14 @@ with (
 ):
     with server(src) as (primary, _), server(dst) as (replica, url):
         primary.create_bucket(Bucket=bucket)
+        for i in range(16):
+            primary.put_object(Bucket=bucket, Key=f"temporary-{i}", Body=b"x")
+            primary.delete_object(Bucket=bucket, Key=f"temporary-{i}")
         primary.put_object(
             **obj, Body=b"replicated", Metadata={"original": "yes"}, Tagging="a=b%20c"
         )
+        with sqlite3.connect(Path(src, ".catalog.sqlite")) as db:
+            assert db.execute("SELECT COUNT(*) FROM queue").fetchone() == (0,)
         send(src, [url])
         assert replica.get_object(**obj)["Body"].read() == b"replicated"
         assert replica.head_object(**obj)["Metadata"]["original"] == "yes"
@@ -65,6 +70,8 @@ with (
         send(src, [url, address])
         assert node.get_object(**obj)["Body"].read() == b"third"
         primary.delete_object(**obj)
+        with sqlite3.connect(Path(src, ".catalog.sqlite")) as db:
+            assert db.execute("SELECT COUNT(*) FROM queue").fetchone() == (1,)
         send(src, [url, address])
         assert not node.list_objects_v2(Bucket=bucket).get("Contents")
         assert not replica.list_objects_v2(Bucket=bucket).get("Contents")

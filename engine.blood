@@ -18,6 +18,7 @@ shareable extern service Native {
     fn replica_state(b: [u8], k: [u8], seq: u64, mut out: [u8]) -> i32 = "ko_replica_state"
     fn receipt(seq: u64, peer: [u8], store: i32) -> i32 = "ko_receipt"
     fn backlog() -> i64 = "ko_backlog"
+    fn queue_enabled() -> i32 = "ko_queue_enabled"
     fn transfer(method: [u8], url: [u8], auth: [u8], headers: [u8], fd: i32, start: u64, len: u64) -> i32 = "ko_transfer"
     fn tls_init() -> i32 = "ko_tls_init"
     fn tls_accept(fd: i32) -> i32 = "ko_tls_accept"
@@ -167,9 +168,9 @@ fn erase(dir: str, key: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails {
     if Native.record(bucket, key, "", 0, 0) != 1 { fail std.sys.io(.Invalid, "catalog delete") }
 }
 
-fn prepare_catalog(base: str, force: bool) needs { std.sys.Fs, std.sys.Stdio, Native }
+fn prepare_catalog(base: str, force: bool, replicate_changes: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let status = Native.catalog("$base/.catalog.sqlite", 0, 1)
+    let status = Native.catalog("$base/.catalog.sqlite", 0, if replicate_changes { 2 } else { 1 })
     defer Native.catalog_close()
     if status < 0 { fail std.sys.io(.Invalid, "open catalog") }
     if status == 0 && !force { return }

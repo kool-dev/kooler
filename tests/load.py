@@ -5,6 +5,7 @@ import json
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from statistics import median, quantiles
 
 from s3 import bucket, server
@@ -17,7 +18,11 @@ args = parser.parse_args()
 payload = bytes(args.size)
 keys = [f"bench/{i:012}" for i in range(args.objects)]
 
-with tempfile.TemporaryDirectory() as data, server(data) as (client, _):
+processes = []
+with (
+    tempfile.TemporaryDirectory() as data,
+    server(data, processes=processes) as (client, _),
+):
     client.create_bucket(Bucket=bucket)
 
     def put(key):
@@ -52,3 +57,12 @@ with tempfile.TemporaryDirectory() as data, server(data) as (client, _):
     )
     assert [item["Key"] for page in pages for item in page["Contents"]] == keys
     print(json.dumps({"listed": len(keys), "seconds": time.perf_counter() - start}))
+    pid = processes[0].pid
+    workers = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+    pss = sum(
+        int(line.split()[1])
+        for proc in [pid, *workers]
+        for line in Path(f"/proc/{proc}/smaps_rollup").read_text().splitlines()
+        if line.startswith("Pss:")
+    )
+    print(json.dumps({"workers": len(workers), "server_pss_kib": pss}))

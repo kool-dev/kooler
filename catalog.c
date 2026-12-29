@@ -60,6 +60,21 @@ void ko_catalog_close(void) {
     sqlite3_close(db);
     db = NULL;
 }
+// Install once in the shared catalog. SQLite refreshes the schema for every
+// worker, including ones already serving requests when the first sender starts.
+// Removing an intent commits a mutation, both normally and during recovery.
+static int enable_replication(void) {
+    return exec("CREATE TRIGGER IF NOT EXISTS queue_commit AFTER DELETE ON pending BEGIN "
+                "DELETE FROM receipts WHERE bucket=OLD.bucket AND key=OLD.key;"
+                "INSERT OR REPLACE INTO queue(bucket,key) VALUES(OLD.bucket,OLD.key); END;");
+}
+int ko_queue_enabled(void) {
+    sqlite3_stmt *s;
+    if (!prepare(&s,"SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='queue_commit')")) return -1;
+    int enabled = sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_int(s,0) : -1;
+    sqlite3_finalize(s);
+    return enabled;
+}
 int ko_catalog(const char *filename, size_t n, uint64_t max_bytes, int setup) {
     char *path = strndup(filename, n);
     if (!path) return -1;
@@ -81,6 +96,13 @@ int ko_catalog(const char *filename, size_t n, uint64_t max_bytes, int setup) {
               "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY);"))
         return -1;
     sqlite3_stmt *s;
+    // Preserve tracking for upgraded stores with outstanding work, even if
+    // this process was restarted without peer credentials.
+    if (!prepare(&s, "SELECT EXISTS(SELECT 1 FROM destinations) OR EXISTS(SELECT 1 FROM queue) "
+                     "OR EXISTS(SELECT 1 FROM receipts)")) return -1;
+    int tracked = sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_int(s,0) : -1;
+    sqlite3_finalize(s);
+    if (tracked < 0 || ((tracked || setup == 2) && !enable_replication())) return -1;
     if (!prepare(&s, "SELECT (SELECT user_version FROM pragma_user_version)=0 OR EXISTS(SELECT 1 FROM pending)")) return -1;
     int rebuild = sqlite3_step(s) == SQLITE_ROW ? sqlite3_column_int(s, 0) : -1;
     sqlite3_finalize(s);
@@ -90,9 +112,7 @@ int ko_rebuild(int start) {
     if (start)
         return exec("BEGIN IMMEDIATE; DELETE FROM objects; DELETE FROM usage;");
     // A crash can leave a published rename without a matching replication event.
-    return exec("DELETE FROM receipts WHERE (bucket,key) IN (SELECT bucket,key FROM pending);"
-                "INSERT OR REPLACE INTO queue(bucket,key) SELECT bucket,key FROM pending;"
-                "DELETE FROM pending; PRAGMA user_version=1; COMMIT;");
+    return exec("DELETE FROM pending; PRAGMA user_version=1; COMMIT;");
 }
 
 // Durably record intent before changing an inode. Competing reservations count
@@ -139,13 +159,7 @@ int ko_record(const char *b, size_t bn, const char *k, size_t kn,
     if (rebuilding) return 1;
     if (!prepare(&s, "DELETE FROM pending WHERE bucket=?1 AND key=?2")) goto fail;
     text(s,1,b,bn); text(s,2,k,kn);
-    if (!finish(s)) goto fail;
-    if (!prepare(&s, "DELETE FROM receipts WHERE bucket=?1 AND key=?2")) goto fail;
-    text(s,1,b,bn); text(s,2,k,kn);
-    if (!finish(s)) goto fail;
-    if (!prepare(&s, "INSERT OR REPLACE INTO queue(bucket,key) VALUES(?1,?2)")) goto fail;
-    text(s,1,b,bn); text(s,2,k,kn);
-    if (!finish(s) || !exec("COMMIT")) goto fail;
+    if (!finish(s) || sqlite3_changes(db) != 1 || !exec("COMMIT")) goto fail;
     return 1;
 fail:
     exec("ROLLBACK");
@@ -186,6 +200,7 @@ uint64_t ko_free(int fd) {
 int ko_seed(const char *id, size_t n) {
     sqlite3_stmt *s;
     if (!exec("BEGIN IMMEDIATE")) return 0;
+    if (!enable_replication()) goto fail;
     if (!prepare(&s, "DELETE FROM destinations WHERE id NOT IN (SELECT value FROM json_each(?1))")) goto fail;
     text(s,1,id,n);
     if (!finish(s)) goto fail;

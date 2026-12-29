@@ -92,6 +92,7 @@ fn metrics() -> http.Response needs { Native } {
     let names: Vec<str> = ["connections", "closed", "http_4xx", "http_5xx", "io_errors", "received_bytes", "sent_object_bytes", "client_disconnects"]
     let text = ""
     text.push("# TYPE kooler_replication_pending gauge\nkooler_replication_pending ${Native.backlog()}\n")
+    text.push("# TYPE kooler_replication_tracking gauge\nkooler_replication_tracking ${Native.queue_enabled()}\n")
     for i in 0..names.len() {
         let metric = "kooler_${names[i]}_total"
         text.push("# TYPE $metric counter\n$metric ${Native.count(i, 0)}\n")
