@@ -42,7 +42,13 @@ for encrypted in [False, True]:
                 run("repair", success=False)
             path.unlink()
             run("verify", success=False)
+            # Resync must never convert primary disk loss into a peer DELETE.
+            env["KOOLER_RESYNC"] = "1"
+            run("replicate", "--once", success=False)
+            del env["KOOLER_RESYNC"]
+            assert replica.get_object(**obj)["Body"].read() == payload
             run("repair")
+            run("replicate", "--once")
             assert path.exists()
             saved = path.read_bytes()
             with path.open("r+b") as f:

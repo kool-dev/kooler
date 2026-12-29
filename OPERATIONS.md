@@ -214,6 +214,9 @@ to receive the same write again. New URLs trigger a backfill. Delivery is
 at least once: a lost acknowledgement or process crash between delivery and
 receipt persistence can create a duplicate destination version. Treat a
 replacement node using an old URL as empty and force a resync.
+The sender checks the catalog before sending a delete. If a current file
+is missing while its catalog record still exists, delivery stays pending.
+Preserve the catalog and use the repair procedure below before resuming.
 `KOOLER_RESYNC=1 kooler replicate --once`
 replays every current object, overwriting matching destination keys.
 The queue coalesces changes by key, including deletions; it is populated even

@@ -15,6 +15,7 @@ shareable extern service Native {
     fn changes(after: u64, mut out: [u8]) -> i32 = "ko_changes"
     fn ack(seq: u64) -> i32 = "ko_ack"
     fn sequence(b: [u8], k: [u8]) -> i64 = "ko_sequence"
+    fn replica_state(b: [u8], k: [u8], seq: u64, mut out: [u8]) -> i32 = "ko_replica_state"
     fn receipt(seq: u64, peer: [u8], store: i32) -> i32 = "ko_receipt"
     fn backlog() -> i64 = "ko_backlog"
     fn transfer(method: [u8], url: [u8], auth: [u8], headers: [u8], fd: i32, start: u64, len: u64) -> i32 = "ko_transfer"

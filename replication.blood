@@ -79,13 +79,23 @@ fn deliver(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.s
     if !valid_bucket(change.bucket) || change.key.is_empty() { return false }
     let path = object_path("${root()}/${change.bucket}", change.key)
     let remote = "/${change.bucket}/${encode(change.key).replace(".", "%2E")}"
-    if !std.sys.Fs.exists(path)? || metadata(path)?.deleted {
+    let buf: [u8; 16384] = [0; 16384]
+    let n = Native.replica_state(change.bucket, change.key, change.seq, mut buf)
+    if n < 0 { return false }
+    if n == 0 {
+        if std.sys.Fs.exists(path)? {
+            let marker = metadata(path)?
+            if !marker.deleted || marker.key != change.key { return false }
+        }
         let code = empty_call(peer, "DELETE", remote)
         return code == 204 || code == 404
     }
-    let meta = metadata(path)?
+    let expected = std.json.decode<Metadata>(std.text.from_utf8_slice(buf[0..n.to_u64()])?)?
     let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer close_file(move file)
+    let meta = metadata_fd(file, path)?
+    if meta.deleted || expected.deleted || expected.key != change.key || meta.version != expected.version ||
+        meta.sha256 != expected.sha256 || meta.etag != expected.etag || meta.size != expected.size { return false }
     let physical = std.sys.Fs.size(file)?
     if physical < overhead(meta) { return false }
     let len = physical - overhead(meta)

@@ -239,6 +239,32 @@ int64_t ko_backlog(void) {
     return n;
 }
 
+// A missing file is not proof of deletion. Only replicate a catalog state
+// with no in-flight write and, for queued work, the expected sequence.
+int ko_replica_state(const char *b,size_t bn,const char *k,size_t kn,uint64_t seq,
+                     char *out,size_t cap) {
+    sqlite3_stmt *s;
+    if (!prepare(&s, "SELECT (SELECT meta FROM objects WHERE bucket=?1 AND key=?2) "
+                     "WHERE (SELECT user_version FROM pragma_user_version)=1 "
+                     "AND NOT EXISTS(SELECT 1 FROM pending WHERE bucket=?1 AND key=?2) "
+                     "AND coalesce((SELECT seq FROM queue WHERE bucket=?1 AND key=?2),0)=?3")) return -1;
+    int n = -1;
+    if (text(s,1,b,bn) && text(s,2,k,kn) && sqlite3_bind_int64(s,3,seq)==SQLITE_OK &&
+        sqlite3_step(s)==SQLITE_ROW) {
+        if (sqlite3_column_type(s,0)==SQLITE_NULL) n = 0;
+        else {
+            const unsigned char *meta = sqlite3_column_text(s,0);
+            int len = sqlite3_column_bytes(s,0);
+            if (meta && len > 0 && (size_t)len <= cap) {
+                memcpy(out,meta,len);
+                n = len;
+            }
+        }
+    }
+    sqlite3_finalize(s);
+    return n;
+}
+
 int64_t ko_sequence(const char *b,size_t bn,const char *k,size_t kn) {
     sqlite3_stmt *s;
     if (!prepare(&s,"SELECT seq FROM queue WHERE bucket=?1 AND key=?2")) return -1;

@@ -38,18 +38,21 @@ fn object_path(dir: str, key: str) -> str {
 fn metadata(path: str) -> Metadata needs { std.sys.Fs, Native }
     fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    metadata_fd(fd, path)?
+}
+
+fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Fs, Native }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let buf = std.bytes.Bytes.new()
-    let read = try std.sys.Fs.read_at(fd, 0, 16384, mut buf)
-    let size = try std.sys.Fs.size(fd)
-    std.sys.Fs.close(move fd)?
-    let n = read?
+    let n = std.sys.Fs.read_at(fd, 0, 16384, mut buf)?
     let i = 0u64
     while i < n && buf.view_of()[i] != 10 { i += 1 }
     if i == n { fail std.Malformed { at: i } }
     let encrypted = buf.view_of()[0] == 33
     if encrypted && Native.check_header(buf.view_of()) != 1 { fail std.sys.io(.Invalid, path) }
     let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf.view_range(if encrypted { 1 } else { 0 }, i))?)?
-    let length = size?
+    let length = std.sys.Fs.size(fd)?
     if meta.encrypted != encrypted || meta.size > 5497558138880 { fail std.sys.io(.Invalid, path) }
     if encrypted {
         if length != 16384 + meta.size + overhead(meta) { fail std.sys.io(.Invalid, path) }
