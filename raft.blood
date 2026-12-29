@@ -77,7 +77,27 @@ fn may_vote(state: HardState, req: Rpc, last_term: u64) -> bool {
         fresh_log(last_term,state.last,req.epoch,req.index)
 }
 
-fn receive_entry(req: Rpc, profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+// Only append RPCs have a verified predecessor. A snapshot can replace
+// the entire prefix, even when its index matches an existing local entry.
+fn term_source(state: HardState, req: Rpc) -> str {
+    if req.op!="append" || req.index<2 || req.previous!=req.epoch { return "" }
+    log_dir(state,req.index-1)
+}
+
+test "term links only reuse a matching append predecessor across checkpoint boundaries" {
+    let state = HardState { member:"test",base:128,last:129 }
+    let req = Rpc { op:"append",term:4,epoch:4,previous:4,index:129 }
+    assert term_source(state,req)=="/data/.raft/s128"
+    req.index=130
+    assert term_source(state,req)=="/data/.raft/e129"
+    req.previous=3
+    assert term_source(state,req).is_empty()
+    req.previous=4
+    req.op="snapshot"
+    assert term_source(state,req).is_empty()
+}
+
+fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
     begin_entry()?
     let entry = LogEntry { epoch: req.epoch }
@@ -102,7 +122,7 @@ fn receive_entry(req: Rpc, profile: bool) -> bool needs { Native, std.sys.Fs, st
     }
     let prefix = if req.op == "snapshot" { "s" } else { "e" }
     let sealing = if profile { Native.millis() } else { 0u64 }
-    seal_entry("/data/.raft/$prefix${req.index}",entry,profile)?
+    seal_entry("/data/.raft/$prefix${req.index}",entry,profile,previous)?
     if profile { std.sys.Stdio.eprintln("ha_ms follower receive=${transfer} payload_sync=$flush seal=${Native.millis()-sealing}") }
     true
 }
@@ -164,7 +184,9 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
                 sweep_log(voter.disk)?
             }
             let ready = Answer { term: voter.disk.term, want: req.index }
-            if Native.frame(0,std.json.encode(ready))!=1 || !receive_entry(req,voter.profile)? { return no }
+            // The preceding term was checked against local disk above.
+            let previous = term_source(voter.disk,req)
+            if Native.frame(0,std.json.encode(ready))!=1 || !receive_entry(req,voter.profile,previous)? { return no }
             voter.disk.last = req.index
             if snapshot {
                 voter.disk.base = req.index

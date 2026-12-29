@@ -76,9 +76,29 @@ fn begin_entry() needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("/data/.raft/tmp")?
 }
 
-fn seal_entry(path: str, entry: LogEntry, profile: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
-    raft_write("/data/.raft/tmp", "term", "${entry.epoch}",profile)?
-    raft_write("/data/.raft/tmp", "entry", std.json.encode(entry),profile)?
+// Only the coordinator can see tmp. Its contents are discarded on restart
+// until the sealed directory is renamed and hard state makes it reachable.
+fn stage_metadata(name: str, body: str, profile: bool) needs { std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError } {
+    let file = std.sys.Fs.open("/data/.raft/tmp/$name",.ReadWriteCreateNew)?
+    defer close_file(move file)
+    std.sys.Fs.write_all(file,body)?
+    let start = if profile { Native.millis() } else { 0u64 }
+    std.sys.Fs.sync(file,.Stable)?
+    if profile { std.sys.Stdio.eprintln("ha_ms $name file_sync=${Native.millis()-start}") }
+}
+
+fn seal_entry(path: str, entry: LogEntry, profile: bool = false, previous: str = "")
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    // Reuse a previously flushed, immutable term only after matching epochs.
+    // A new link survives compaction of the preceding entry. Never truncate it.
+    if previous.is_empty() || Native.link("$previous/term","/data/.raft/tmp/term")!=1 {
+        stage_metadata("term","${entry.epoch}",profile)?
+    }
+    stage_metadata("entry",std.json.encode(entry),profile)?
+    let start = if profile { Native.millis() } else { 0u64 }
+    sync_dir("/data/.raft/tmp")?
+    if profile { std.sys.Stdio.eprintln("ha_ms entry dir_sync=${Native.millis()-start}") }
     std.sys.Fs.remove_tree(path)?
     std.sys.Fs.rename("/data/.raft/tmp", path)?
     sync_dir("/data/.raft")?
@@ -94,7 +114,7 @@ fn safe_file(name: str) -> bool {
     true
 }
 
-fn add_local(mut state: HardState, noop: bool, profile: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native }
+priv fn add_local(mut state: HardState, noop: bool, profile: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed } {
     let entry = LogEntry { epoch: state.term }
     begin_entry()?
@@ -122,7 +142,10 @@ fn add_local(mut state: HardState, noop: bool, profile: bool = false) needs { st
             entry.files.push(move file)
         }
     }
-    seal_entry("/data/.raft/e${state.last+1}",entry,profile)?
+    let previous = if state.last>0 && log_term(state,state.last)?==entry.epoch {
+        log_dir(state,state.last)
+    } else { "" }
+    seal_entry("/data/.raft/e${state.last+1}",entry,profile,previous)?
     state.last += 1
     persist(state,profile)?
 }
