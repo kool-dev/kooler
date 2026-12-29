@@ -25,19 +25,39 @@ uint64_t ko_millis(void) {
 }
 
 int ko_child(const char *arg, size_t n, const char *dir, size_t dn, uint64_t epoch) {
+    // The coordinator can have idle task-pool threads. Build argv and envp
+    // before fork so the child never needs allocator or environment locks.
+    char *cmd = strndup(arg, n), *path = NULL;
+    char id[64];
+    snprintf(id, sizeof id, "KOOLER_EPOCH=%llu", (unsigned long long)epoch);
+    size_t count = 0;
+    while (environ[count])
+        count++;
+    char **env = calloc(count + 3, sizeof *env);
+    if (!cmd || !env || asprintf(&path, "KOOLER_DATA=%.*s", (int)dn, dir) < 0) {
+        free(cmd);
+        free(env);
+        return -1;
+    }
+    size_t used = 0;
+    for (size_t i = 0; i < count; i++)
+        if (strncmp(environ[i], "KOOLER_DATA=", 12) && strncmp(environ[i], "KOOLER_EPOCH=", 13))
+            env[used++] = environ[i];
+    env[used++] = path;
+    env[used] = id;
+    char *argv[] = {"kooler", cmd, NULL};
     pid_t parent = getpid(), pid = fork();
-    if (pid)
+    if (pid) {
+        free(path);
+        free(cmd);
+        free(env);
         return pid;
+    }
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
         _exit(1);
     if (close_range(3, ~0U, 0))
         _exit(1);
-    char id[32];
-    snprintf(id, sizeof id, "%llu", (unsigned long long)epoch);
-    char *path = strndup(dir, dn), *cmd = strndup(arg, n);
-    if (!path || !cmd || setenv("KOOLER_DATA", path, 1) || setenv("KOOLER_EPOCH", id, 1))
-        _exit(1);
-    execl("/proc/self/exe", "kooler", cmd, (char *)NULL);
+    execve("/proc/self/exe", argv, env);
     _exit(1);
 }
 int ko_alive(int pid) {
@@ -57,8 +77,9 @@ void ko_reap(int pid) {
 }
 
 static SSL_CTX *ctx;
-static SSL *channels[2];
-static int sockets[2] = {-1, -1};
+// Slot zero accepts the command; each scoped outbound task owns one slot.
+static SSL *channels[3];
+static int sockets[3] = {-1, -1, -1};
 int ko_member(void) { return getenv("KOOLER_EPOCH") != NULL; }
 SSL_CTX *ko_peer_context(void) {
     if (ctx)
@@ -114,7 +135,9 @@ int ko_incoming(int fd) {
     int copy = dup(fd);
     return copy >= 0 && handshake(copy, 0, 1500);
 }
-int ko_dial(const char *host, size_t len, int port, int ms) {
+int ko_dial(const char *host, size_t len, int port, int ms, int slot) {
+    if (slot < 1 || slot > 2 || channels[slot])
+        return 0;
     struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res;
     char service[16], *name = strndup(host, len);
     if (!name)
@@ -136,7 +159,7 @@ int ko_dial(const char *host, size_t len, int port, int ms) {
         close(fd);
         return 0;
     }
-    return handshake(fd, 1, ms);
+    return handshake(fd, slot, ms);
 }
 static int exact(SSL *s, void *buf, size_t n, int writing) {
     while (n) {

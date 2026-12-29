@@ -81,6 +81,39 @@ reversed every other pair. Both builds include the same instrumentation.
 
 The interleaved result (8.5% lower median p95) is the more useful estimate.
 GET p95 was 45.7 and 45.9 ms respectively. All eight runs converged at
-commit 43. The next experiment should time overlapping follower transfers
-while preserving quorum, term fencing and recovery. Power-loss behavior
-still needs independent testing on persistent storage.
+commit 43. Power-loss behavior still needs independent testing on persistent storage.
+
+## Concurrent follower replication
+
+When both followers need the same latest entry or heartbeat, a Blood task
+sends one RPC while the coordinator sends the other. Both read the same
+immutable log entry. The coordinator waits for both results and steps down
+if either reports a higher term. A missing reply contributes no vote.
+Catch-up and checkpoint installation still run serially. A slow peer can
+still delay a request until the socket timeout.
+
+We compared the serial build at `eefa9f9` with the concurrent build on the
+same host. [Raw results and image IDs](parallel-interleaved.jsonl) cover
+four fresh three-voter trials per build, reversing the order each pair.
+Each trial ran four client threads, 40 requests per phase, peer mTLS and
+no encryption at rest. All eight trials converged at commit 84.
+
+| Request | Serial p95 ms | Concurrent p95 ms | Serial MiB/s | Concurrent MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MiB PUT | 510 | 247 | 10.4 | 18.8 |
+| 16 MiB PUT | 581 | 466 | 125.1 | 160.8 |
+| 1 MiB GET | 44 | 32 | 104.3 | 141.9 |
+| 16 MiB GET | 67 | 58 | 1,174.9 | 1,365.9 |
+
+These are medians of trial metrics. The 1 MiB PUT p95 improved in all
+four pairs, but the serial runs ranged from 261 to 702 ms. At that size,
+the three servers together used 0.70 CPU cores on average during PUTs,
+up from 0.38. Median peak anonymous memory rose from 36.6 to 38.7 MiB.
+The shared disk and cached reads limit how well these results predict
+performance on separate hosts.
+
+In a separate [encrypted Kubernetes test](../tests/ha_test.py), we paused
+the leader during a 128 MiB overwrite. The two followers had staged
+75,235,328 and 65,929,216 bytes. The new leader returned the previous
+committed version, accepted a replacement and served the same two versions
+through all three routes. The interrupted writer received no success.

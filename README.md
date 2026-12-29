@@ -124,11 +124,14 @@ See [presigned uploads and downloads](#presigned-uploads-and-downloads).
 Use the [chart in this repository](deploy/kooler/README.md) with Linux
 amd64 nodes. Choose a profile before creating the storage claims:
 
-| Profile | Storage | What happens if a pod fails |
+| Mode | Storage | What happens if a pod fails |
 | --- | --- | --- |
-| [Small](deploy/kooler/values-small.yaml) | One 10 GiB PVC | Kubernetes restarts the pod on the same storage. |
-| [Replicated CSI](deploy/kooler/values-replicated.yaml) | One 100 GiB PVC | The CSI driver reattaches the replicated volume after fencing the old writer. |
-| [HA](deploy/kooler/values-ha.yaml) | Three independent 100 GiB PVCs | Two surviving voters can elect a leader. Each voter stores a full copy. |
+| [Standalone](deploy/kooler/values-small.yaml) (`kooler serve`, `mode: single`) | One PVC, 10 GiB in the small profile | Kubernetes restarts the server on the same storage. |
+| [Cluster](deploy/kooler/values-ha.yaml) (`kooler cluster`, `mode: ha`) | Three independent 100 GiB PVCs | Two surviving nodes can elect a leader and continue serving requests. |
+
+Cluster mode uses Raft automatically. Each node stores a full copy. Point
+clients at the same S3 Service regardless of which node leads. For one
+server on replicated storage, see the [standalone CSI option](deploy/kooler/README.md#install).
 
 For a new single-pod installation, use a cluster with a default StorageClass.
 Run from the repository root with the credentials exported above. For a
@@ -182,7 +185,7 @@ and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 | `KOOLER_BUCKET_QUOTA` | Maximum current payload bytes per bucket; zero disables |
 | `KOOLER_MIN_FREE_BYTES` | Stop streamed uploads below this free-space threshold; zero disables |
 | `KOOLER_AUDIT` | Set to `1` for JSON events on stderr for S3 dispatch, authentication denials and rejected bodies |
-| `KOOLER_PEERS`, `KOOLER_WRITE_QUORUM` | Replica destinations and minimum acknowledgements including the primary; see [operations](OPERATIONS.md) |
+| `KOOLER_PEERS`, `KOOLER_WRITE_QUORUM` | Optional [standalone S3 mirrors](OPERATIONS.md#standalone-s3-mirrors). Leave unset in cluster mode. |
 
 ## Operations
 

@@ -152,8 +152,8 @@ priv fn words(i:u64) -> str {
     match i {
         0 => "Kooler", 1 => "S3-compatible object storage", 2 => "WRITTEN IN BLOOD",
         3 => "Single node", 4 => "Stream objects to local disk.",
-        5 => "Multi-node replication", 6 => "One writer. Multiple replicas.",
-        7 => "High availability", 8 => "Three-voter Raft  /  Experimental",
+        5 => "Cluster mode", 6 => "Three nodes. One leader.",
+        7 => "Automatic failover", 8 => "Raft elects a new leader  /  Experimental",
         9 => "Encryption", 10 => "at rest", 11 => "AES-256-GCM",
         12 => "Storage console", 13 => "Browse buckets", 14 => "Upload and download objects",
         15 => "Object versioning", 16 => "Lifecycle rules", 17 => "Multipart uploads",

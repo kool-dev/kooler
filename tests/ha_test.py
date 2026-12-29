@@ -13,13 +13,14 @@ import subprocess
 import tempfile
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 
 
 def run(*args):
@@ -233,6 +234,84 @@ def check_learner(pod, identity):
             )
         finally:
             proc.terminate()
+
+
+def interrupt_replication():
+    """Observe both real PVCs receiving an append before pausing the leader."""
+    item = {"Bucket": bucket, "Key": "interrupted-append"}
+    with connect("storage-0") as client:
+        leader = ready(client)
+        saved = client.put_object(**item, Body=b"committed")
+    followers = [p for p in workers if p != leader]
+    paths = {}
+    for pod in followers:
+        pv = kube("get", "pvc", f"data-{pod}", "-o", "jsonpath={.spec.volumeName}")
+        spec = json.loads(kube("get", "pv", pv, "-o", "json"))["spec"]
+        paths[pod] = (spec.get("hostPath") or spec["local"])["path"] + "/.raft/tmp"
+    payload = b"x" * (128 * 1024 * 1024)
+    with (
+        connect(leader) as writer,
+        connect(followers[0]) as reader,
+        ThreadPoolExecutor(3) as pool,
+    ):
+        assert ready(reader) == leader
+
+        # A local-path PVC lives in its kind worker. Watch the staging file
+        # from outside the voter, without adding fault switches to Kooler.
+        def observe(pod):
+            # The archive of the old version is also sent in this entry.
+            # Only the new object is large enough to cross this threshold.
+            return run(
+                "docker",
+                "exec",
+                workers[pod],
+                "timeout",
+                "25",
+                "sh",
+                "-c",
+                'while :; do for f in "$1"/[0-9]*; do '
+                '[ -s "$f" ] && [ "$(stat -c %s "$f")" -ge 1048576 ] && '
+                '{ echo "$f"; exit; }; done; sleep 0.005; done',
+                "watch",
+                paths[pod],
+            )
+
+        watchers = [pool.submit(observe, pod) for pod in followers]
+        upload = pool.submit(writer.put_object, **item, Body=payload)
+        files = [watch.result() for watch in watchers]
+        with pause(leader):
+            assert not upload.done()
+            received = [
+                int(run("docker", "exec", workers[pod], "stat", "-c", "%s", file))
+                for pod, file in zip(followers, files, strict=True)
+            ]
+            assert all(1048576 <= n < len(payload) for n in received), received
+            successor = ready(reader, leader)
+            assert reader.get_object(**item)["Body"].read() == b"committed"
+            assert reader.head_object(**item)["VersionId"] == saved["VersionId"]
+            recovered = reader.put_object(**item, Body=b"recovered")
+        try:
+            upload.result()
+            raise AssertionError("old leader acknowledged an interrupted append")
+        except ClientError as error:
+            assert error.response["ResponseMetadata"]["HTTPStatusCode"] == 503
+        except (ConnectionClosedError, ReadTimeoutError):
+            pass
+    for pod in workers:
+        with connect(pod) as client:
+            ready(client, leader)
+            assert client.get_object(**item)["Body"].read() == b"recovered"
+            versions = client.list_object_versions(Bucket=bucket, Prefix=item["Key"])[
+                "Versions"
+            ]
+            assert {v["VersionId"] for v in versions} == {
+                saved["VersionId"],
+                recovered["VersionId"],
+            }
+    print(
+        f"Interrupted concurrent append ({received} bytes observed) {leader} -> {successor}; committed history recovered on all routes",
+        flush=True,
+    )
 
 
 def lifecycle_failover():
@@ -913,6 +992,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print(
             "HA leader failover, multipart recovery, minority refusal and rolling restart passed"
         )
+        interrupt_replication()
         lifecycle_failover()
         replace_voter()
         online_backup()

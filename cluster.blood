@@ -6,14 +6,14 @@ fn epoch() -> u64 needs { std.sys.Env } {
 
 fn barrier(op: str) -> bool needs { Native, std.sys.Env } {
     let term = epoch()
-    if term == 0 || Native.dial("127.0.0.1",9001,120000)!=1 { return false }
+    if term == 0 || Native.dial("127.0.0.1",9001,120000,1)!=1 { return false }
     defer Native.hangup(1)
     if Native.frame(1,std.json.encode(Rpc { op: op.clone(),term }))!=1 { return false }
     let reply = std.json.decode<Answer>(message(1)) ?? Answer { term:0 }
     reply.ok && reply.term == term
 }
 
-fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio }
+fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if req.id != 3 { return accept_rpc(mut voter,req)? }
     let no = Answer { term:voter.disk.term }
@@ -36,7 +36,7 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
     Answer { term:voter.disk.term,ok:true,base:voter.disk.base,commit:voter.disk.commit }
 }
 
-fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let now = Native.millis()
     if voter.disk.learner { return }
@@ -184,7 +184,7 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
     disk
 }
 
-fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio }
+fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let group = std.sys.Env.var("KOOLER_GROUP") ?? ""
     let member = std.sys.Env.var("HOSTNAME") ?? ""
@@ -249,7 +249,7 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock
         defer { let _ = try std.sys.Net.close(move peer) }
         Native.timeouts(peer.borrow().raw_fd())
         let host = std.sys.Fs.read_text("/data/.raft/route") ?? ""
-        if !host.is_empty() && Native.dial(host,9002,120000)==1 {
+        if !host.is_empty() && Native.dial(host,9002,120000,1)==1 {
             Native.relay(peer.borrow().raw_fd())
             Native.hangup(1)
         } else {

@@ -20,7 +20,7 @@ fn clear_stage(path: str) needs { std.sys.Fs, std.sys.Stdio } {
 fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let state = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
-    if Native.dial("127.0.0.1",9001,120000)!=1 { fail std.sys.io(.Invalid,"local voter") }
+    if Native.dial("127.0.0.1",9001,120000,1)!=1 { fail std.sys.io(.Invalid,"local voter") }
     let reply = {
         defer Native.hangup(1)
         let request = Rpc { op:"backup",term:state.term }

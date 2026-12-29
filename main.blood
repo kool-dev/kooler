@@ -290,7 +290,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
         let port = std.num.parse_u64(std.sys.Env.var("KOOLER_PORT") ?? "9000")?
         if port == 0 || port > 65535 || root().is_empty() { fail std.Malformed { at: 0 } }
         if !args.is_empty() && args[0] != "serve" {
-            if args[0]=="cluster" { return cluster()? }
+            if args[0]=="cluster" {
+                provide { std.tasks.Tasks = std.tasks.PoolTasks } { return cluster()? }
+            }
             if args[0]=="cluster-backup" && args.len()==2 { return cluster_backup(args[1])? }
             if args[0]=="cluster-verify" && args.len()==3 {
                 verify_backup(args[1],args[2])?
@@ -326,8 +328,10 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), .Rebuild)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.9.0\nUsage: kooler [serve | cluster | cluster-status | health | stats | verify | repair | reindex | encrypt | fence | unfence]\n  cluster-backup NAME | cluster-verify NAME SHA256\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
-            if args[0] != "--help" && args[0] != "--version" { fail std.Malformed { at: 0 } }
+            std.sys.Stdio.write_out("kooler 0.9.0\n")?
+            if args[0]=="--version" { return }
+            std.sys.Stdio.write_out("Usage: kooler [command]\n\nServer modes:\n  serve    Standalone server (default)\n  cluster  Three-node Raft cluster with automatic failover (experimental)\n\nCluster tools:\n  cluster-status | cluster-backup NAME | cluster-verify NAME SHA256\n\nStandalone tools:\n  health | stats | verify | repair | reindex | encrypt | fence | unfence\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once] (outbound S3 mirror)\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
+            if args[0] != "--help" { fail std.Malformed { at: 0 } }
             return
         }
         if access_key().is_empty() || secret_key().is_empty() {

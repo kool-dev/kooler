@@ -6,7 +6,7 @@ shareable extern service Native {
     fn alive(pid: i32) -> i32 = "ko_alive"
     fn reap(pid: i32) = "ko_reap"
     fn member() -> i32 = "ko_member"
-    fn dial(host: [u8], port: i32, timeout: i32) -> i32 = "ko_dial"
+    fn dial(host: [u8], port: i32, timeout: i32, slot: i32) -> i32 = "ko_dial"
     fn incoming(fd: i32) -> i32 = "ko_incoming"
     fn hangup(slot: i32) = "ko_hangup"
     fn frame(slot: i32, data: [u8]) -> i32 = "ko_frame"

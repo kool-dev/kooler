@@ -25,8 +25,9 @@ the settings and measurements.
 
 ## First baseline
 
-See the [HA write profile](ha-writes.md) for the follow-up experiments,
-including the interleaved comparison of two builds.
+See the [HA write profile](ha-writes.md) and the
+[concurrent follower comparison](ha-writes.md#concurrent-follower-replication)
+for follow-up experiments.
 
 Server [4abbadd](https://github.com/kool-dev/kooler/commit/4abbadd), Blood
 release build, local Docker image **32.2 MiB** (`docker image inspect` size).

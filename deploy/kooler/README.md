@@ -5,14 +5,20 @@ claim per pod. `mode: single` runs one server. `mode: ha` runs exactly three
 Raft voters. Never manually scale the StatefulSet or switch modes on an existing
 claim. Use a fresh release and migrate through the S3 API.
 
-| Profile | Workers | Volume | Recovery |
-| --- | ---: | --- | --- |
-| `values-small.yaml` | 2 | 10 GiB, ReadWriteOnce | Restart on the same storage. A local disk ties recovery to its node. |
-| defaults | 4 | 100 GiB, ReadWriteOnce | Depends on the default StorageClass. |
-| `values-replicated.yaml` | 8 | 100 GiB, ReadWriteOncePod | Reattach the replicated volume to a replacement pod after the old writer is fenced. |
-| `values-ha.yaml` (experimental) | 4 on leader | 3 × 100 GiB, ReadWriteOnce | Elect a new leader with two surviving voters. |
+| Mode | Values | Workers | Volume |
+| --- | --- | ---: | --- |
+| Standalone | `values-small.yaml` | 2 | 10 GiB, ReadWriteOnce |
+| Standalone | defaults | 4 | 100 GiB, ReadWriteOnce |
+| Standalone | `values-replicated.yaml` | 8 | 100 GiB, ReadWriteOncePod |
+| Cluster (experimental) | `values-ha.yaml` | 4 on leader | 3 × 100 GiB, ReadWriteOnce |
 
-For storage-managed redundancy, use the replicated profile with an existing CSI block
+Choose `values-ha.yaml` for automatic failover. The chart sets the voter
+count to three. Raft handles replication
+and leader elections. Leave `replication` off: that setting starts a
+standalone mirror sender. `storageMode` controls how a single server
+attaches its volume. A local volume ties recovery to its node.
+
+For storage-managed redundancy, use the standalone CSI profile with an existing block
 StorageClass that replicates across the failure domains you need. The driver
 must support ReadWriteOncePod, durable flushes, exclusive attachment and safe
 detach on node loss. Use a Linux filesystem such as ext4 or XFS. Kubernetes
@@ -128,7 +134,9 @@ connections after each response. Standalone connections support keep-alive.
 
 The leader verifies a majority for reads. It serializes mutations, journals
 changed paths and streams their stored bytes directly to peers after local
-staging. A successful mutation response requires a durable majority.
+staging. On `main`, when both followers are current, the leader sends the
+same entry to both concurrently. It checks both replies for newer terms
+before counting votes. A successful mutation response requires a durable majority.
 Interrupted transfers or a `503` may leave the client uncertain whether a
 commit succeeded. Check the object before retrying. Bucket settings, versions,
 delete markers and pending multipart uploads participate in replication.
@@ -151,7 +159,7 @@ payload files with hard links and copies mutable control files. Allow space
 for staged transfers, overwritten generations retained until compaction and
 incoming checkpoints. Election recovery rebuilds the working tree and SQLite
 index. Checkpoint and recovery memory depend on the number of stored paths.
-Sequential peer transfer and compaction can delay heartbeats, block requests
+Slow peers, serial catch-up and compaction can delay heartbeats, block requests
 and cause elections under heavy load. This implementation is experimental.
 
 HA requires the same

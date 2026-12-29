@@ -1,4 +1,5 @@
 image: kooler:local
+# single: one standalone server. ha: one three-node Raft cluster.
 mode: single
 peerSecret: ""
 bootstrap: false
@@ -20,6 +21,7 @@ tolerations: []
 podAnnotations: {}
 serviceAnnotations: {}
 podDisruptionBudget: false
+# Optional outbound S3 mirror for standalone only. Cluster replication is automatic.
 replication: false
 maintenance: false
 # Opt in only after reviewing existing expiration rules. Zero disables HA scans.

@@ -70,6 +70,10 @@ render(*replicated, "--set", "storageClass=block", version="1.28.0", reject=True
 ha_args = ["-f", f"{chart}/values-ha.yaml"]
 docs, pvc, containers = render(*ha_args, ha=True)
 assert containers[0]["args"] == ["cluster"]
+assert len(containers) == 1
+render(*ha_args, "--set", "replicas=3", ha=True)  # Older values files.
+render("--set", "mode=multi", reject=True)
+render("--set", "mode=raft", reject=True)
 assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "0"} in containers[0]["env"]
 _, _, enabled = render(*ha_args, "--set", "haExpirySeconds=900", ha=True)
 assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "900"} in enabled[0]["env"]

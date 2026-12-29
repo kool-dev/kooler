@@ -220,7 +220,7 @@ Never re-enable bootstrap or run standalone
 storage commands on Raft volumes or modify their working directories.
 The remaining instructions in this section cover `mode: single`.
 Use a local ReadWriteOnce volume for a single node or a replicated CSI block
-volume with ReadWriteOncePod for multi-node recovery. Each release runs one
+volume with ReadWriteOncePod to restart on another node. Each release runs one
 writer. Enable `replication` (optional S3 mirror, independent of CSI) or
 `maintenance` to add the respective worker. Keep the service internal and
 terminate TLS upstream. Import `deploy/grafana.json` with a Prometheus source.
@@ -254,7 +254,12 @@ and connection resets are counted in `kooler_client_disconnects_total`.
 `kooler_received_bytes_total` includes
 control request bodies. `kooler_sent_object_bytes_total` counts file downloads.
 
-## Native replication
+## Standalone S3 mirrors
+
+`kooler replicate` copies current objects to other S3 endpoints. The sender
+cannot elect a leader or promote a mirror. For automatic failover, use
+[cluster mode](deploy/kooler/README.md#three-voter-ha-experimental). Raft
+manages the replicas and requires two of three voters.
 
 Configure only the primary and its sender with the same `KOOLER_PEERS`, a
 JSON array like `[{"url":"https://replica.example.test","access":"writer","secret":"REPLACE"}]`.
