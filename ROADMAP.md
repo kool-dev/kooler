@@ -31,6 +31,10 @@ tag identifies a build; production readiness requires the checks below.
 - [x] Pass 284 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
   and 18 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
+- [x] Report bucket policy status with [separate read permission](tests/policy_test.py).
+  [Signed tests](tests/public_access_test.py) cover named grants, wildcard
+  denials, missing policies and restored public grants. The [HA suite](tests/ha_test.py)
+  verified leader loss, minority refusal, denial after restart and deletion.
 - [x] [Configure bucket Public Access Block](tests/public_access_test.py).
   Seven upstream cases passed. [HA tests](tests/ha_test.py) verified
   enforcement after failover, minority refusal, deletion across restart

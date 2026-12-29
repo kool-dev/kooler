@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 experimental HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -37,6 +37,7 @@ before switching to a newer build.
 | GetBucketAcl | Partial | Fixed private ownership. |
 | PutBucketAcl | No | No mutable ACLs. |
 | GetBucketPolicy | Partial | Primary credentials only. |
+| GetBucketPolicyStatus | Core | Reports `IsPublic` for the [supported policy grammar](OPERATIONS.md#bucket-policies). Missing policy returns `404 NoSuchBucketPolicy`. |
 | PutBucketPolicy | Partial | Authenticated principals, explicit denies, trailing wildcards and secure transport. See [policy tests](tests/policy_test.py). |
 | DeleteBucketPolicy | Partial | Primary credentials only. |
 | GetPublicAccessBlock | Core | Returns all four bucket settings or `NoSuchPublicAccessBlockConfiguration`. |
@@ -120,7 +121,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketNotification | No | Events |
 | GetBucketNotificationConfiguration | No | Events |
 | GetBucketOwnershipControls | No | Ownership controls |
-| GetBucketPolicyStatus | No | Policy analysis |
 | GetBucketReplication | No | S3 replication rules |
 | GetBucketRequestPayment | No | Requester pays |
 | GetBucketWebsite | No | Website hosting |

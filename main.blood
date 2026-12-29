@@ -26,6 +26,7 @@ fn error_response(status: u16, code: str) -> http.Response {
         "AccessDenied" => "Access Denied",
         "NoSuchKey" => "The specified key does not exist.",
         "NoSuchBucket" => "The specified bucket does not exist.",
+        "NoSuchBucketPolicy" => "The specified bucket does not have a bucket policy.",
         "NoSuchCORSConfiguration" => "The CORS configuration does not exist.",
         "NoSuchPublicAccessBlockConfiguration" => "The public access block configuration does not exist.",
         "NoSuchVersion" => "The specified version does not exist.",
@@ -84,7 +85,7 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         }
     }
     let controls = 0u64
-    for name in ["policy", "publicAccessBlock", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
+    for name in ["policy", "policyStatus", "publicAccessBlock", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
         "delete", "lifecycle", "cors", "encryption", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
@@ -93,16 +94,24 @@ fn dispatch(req: http.Request, base: str, params: Map<str, str>, mut transfer: T
         (params.contains("partNumber") && !params.contains("uploadId") &&
             (controls>0 || (method!=.Get && method!=.Head) || req.header("range").is_some())) ||
         (params.contains("attributes") && method!=.Get) { return error_response(400, "InvalidRequest") }
-    if !browser_post(req) && !allowed_request(transfer.access, req, params) {
-        return error_response(403, "AccessDenied")
+    if path == "/" && method == .Get {
+        if params.contains("policyStatus") { return error_response(400,"InvalidRequest") }
+        if !allowed_request(transfer.access,req,params) { return error_response(403,"AccessDenied") }
+        return buckets(base,params)?
     }
-    if path == "/" && method == .Get { return buckets(base,params)? }
     if !path.starts_with("/") { return error_response(400, "InvalidURI") }
     let end = path.find_from("/", 1) ?? path.len()
     let bucket = path[1..end].clone()
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    if params.contains("policyStatus") {
+        if has_key || method!=.Get { return error_response(400,"InvalidRequest") }
+        return policy_status(dir,bucket,transfer.access)?
+    }
+    if !browser_post(req) && !allowed_request(transfer.access, req, params) {
+        return error_response(403, "AccessDenied")
+    }
     for name in headers {
         if name!="x-amz-acl" && !name.starts_with("x-amz-grant-") { continue }
         let value = req.header(name) ?? ""

@@ -83,7 +83,22 @@ with tempfile.TemporaryDirectory() as data:
             "Condition": {"Bool": {"aws:SecureTransport": "false"}},
         }
         policy = {"Version": "2012-10-17", "Statement": [allow, deny, secure]}
+        denied(lambda: app.get_bucket_policy_status(Bucket=bucket))
+        status_grant = {**allow, "Action": "s3:GetBucketPolicyStatus", "Resource": arn}
+        admin.put_bucket_policy(
+            Bucket=bucket, Policy=json.dumps({**policy, "Statement": [status_grant]})
+        )
+        assert (
+            app.get_bucket_policy_status(Bucket=bucket)["PolicyStatus"]["IsPublic"]
+            is False
+        )
+        denied(lambda: app.get_bucket_policy(Bucket=bucket))
         admin.put_bucket_policy(Bucket=bucket, Policy=json.dumps(policy))
+        denied(lambda: app.get_bucket_policy_status(Bucket=bucket))
+        assert (
+            admin.get_bucket_policy_status(Bucket=bucket)["PolicyStatus"]["IsPublic"]
+            is False
+        )
         assert json.loads(admin.get_bucket_policy(Bucket=bucket)["Policy"]) == policy
         assert app.get_object(**open_obj)["Body"].read() == b"allowed"
         denied(lambda: app.get_object_attributes(**open_obj, ObjectAttributes=["ETag"]))

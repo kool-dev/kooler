@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+from pathlib import Path
 
 from botocore.exceptions import ClientError
 from s3 import bucket, server
@@ -78,12 +79,63 @@ def absent(client, name):
     )
 
 
+def private_status(client, name):
+    result = client.get_bucket_policy_status(Bucket=name)
+    assert result["PolicyStatus"]["IsPublic"] is False
+
+
+def install_private_policy(client, name):
+    expect(404, "NoSuchBucketPolicy", client.get_bucket_policy_status, Bucket=name)
+    client.put_bucket_policy(Bucket=name, Policy=policy(name, principal="app"))
+    private_status(client, name)
+    client.put_bucket_policy(Bucket=name, Policy=policy(name, effect="Deny"))
+    private_status(client, name)
+
+
+def deny_status(client, name):
+    document = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "s3:GetBucketPolicyStatus",
+                "Resource": f"arn:aws:s3:::{name}",
+            }
+        ],
+    }
+    client.put_bucket_policy(Bucket=name, Policy=json.dumps(document))
+    expect(403, "AccessDenied", client.get_bucket_policy_status, Bucket=name)
+
+
 def standalone():
     with tempfile.TemporaryDirectory() as data:
         with server(data) as (client, _):
             expect(404, "NoSuchBucket", client.get_public_access_block, Bucket=bucket)
             client.create_bucket(Bucket=bucket)
             assert configuration(client, bucket) == DEFAULTS
+            expect(
+                404,
+                "NoSuchBucket",
+                client.get_bucket_policy_status,
+                Bucket="missing-bucket",
+            )
+            install_private_policy(client, bucket)
+            expect(
+                403,
+                "AccessDenied",
+                client.get_bucket_policy_status,
+                Bucket=bucket,
+                ExpectedBucketOwner="wrong",
+            )
+            deny_status(client, bucket)
+            client.delete_bucket_policy(Bucket=bucket)
+            expect(
+                404,
+                "NoSuchBucketPolicy",
+                client.get_bucket_policy_status,
+                Bucket=bucket,
+            )
             expect(
                 403,
                 "AccessDenied",
@@ -191,6 +243,26 @@ def standalone():
             client.delete_bucket(Bucket=bucket)
             client.create_bucket(Bucket=bucket)
             assert configuration(client, bucket) == DEFAULTS
+        # Simulate a legacy volume offline. The API refuses wildcard grants,
+        # but an operator must still be able to diagnose one after a restore.
+        document = json.loads(policy(bucket))
+        document["Statement"][0]["Condition"] = {
+            "Bool": {"aws:SecureTransport": "true"}
+        }
+        Path(data, bucket, ".policy").write_text(json.dumps(document))
+        with server(data) as (client, _):
+            assert (
+                client.get_bucket_policy_status(Bucket=bucket)["PolicyStatus"][
+                    "IsPublic"
+                ]
+                is True
+            )
+            expect(403, "AccessDenied", client.list_objects_v2, Bucket=bucket)
+            client.delete_bucket_policy(Bucket=bucket)
+            assert client.list_objects_v2(Bucket=bucket)["KeyCount"] == 0
+    print(
+        "Signed policy status: private grants, wildcard denials, missing and restored public policies passed"
+    )
     print(
         "Public Access Block defaults, policy and ACL enforcement, restart and deletion passed"
     )

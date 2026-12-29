@@ -937,10 +937,13 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             etag = s3.upload_part(**upload, PartNumber=1, Body=b"after")["ETag"]
             bucket_token = first_page(s3)
+            access_block.install_private_policy(s3, bucket)
             print("Pausing leader", leader, flush=True)
             with pause(leader):
                 new = ready(s3, leader)
                 print("New leader", new, flush=True)
+                access_block.private_status(clients[b], bucket)
+                access_block.deny_status(s3, bucket)
                 access_block.enforced(s3, bucket)
                 resume(clients[b], bucket_token)
                 print(
@@ -981,6 +984,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 access_block.expect(
                     503,
                     "ServiceUnavailable",
+                    clients[new].get_bucket_policy_status,
+                    Bucket=bucket,
+                )
+                access_block.expect(
+                    503,
+                    "ServiceUnavailable",
                     clients[new].delete_public_access_block,
                     Bucket=bucket,
                 )
@@ -1015,6 +1024,17 @@ with tempfile.TemporaryDirectory() as tmp:
         with connect("storage-0") as s3:
             ready(s3)
             preflight(s3, bucket)
+            access_block.expect(
+                403, "AccessDenied", s3.get_bucket_policy_status, Bucket=bucket
+            )
+            s3.delete_bucket_policy(Bucket=bucket)
+            access_block.expect(
+                404, "NoSuchBucketPolicy", s3.get_bucket_policy_status, Bucket=bucket
+            )
+            print(
+                "HA policy status: private grant, wildcard deny, failover, restart and deletion passed",
+                flush=True,
+            )
             access_block.enforced(s3, bucket)
             s3.delete_public_access_block(Bucket=bucket)
             access_block.absent(s3, bucket)

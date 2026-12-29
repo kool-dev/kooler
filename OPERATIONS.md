@@ -161,6 +161,17 @@ requests, including presigned requests. Local administrative commands and
 scheduled lifecycle operations run with filesystem privileges. Policy
 documents are limited to 20 KiB and must be configured independently on peers.
 
+On `main`, `aws --endpoint-url http://localhost:9000 s3api get-bucket-policy-status --bucket example`
+requires `s3:GetBucketPolicyStatus` on the bucket. You can grant this
+permission without granting access to the policy document. Named grants
+and wildcard denials return `IsPublic: false`. A missing policy returns
+`404 NoSuchBucketPolicy`. Ceph returns `false` for that case.
+
+Kooler rejects wildcard grants on policy writes. If a restored volume
+contains one, the status reports `IsPublic: true` even when the statement's
+TLS condition does not match the current connection. Data access stays
+blocked until the primary credential replaces or deletes that policy.
+
 Enable Object Lock at bucket creation or on a bucket with versioning enabled.
 Enabling it prevents suspension of versioning. A bucket default covers new
 object versions, including copies and completed uploads, unless the request
