@@ -5,8 +5,8 @@ as a highly available Kubernetes cluster. Keep standalone setup independent
 of cluster services. Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
-deletes and matching request IDs. **Next:** test mixed date and ETag conditions,
-response headers and error details. HA remains experimental.
+requests, owner checks and lifecycle expiration headers. **Next:** test malformed
+dates and digests and measure standalone resource use. HA remains experimental.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -27,8 +27,8 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
-- [x] Pass 266 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
-  and 14 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
+- [x] Pass 275 [selected Ceph cases](tests/ceph.txt), including 39 Object Lock
+  and 18 lifecycle cases. Verify JavaScript and Go SDKs, Laravel Flysystem,
   Terraform state locking and rclone with [client tests](tests/clients.py).
 - [x] Test bucket defaults, retention bypass permissions, legal holds and
   [standalone lifecycle expiration](tests/lifecycle_test.py).
@@ -44,7 +44,10 @@ tag identifies a build; production readiness requires the checks below.
   119 SDK operations with [a model comparison](tests/compatibility_test.py).
 - [x] Add 40 upstream regression cases. Fix missing-key responses, bare ETags,
   request IDs and single, batch and version-specific delete conditions.
-- [ ] Close those gaps with upstream cases and SDK regressions. Track
+- [x] Add nine upstream cases and [signed SDK tests](tests/headers_test.py)
+  for mixed validators, copy and destination owner checks, expiration dates,
+  combined tag filters and unsatisfiable byte ranges.
+- [ ] Test malformed date and digest responses with upstream cases and SDK regressions. Track
   unsupported features explicitly, including KMS, SSE-C and broader IAM.
 
 ## 3. Lightweight Blood implementation

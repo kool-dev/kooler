@@ -336,6 +336,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
                     sync_dir(dir)?
                 }
                 let reply = completion_xml(bucket,meta)
+                reply = with_expiration(move reply,dir,meta)
                 if meta.version != "null" { reply = reply.with_header("x-amz-version-id", meta.version) }
                 if meta.encrypted { reply = reply.with_header("x-amz-server-side-encryption", "AES256") }
                 return reply

@@ -1,11 +1,15 @@
 namespace kooler
 
+fn canonical_owner() -> str {
+    std.enc.hex_32(std.crypto.sha256("kooler:owner"))
+}
+
 fn owner_xml() -> str {
-    "<Owner><ID>${std.enc.hex_32(std.crypto.sha256("kooler:owner"))}</ID><DisplayName>kooler</DisplayName></Owner>"
+    "<Owner><ID>${canonical_owner()}</ID><DisplayName>kooler</DisplayName></Owner>"
 }
 
 fn private_acl() -> http.Response {
-    let id = std.enc.hex_32(std.crypto.sha256("kooler:owner"))
+    let id = canonical_owner()
     xml("<AccessControlPolicy xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">${owner_xml()}<AccessControlList><Grant><Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"CanonicalUser\"><ID>$id</ID><DisplayName>kooler</DisplayName></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>")
 }
 

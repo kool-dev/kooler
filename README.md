@@ -158,6 +158,12 @@ Migrating from the 0.5.0 HA format requires fresh claims.
 
 ## Configuration
 
+On `main`, set `KOOLER_OWNER_ID` to a unique account ID for each deployment
+if clients send `ExpectedBucketOwner` or `ExpectedSourceBucketOwner`. Use
+the same value on all voters. By default, Kooler checks against the canonical
+owner ID returned by `ListBuckets`, which is shared across installations.
+The `0.9.0` image does not enforce these checks.
+
 Pass these settings as environment variables. The image sets `KOOLER_DATA=/data`
 and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 
@@ -329,7 +335,7 @@ uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
 composer install --working-dir=tests/php --no-plugins --no-scripts
 uv run --with boto3 python tests/clients.py go php rclone terraform
 # Set S3_TESTS to the Ceph s3-tests checkout pinned in .github/workflows/conformance.yml
-uv run --with boto3 python tests/clients.py ceph  # 266 selected cases, tests/ceph.txt
+uv run --with boto3 python tests/clients.py ceph  # 275 selected cases, tests/ceph.txt
 ```
 
 The suite uses temporary storage, credentials and local ports. It exercises

@@ -184,13 +184,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, transfer: Tran
     meta.index_size = 0
     meta.index_sha256 = ""
     if length < meta.size { return error_response(500, "InternalError") }
-    if req.header("x-amz-copy-source-if-match") is .Some(expected) {
-        if !etag_matches(expected,meta.etag) { return error_response(412, "PreconditionFailed") }
-    }
-    if req.header("x-amz-copy-source-if-none-match") is .Some(excluded) {
-        if etag_matches(excluded,meta.etag) { return error_response(412, "PreconditionFailed") }
-    }
-    if date_condition(req, meta, "x-amz-copy-source-")? != 200 { return error_response(412, "PreconditionFailed") }
+    if read_condition(req,meta,"x-amz-copy-source-")? != 200 { return error_response(412,"PreconditionFailed") }
     let (start_at, end_at) = if req.header("x-amz-copy-source-range") is .Some(spec) {
         if !part || !spec.starts_with("bytes=") { return error_response(400, "InvalidArgument") }
         let limits = spec[6..spec.len()].clone().split("-")
@@ -238,14 +232,33 @@ fn etag_matches(value: str, etag: str) -> bool {
     value=="*" || value==etag || (!value.is_empty() && "\"$value\""==etag)
 }
 
-fn date_condition(req: http.Request, meta: Metadata, prefix: str) -> u16 fails { std.Malformed } {
+// Stored ETags contain only hex digits and an optional part count. Weak
+// validators can satisfy If-None-Match, never If-Match.
+fn read_etag(value: str, etag: str, weak: bool) -> bool {
+    if value.trim()=="*" { return true }
+    for item in value.split(",") {
+        let tag = item.trim()
+        if tag.starts_with("W/") {
+            if weak && tag[2..tag.len()]==etag { return true }
+        } else if tag!="*" && etag_matches(tag,etag) { return true }
+    }
+    false
+}
+
+// Evaluate both preconditions in HTTP order. Each ETag header supersedes
+// only its corresponding date. Copy sources map either failure to 412.
+fn read_condition(req: http.Request, meta: Metadata, prefix: str) -> u16 fails { std.Malformed } {
     let seconds = std.time.parse_rfc3339(meta.modified)?.ns / 1000000000
-    if req.header("${prefix}if-match").is_none() {
+    if req.header("${prefix}if-match") is .Some(expected) {
+        if !read_etag(expected,meta.etag,false) { return 412 }
+    } else {
         if http.parse_date(req.header("${prefix}if-unmodified-since") ?? "") is .Some(date) {
             if seconds > date.ns / 1000000000 { return 412 }
         }
     }
-    if req.header("${prefix}if-none-match").is_none() {
+    if req.header("${prefix}if-none-match") is .Some(excluded) {
+        if read_etag(excluded,meta.etag,true) { return 304 }
+    } else {
         if http.parse_date(req.header("${prefix}if-modified-since") ?? "") is .Some(date) {
             if seconds <= date.ns / 1000000000 { return 304 }
         }
@@ -285,27 +298,26 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         }
         exists = false
     }
-    if req.header("if-match") is .Some(expected) {
-        if !exists { return error_response(404,"NoSuchKey") }
-        if !etag_matches(expected,metadata(path)?.etag) { return error_response(412, "PreconditionFailed") }
-    }
-    if req.header("if-none-match") is .Some(excluded) {
-        if exists && etag_matches(excluded,metadata(path)?.etag) {
-            if method == .Get || method == .Head { return http.Response.empty(304).with_header("ETag", metadata(path)?.etag) }
-            return error_response(412, "PreconditionFailed")
-        }
-    }
     if method == .Put {
+        if req.header("if-match") is .Some(expected) {
+            if !exists { return error_response(404,"NoSuchKey") }
+            if !etag_matches(expected,metadata(path)?.etag) { return error_response(412,"PreconditionFailed") }
+        }
+        if req.header("if-none-match") is .Some(excluded) {
+            if exists && etag_matches(excluded,metadata(path)?.etag) { return error_response(412,"PreconditionFailed") }
+        }
         if req.header("x-amz-copy-source").is_some() { return copy_object(req, base, path, key, transfer, false)? }
         return put_object(req, path, key, transfer,params)?
     }
     if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
     if !exists { return error_response(404, "NoSuchKey") }
     let meta = metadata(path)?
-    let condition = date_condition(req, meta, "")?
-    if condition == 304 { return http.Response.empty(304).with_header("ETag", meta.etag) }
-    if condition == 412 { return error_response(412, "PreconditionFailed") }
+    let condition = read_condition(req, meta, "")?
     let date = std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
+    if condition == 304 {
+        return http.Response.empty(304).with_header("ETag",meta.etag).with_header("Last-Modified",date[6..35].clone())
+    }
+    if condition == 412 { return error_response(412, "PreconditionFailed") }
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
     if meta.key != key || length < meta.size { return error_response(500, "InternalError") }
     if params.contains("attributes") { return attributes(req,path,meta,date[6..35].clone())? }
@@ -315,7 +327,9 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     let part_algorithm = ""
     let part_checksum = ""
     let (a, b) = if range is .Some(spec) {
-        let .Some(bounds) = byte_range(spec, meta.size) else { return error_response(416, "InvalidRange") }
+        let .Some(bounds) = byte_range(spec, meta.size) else {
+            return error_response(416,"InvalidRange").with_header("Content-Range","bytes */${meta.size}")
+        }
         bounds
     } else if params.lookup("partNumber") is .Some(raw) {
         let number = std.num.parse_u64(raw) ?? 0
@@ -342,6 +356,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         transfer.length = b-a
     }
     let response = http.Response { status, content_type: meta.media.clone(), headers: "", body: .SizedEmpty(b-a) }
+    if path.ends_with(".obj") { response = with_expiration(move response,dir,meta) }
     if meta.encrypted { response = response.with_header("x-amz-server-side-encryption", "AES256") }
     if meta.version != "null" || params.contains("versionId") { response = response.with_header("x-amz-version-id", meta.version) }
     if meta.tags.len() > 0 { response = response.with_header("x-amz-tagging-count", "${meta.tags.len()}") }

@@ -163,6 +163,7 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
         fail std.sys.io(.Invalid, "catalog update")
     }
     let response = http.Response.empty(200).with_header("ETag", meta.etag)
+    if path.ends_with(".obj") { response = with_expiration(move response,folder,meta) }
     if meta.version != "null" { response = response.with_header("x-amz-version-id", meta.version) }
     if meta.encrypted { response = response.with_header("x-amz-server-side-encryption", "AES256") }
     response

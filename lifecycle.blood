@@ -1,6 +1,7 @@
 namespace kooler
 
 struct Expiry {
+    id: str = ""
     prefix: str = ""
     days: u64 = 0
     abort_days: u64 = 0
@@ -8,8 +9,7 @@ struct Expiry {
     marker: bool = false
     noncurrent: u64 = 0
     keep: u64 = 0
-    tag: str = ""
-    value: str = ""
+    tags: Map<str,str> = Map.new<str,str>()
     above: Option<u64> = .None
     below: Option<u64> = .None
     enabled: bool = false
@@ -21,16 +21,21 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
     let rule = Expiry {}
     let seen = Set.new<str>()
     let ids = Set.new<str>()
+    let tag_key: Option<str> = .None
+    let tag_value: Option<str> = .None
     for field in fields {
         if field.name == "LifecycleConfiguration" { continue }
         if field.name == "LifecycleConfiguration/Rule" {
             let expiration = seen.contains("Expiration/Days") || rule.date.is_some() || seen.contains("Expiration/ExpiredObjectDeleteMarker")
-            let tag = seen.contains("Filter/Tag")
+            let tag = rule.tags.len()>0
+            let combined = seen.contains("Filter/And")
             let size = rule.above.is_some() || rule.below.is_some()
             if !seen.contains("Status") || (!expiration && rule.abort_days==0 && rule.noncurrent==0) ||
                 (seen.contains("Filter") && seen.contains("Prefix")) ||
+                (combined && (seen.contains("Filter/Tag") || seen.contains("Filter/Prefix") ||
+                    size || !tag || (rule.tags.len()<2 && !seen.contains("Filter/And/Prefix")))) ||
                 (seen.contains("Filter/Prefix") && (tag || size)) ||
-                (tag && (size || rule.tag.is_empty() || !seen.contains("Filter/Tag/Value") ||
+                (tag && (size || rule.tags.len()>10 ||
                     rule.abort_days>0 || seen.contains("Expiration/ExpiredObjectDeleteMarker"))) ||
                 (rule.above.is_some() && rule.below.is_some()) ||
                 (seen.contains("Expiration") != expiration) ||
@@ -49,17 +54,35 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
         let base = "LifecycleConfiguration/Rule/"
         if !field.name.starts_with(base) { fail std.Malformed { at: 0 } }
         let name = field.name[base.len()..field.name.len()].clone()
+        if name=="Filter/Tag/Key" || name=="Filter/And/Tag/Key" {
+            if tag_key.is_some() || field.value.is_empty() { fail std.Malformed { at:0 } }
+            tag_key = .Some(field.value.clone())
+            continue
+        }
+        if name=="Filter/Tag/Value" || name=="Filter/And/Tag/Value" {
+            if tag_value.is_some() { fail std.Malformed { at:0 } }
+            tag_value = .Some(field.value.clone())
+            continue
+        }
+        if name=="Filter/Tag" || name=="Filter/And/Tag" {
+            let .Some(key) = tag_key else { fail std.Malformed { at:0 } }
+            let .Some(value) = tag_value else { fail std.Malformed { at:0 } }
+            if !field.value.trim().is_empty() || rule.tags.contains(key) { fail std.Malformed { at:0 } }
+            rule.tags.insert(key.clone(),value.clone())
+            tag_key = .None
+            tag_value = .None
+            if name=="Filter/And/Tag" { continue }
+        }
         if !seen.insert(name.clone()) { fail std.Malformed { at: 0 } }
         if name == "Status" {
             if field.value != "Enabled" && field.value != "Disabled" { fail std.Malformed { at: 0 } }
             rule.enabled = field.value == "Enabled"
         } else if name == "ID" {
             if field.value.len() > 255 || !ids.insert(field.value.clone()) { fail std.Malformed { at: 0 } }
-        } else if name == "Filter/Prefix" || name == "Prefix" {
+            rule.id = field.value.clone()
+        } else if name == "Filter/Prefix" || name == "Prefix" || name=="Filter/And/Prefix" {
             rule.prefix = field.value.clone()
-        } else if name == "Filter/Tag/Key" { rule.tag = field.value.clone() }
-        else if name == "Filter/Tag/Value" { rule.value = field.value.clone() }
-        else if name == "Filter/ObjectSizeGreaterThan" || name == "Filter/ObjectSizeLessThan" {
+        } else if name == "Filter/ObjectSizeGreaterThan" || name == "Filter/ObjectSizeLessThan" {
             let .Some(size) = (try std.num.parse_u64(field.value)).ok() else { fail std.Malformed { at:0 } }
             if name.ends_with("GreaterThan") { rule.above = .Some(size) } else { rule.below = .Some(size) }
         } else if name == "Expiration/Date" {
@@ -79,7 +102,7 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
             if name == "Expiration/Days" { rule.days = days }
             else if name=="NoncurrentVersionExpiration/NoncurrentDays" { rule.noncurrent = days }
             else { rule.abort_days = days }
-        } else if (name != "Filter" && name != "Filter/Tag" && name!="NoncurrentVersionExpiration" &&
+        } else if (name != "Filter" && name != "Filter/Tag" && name!="Filter/And" && name!="NoncurrentVersionExpiration" &&
             name != "Expiration" && name != "AbortIncompleteMultipartUpload") ||
             !field.value.trim().is_empty() { fail std.Malformed { at: 0 } }
     }
@@ -124,13 +147,45 @@ fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, s
 
 fn expiry_matches(rule: Expiry, meta: Metadata) -> bool {
     if !rule.enabled || !meta.key.starts_with(rule.prefix) { return false }
-    if !rule.tag.is_empty() {
-        let .Some(value) = meta.tags.lookup(rule.tag) else { return false }
-        if value!=rule.value { return false }
+    for key in rule.tags.keys_view() {
+        if meta.tags.lookup(key)!=rule.tags.lookup(key) { return false }
     }
     if rule.above is .Some(size) { if meta.size<=size { return false } }
     if rule.below is .Some(size) { if meta.size>=size { return false } }
     true
+}
+
+fn expiry_day(rule: Expiry, created: i64) -> i64 {
+    if rule.days>0 { return created+rule.days.to_i64()+1 }
+    rule.date ?? std.i64.MAX
+}
+
+// Derive the header from current rules, including tag changes after upload.
+// A failed lookup must not turn an already committed write into a failure.
+fn expiration_header(dir: str, meta: Metadata) -> str needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed } {
+    let path = "$dir/.lifecycle"
+    if meta.deleted || !std.sys.Fs.exists(path)? { return "" }
+    let rules = expiry_rules(elements(std.sys.Fs.read_text(path)?,"LifecycleConfiguration")?)?
+    let created = std.time.parse_rfc3339(meta.modified)?.ns / 86400000000000
+    let first = std.i64.MAX
+    let id = ""
+    for rule in rules {
+        let day = expiry_day(rule,created)
+        if day<first && expiry_matches(rule,meta) {
+            first = day
+            id = rule.id.clone()
+        }
+    }
+    if first>std.i64.MAX/86400000000000 || first<std.i64.MIN/86400000000000 { return "" }
+    let date = std.text.from_utf8_slice(http.date_header(std.time.Timestamp { ns:first*86400000000000 }))?
+    "expiry-date=\"${date[6..35]}\", rule-id=\"${encode(id)}\""
+}
+
+fn with_expiration(move response: http.Response, dir: str, meta: Metadata) -> http.Response needs { std.sys.Fs } {
+    let value = expiration_header(dir,meta) ?? ""
+    if value.is_empty() { return response }
+    response.with_header("x-amz-expiration",value)
 }
 
 // The immediately newer generation establishes when an archived version
@@ -209,7 +264,7 @@ fn run_expiry() needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, N
                     std.sys.Fs.remove_tree(path)?
                     sync_dir(dir)?
                 } else {
-                    let due = (rule.days>0 && today>created+rule.days.to_i64()) || today>=(rule.date ?? std.i64.MAX)
+                    let due = today>=expiry_day(rule,created)
                     if meta.deleted {
                         if !versioned || (!rule.marker && !due) { continue }
                         let archive = history(dir,meta.key)

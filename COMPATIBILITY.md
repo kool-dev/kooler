@@ -81,7 +81,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketLifecycle | Partial | Legacy view of the stored rule document. |
 | PutBucketLifecycle | Partial | Legacy prefix rules share the lifecycle parser. |
 | GetBucketLifecycleConfiguration | Partial | Returns the stored document. No generated rule IDs. |
-| PutBucketLifecycleConfiguration | Partial | Single prefix, tag or size filter. No transitions. HA stores rules; only standalone maintenance runs them. |
+| PutBucketLifecycleConfiguration | Partial | Prefix, tag, size, or multiple tags with an optional prefix. No transitions. HA reports expiration dates; only standalone maintenance runs the rules. |
 | DeleteBucketLifecycle | Core | Idempotent removal. |
 
 ## Other SDK operations
@@ -165,11 +165,11 @@ Passing those cases does not imply support for directory buckets.
 
 | Area | Covered | Still missing or unverified |
 | --- | --- | --- |
-| Conditional reads | GET date and ETag checks, 304 responses, copy source ETags | Multiple ETags, weak validators, mixed date/ETag precedence across HEAD and copy |
+| Conditional reads | [GET, HEAD and copy precedence](tests/headers_test.py), ETag lists, weak validators, 304 metadata | Repeated validator headers and quoted commas |
 | Conditional writes | Quoted and bare ETags, `*`, absent keys, delete markers, multipart completion | Competing conditional completions during leader loss |
 | Conditional deletes | Current and explicit versions, size, time and ETag; [mixed quiet batches](tests/version_test.py) | Concurrent replacement during conditional batch deletes |
-| Headers | Empty and replaced metadata, response overrides, request ID matches error XML | Lifecycle `x-amz-expiration`, `x-amz-expected-bucket-owner`, duplicate override headers |
-| Errors | Missing key with `If-Match` returns 404; stale values return 412; failed batch entries report errors individually | More specific XML messages, malformed date and digest errors, `Content-Range` on 416 |
+| Headers | Metadata, response overrides, matching request IDs, [expiration and owner checks](tests/headers_test.py) | Duplicate override headers and presigned owner checks across SDKs |
+| Errors | Missing key with `If-Match` returns 404; stale values return 412; per-entry batch errors; `Content-Range` on 416 | Malformed date and digest errors, XML messages for less common codes |
 | Pagination | [Paired upload markers](tests/system_test.py), grouped keys, [part attributes](tests/checksum_test.py) | Listing during concurrent abort and completion with mixed legacy IDs |
 
 Run `make test` for the SDK and matrix checks. To run Ceph, set `S3_TESTS`

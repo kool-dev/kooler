@@ -1,6 +1,7 @@
 namespace kooler
 
 fn version_header(move reply: http.Response, saved: http.Response) -> http.Response {
+    if saved.header("x-amz-expiration") is .Some(value) { reply = reply.with_header("x-amz-expiration",value) }
     if saved.header("x-amz-server-side-encryption") is .Some(mode) {
         reply = reply.with_header("x-amz-server-side-encryption", mode)
     }

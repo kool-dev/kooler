@@ -305,6 +305,12 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         audit_request(req, bucket, target, "", 403, 0, 0)
         return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
     }
+    // All buckets belong to one installation, including both ends of a
+    // local copy. Check before staging a body or acknowledging Expect.
+    if !expected_owner(req,params) {
+        audit_request(req,bucket,target,ctx.access,403,0,0)
+        return send_reply(peer,error_response(403,"AccessDenied"),head_only)?
+    }
     let transfer = Transfer { stage: stage.clone(), access: ctx.access.clone() }
     let object_request = valid_bucket(bucket) && target.len() > bucket.len()+2
     let stream = head.method == .Put && object_request && req.header("x-amz-copy-source").is_none() &&

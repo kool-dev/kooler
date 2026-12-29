@@ -161,8 +161,12 @@ a delete marker. Noncurrent expiration counts days from the immediately newer
 version and can preserve the newest 1–100 noncurrent versions. Removing an
 intermediate version can delay expiration. Incomplete uploads support
 DaysAfterInitiation. Tag filters cannot abort uploads or target orphan markers.
-Scheduled expiration skips protected versions. Combined filters and storage
-class transitions are unsupported. HA persists the rules without running
+On `main`, `And` can combine multiple tags or a prefix and one or more tags.
+Every predicate must match. Size bounds still require a separate filter.
+`x-amz-expiration` reports the earliest matching current-object expiration
+in UTC. The date indicates eligibility for cleanup. Scheduled expiration
+skips protected versions. Storage class transitions are unsupported.
+HA persists the rules and reports dates without running
 maintenance. Maintenance exits
 on error; monitor its exit status and schedule scans outside peak traffic.
 
