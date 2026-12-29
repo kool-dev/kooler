@@ -10,6 +10,7 @@ test: build
 	uv run --with boto3 python tests/system_test.py
 	uv run --with boto3 python tests/engine_test.py
 	uv run --with boto3 python tests/replica_test.py
+	uv run --with boto3 python tests/repair_test.py
 	uv run --with boto3 python tests/version_test.py
 	uv run --with boto3 --with requests python tests/post_test.py
 	uv run --with boto3 python tests/lifecycle_test.py

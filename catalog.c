@@ -8,6 +8,7 @@
 
 static sqlite3 *db;
 static sqlite3_stmt *cursor;
+static sqlite3 *inventory;
 static sqlite3_int64 quota;
 
 static int exec(const char *sql) {
@@ -29,6 +30,30 @@ static int finish(sqlite3_stmt *s) {
 void ko_end_scan(void) {
     sqlite3_finalize(cursor);
     cursor = NULL;
+    if (inventory) {
+        sqlite3_close(inventory);
+        inventory = NULL;
+    }
+}
+
+// Verification and backup may run alongside the server or maintenance.
+// Use a separate read-only snapshot and never create a missing catalog.
+int ko_inventory(const char *filename, size_t n) {
+    ko_end_scan();
+    char *path = strndup(filename,n);
+    if (!path) return 0;
+    int rc = sqlite3_open_v2(path,&inventory,SQLITE_OPEN_READONLY,NULL);
+    free(path);
+    if (rc != SQLITE_OK) return 0;
+    sqlite3_busy_timeout(inventory,30000);
+    if (sqlite3_exec(inventory,"PRAGMA trusted_schema=OFF; BEGIN",NULL,NULL,NULL) != SQLITE_OK) return 0;
+    sqlite3_stmt *s;
+    if (sqlite3_prepare_v2(inventory,"SELECT NOT EXISTS(SELECT 1 FROM pending) AND "
+                            "(SELECT quick_check FROM pragma_quick_check LIMIT 1)='ok'",-1,&s,NULL) != SQLITE_OK) return 0;
+    int clean = sqlite3_step(s) == SQLITE_ROW && sqlite3_column_int(s,0);
+    sqlite3_finalize(s);
+    return clean && sqlite3_prepare_v2(inventory,
+        "SELECT bucket||char(10)||meta FROM objects ORDER BY bucket,key",-1,&cursor,NULL) == SQLITE_OK;
 }
 void ko_catalog_close(void) {
     ko_end_scan();
@@ -51,6 +76,8 @@ int ko_catalog(const char *filename, size_t n, uint64_t max_bytes, int setup) {
               "CREATE TABLE IF NOT EXISTS pending(bucket TEXT,key TEXT,growth INTEGER NOT NULL,PRIMARY KEY(bucket,key)) WITHOUT ROWID;"
               "CREATE TABLE IF NOT EXISTS usage(bucket TEXT PRIMARY KEY,bytes INTEGER NOT NULL);"
               "CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,bucket TEXT,key TEXT,UNIQUE(bucket,key));"
+              "CREATE TABLE IF NOT EXISTS receipts(bucket TEXT,key TEXT,peer TEXT,"
+              "PRIMARY KEY(bucket,key,peer)) WITHOUT ROWID;"
               "CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY);"))
         return -1;
     sqlite3_stmt *s;
@@ -63,7 +90,8 @@ int ko_rebuild(int start) {
     if (start)
         return exec("BEGIN IMMEDIATE; DELETE FROM objects; DELETE FROM usage;");
     // A crash can leave a published rename without a matching replication event.
-    return exec("INSERT OR REPLACE INTO queue(bucket,key) SELECT bucket,key FROM pending;"
+    return exec("DELETE FROM receipts WHERE (bucket,key) IN (SELECT bucket,key FROM pending);"
+                "INSERT OR REPLACE INTO queue(bucket,key) SELECT bucket,key FROM pending;"
                 "DELETE FROM pending; PRAGMA user_version=1; COMMIT;");
 }
 
@@ -112,6 +140,9 @@ int ko_record(const char *b, size_t bn, const char *k, size_t kn,
     if (!prepare(&s, "DELETE FROM pending WHERE bucket=?1 AND key=?2")) goto fail;
     text(s,1,b,bn); text(s,2,k,kn);
     if (!finish(s)) goto fail;
+    if (!prepare(&s, "DELETE FROM receipts WHERE bucket=?1 AND key=?2")) goto fail;
+    text(s,1,b,bn); text(s,2,k,kn);
+    if (!finish(s)) goto fail;
     if (!prepare(&s, "INSERT OR REPLACE INTO queue(bucket,key) VALUES(?1,?2)")) goto fail;
     text(s,1,b,bn); text(s,2,k,kn);
     if (!finish(s) || !exec("COMMIT")) goto fail;
@@ -155,13 +186,22 @@ uint64_t ko_free(int fd) {
 int ko_seed(const char *id, size_t n) {
     sqlite3_stmt *s;
     if (!exec("BEGIN IMMEDIATE")) return 0;
-    if (!prepare(&s, "DELETE FROM destinations WHERE id<>?1")) goto fail;
+    if (!prepare(&s, "DELETE FROM destinations WHERE id NOT IN (SELECT value FROM json_each(?1))")) goto fail;
     text(s,1,id,n);
     if (!finish(s)) goto fail;
-    if (!prepare(&s, "INSERT OR IGNORE INTO destinations VALUES(?1)")) goto fail;
+    if (sqlite3_changes(db)) {
+        if (!prepare(&s, "DELETE FROM receipts WHERE peer NOT IN (SELECT value FROM json_each(?1))")) goto fail;
+        text(s,1,id,n);
+        if (!finish(s)) goto fail;
+    }
+    if (!prepare(&s, "INSERT OR IGNORE INTO destinations SELECT value FROM json_each(?1)")) goto fail;
     text(s,1,id,n);
     if (!finish(s)) goto fail;
-    if ((sqlite3_changes(db) || getenv("KOOLER_RESYNC")) &&
+    int added = sqlite3_changes(db);
+    const char *reset = getenv("KOOLER_RESYNC");
+    int resync = reset && !strcmp(reset,"1");
+    if (resync && !exec("DELETE FROM receipts")) goto fail;
+    if ((added || resync) &&
         !exec("INSERT OR IGNORE INTO queue(bucket,key) SELECT bucket,key FROM objects")) goto fail;
     if (exec("COMMIT")) return 1;
 fail:
@@ -178,9 +218,18 @@ int ko_changes(uint64_t after, char *out, size_t cap) {
 }
 int ko_ack(uint64_t seq) {
     sqlite3_stmt *s;
-    if (!prepare(&s, "DELETE FROM queue WHERE seq=?1")) return 0;
+    if (!exec("BEGIN IMMEDIATE")) return 0;
+    if (!prepare(&s, "DELETE FROM receipts WHERE (bucket,key) IN "
+                     "(SELECT bucket,key FROM queue q WHERE seq=?1 AND NOT EXISTS "
+                     "(SELECT 1 FROM objects o WHERE o.bucket=q.bucket AND o.key=q.key))")) goto fail;
     sqlite3_bind_int64(s,1,seq);
-    return finish(s);
+    if (!finish(s)) goto fail;
+    if (!prepare(&s, "DELETE FROM queue WHERE seq=?1")) goto fail;
+    sqlite3_bind_int64(s,1,seq);
+    if (finish(s) && exec("COMMIT")) return 1;
+fail:
+    exec("ROLLBACK");
+    return 0;
 }
 int64_t ko_backlog(void) {
     sqlite3_stmt *s;
@@ -190,9 +239,30 @@ int64_t ko_backlog(void) {
     return n;
 }
 
-int ko_ack_key(const char *b,size_t bn,const char *k,size_t kn) {
+int64_t ko_sequence(const char *b,size_t bn,const char *k,size_t kn) {
     sqlite3_stmt *s;
-    if (!prepare(&s,"DELETE FROM queue WHERE bucket=?1 AND key=?2")) return 0;
+    if (!prepare(&s,"SELECT seq FROM queue WHERE bucket=?1 AND key=?2")) return -1;
     text(s,1,b,bn); text(s,2,k,kn);
+    int rc = sqlite3_step(s);
+    int64_t seq = rc == SQLITE_ROW ? sqlite3_column_int64(s,0) : (rc == SQLITE_DONE ? 0 : -1);
+    sqlite3_finalize(s);
+    return seq;
+}
+
+// A newer write may replace the queue entry during network I/O. A receipt
+// must only be attached to the exact generation sent to this destination.
+int ko_receipt(uint64_t seq,const char *id,size_t n,int store) {
+    sqlite3_stmt *s;
+    if (!prepare(&s,store ?
+        "INSERT OR IGNORE INTO receipts SELECT bucket,key,?2 FROM queue WHERE seq=?1" :
+        "SELECT EXISTS(SELECT 1 FROM queue JOIN receipts USING(bucket,key) WHERE seq=?1 AND peer=?2)"))
+        return -1;
+    sqlite3_bind_int64(s,1,seq);
+    text(s,2,id,n);
+    if (!store) {
+        int found = sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_int(s,0) : -1;
+        sqlite3_finalize(s);
+        return found;
+    }
     return finish(s);
 }

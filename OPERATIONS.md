@@ -175,7 +175,13 @@ Supply it through a secret manager. Use `KOOLER_PEER_CA` for a private CA.
 Use dedicated targets with no other writers. Never configure circular peers.
 Start `kooler replicate` separately against the primary data directory after
 initialization. `--once` drains one pass and exits nonzero on failed delivery.
-New peer sets trigger a backfill. `KOOLER_RESYNC=1 kooler replicate --once`
+The sender persists a receipt for each successful destination and current
+key. A peer outage or change in peer order does not force healthy destinations
+to receive the same write again. New URLs trigger a backfill. Delivery is
+at least once: a lost acknowledgement or process crash between delivery and
+receipt persistence can create a duplicate destination version. Treat a
+replacement node using an old URL as empty and force a resync.
+`KOOLER_RESYNC=1 kooler replicate --once`
 replays every current object, overwriting matching destination keys.
 The queue coalesces changes by key, including deletions; it is populated even
 without a sender. Watch `kooler_replication_pending` on the primary.
@@ -232,8 +238,9 @@ automatic failover, erasure coding or split-brain protection.
    backlog. If the old primary is unreachable, isolate it externally before
    promoting another node. A network partition alone cannot prove it is off.
 2. Run `kooler verify` on the replica. Compare the inventory with the last
-   successful replication pass and an independent backup. Verification
-   checks existing payloads; it cannot detect a missing object by itself.
+   successful replication pass and an independent backup. Verification checks
+   existing payloads and compares current keys against the local catalog if
+   present. It cannot identify writes that never reached this replica.
 3. Update client endpoints and credentials. Regenerate presigned URLs
    because they include the old host.
 4. Rebuild the old primary from the new authority into a clean directory.
@@ -245,6 +252,24 @@ Maintain separate versioned backups. Quiesce writes and snapshot the whole
 data filesystem, or stop the server before copying it. Restore to a new
 directory and verify before changing endpoints. A mirrored accidental
 deletion or a damaged object requires an independent backup.
+
+### Recovering from local disk damage
+
+Preserve the data directory, SQLite database and WAL before attempting repair.
+**Do not run `reindex` first**: rebuilding from disk discards the catalog
+records needed to discover missing payloads. Stop the primary, sender and
+maintenance processes. With `KOOLER_PEERS` and any local encryption key set,
+run `kooler repair`. This reads the existing catalog in a transaction and
+checks each current object. For missing or unreadable payloads, it stages
+replica bytes, checks size and SHA-256 against the primary catalog, restores
+the primary metadata and version ID, and syncs before atomic replacement.
+Each repaired object commits independently. A nonzero exit may follow some
+successful repairs. Run `kooler verify` before restoring traffic.
+
+Repair requires a trusted, consistent catalog. It refuses unfinished catalog
+transactions and conflicting readable generations. Restore an independent
+backup for damaged history, deleted buckets, missing catalog records, legacy
+objects without SHA-256 or cases where every peer has different bytes.
 
 ## Release gates
 

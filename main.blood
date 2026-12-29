@@ -249,6 +249,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
             else if args[0] != "health" && !args[0].starts_with("--") { check_store_key(root(), false)? }
             if args[0] == "fence" && args.len() == 1 { return set_fence(true)? }
             if args[0] == "encrypt" && args.len() == 1 { return encrypt_store()? }
+            if args[0] == "repair" && args.len() == 1 { return repair()? }
             if args[0] == "unfence" && args.len() == 1 { return set_fence(false)? }
             if args[0] == "backup" && args.len() == 2 { return snapshot(root(), args[1], false)? }
             if args[0] == "restore" && args.len() == 2 { return snapshot(args[1], root(), true)? }
@@ -263,7 +264,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), true)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.3.0\nUsage: kooler [serve | health | stats | verify | reindex | encrypt | fence | unfence]\n  backup PATH | restore PATH\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
+            std.sys.Stdio.write_out("kooler 0.3.0\nUsage: kooler [serve | health | stats | verify | repair | reindex | encrypt | fence | unfence]\n  backup PATH | restore PATH\n  maintain [--once] | replicate [--once]\n  user-list | user-add ACCESS BUCKET read|write [TTL_SECONDS] | user-remove ACCESS\n")?
             if args[0] != "--help" && args[0] != "--version" { fail std.Malformed { at: 0 } }
             return
         }

@@ -8,6 +8,27 @@
 // The replication worker owns its request and reads only the pinned inode.
 struct source { int fd; uint64_t offset, remaining; };
 ssize_t ko_payload_read(int, uint64_t, unsigned char *, size_t);
+int ko_encrypted(void);
+int ko_stage_write(int, const unsigned char *, size_t);
+
+static size_t receive_repair(char *ptr, size_t size, size_t nmemb, void *ctx) {
+    struct source *dst = ctx;
+    size_t n = size * nmemb;
+    if (n > dst->remaining) return 0;
+    if (ko_encrypted()) {
+        if (!ko_stage_write(dst->fd, (unsigned char *)ptr, n)) return 0;
+    } else {
+        size_t done = 0;
+        while (done < n) {
+            ssize_t written = write(dst->fd, ptr+done, n-done);
+            if (written < 0 && errno == EINTR) continue;
+            if (written <= 0) return 0;
+            done += written;
+        }
+    }
+    dst->remaining -= n;
+    return n;
+}
 static size_t pull(char *ptr, size_t size, size_t nmemb, void *ctx) {
     struct source *src = ctx;
     size_t n = size * nmemb;
@@ -55,6 +76,11 @@ int ko_transfer(const char *method, size_t mn, const char *url, size_t un,
     SET(WRITEFUNCTION,discard_reply);
     SET(NOSIGNAL,1L);
     if (getenv("KOOLER_PEER_CA")) { SET(CAINFO,getenv("KOOLER_PEER_CA")); }
+    if (!strcmp(verb,"GET")) {
+        SET(WRITEFUNCTION,receive_repair);
+        SET(WRITEDATA,&src);
+        SET(FAILONERROR,1L);
+    }
     if (!strcmp(verb,"PUT")) {
         SET(UPLOAD,1L);
         SET(INFILESIZE_LARGE,(curl_off_t)length);
@@ -62,7 +88,7 @@ int ko_transfer(const char *method, size_t mn, const char *url, size_t un,
         SET(READDATA,&src);
     }
     CURLcode result = curl_easy_perform(c);
-    if (result==CURLE_OK)
+    if (result==CURLE_OK && (strcmp(verb,"GET") || !src.remaining))
         curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status);
     else fprintf(stderr, "replica transport: %s\n", error[0] ? error : curl_easy_strerror(result));
 done:

@@ -61,6 +61,7 @@ fn snapshot(source: str, destination: str, restore: bool)
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
     let pending = "$dst.partial"
+    if !restore && std.sys.Fs.exists("$src/.catalog.sqlite")? { let _ = compare_inventory(src, [])? }
     copy_tree(src, pending, 0)?
     inspect_store(true, pending)?
     if !restore { std.sys.write_text("$pending/.snapshot", "kooler-v1\n")? }

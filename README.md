@@ -61,6 +61,7 @@ Optional settings:
 ./kooler health    # probe the running local server and its staging directory
 ./kooler stats     # count committed buckets, objects and payload bytes
 ./kooler verify    # read and verify each committed object; nonzero exit on error
+./kooler repair    # offline recovery of current objects from trusted peers
 ./kooler user-add app example write 3600  # prints credentials; keep output private
 ./kooler user-list
 ./kooler user-remove app

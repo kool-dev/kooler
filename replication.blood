@@ -35,16 +35,38 @@ fn acknowledge(bucket: str, key: str) -> bool
     if quorum == 1 { return true }
     let peers = destinations() ?? []
     if quorum < 2 || quorum > peers.len()+1 { return false }
-    let lock = std.sys.Fs.open("${root()}/.fanout", .ReadWriteCreateNoFollow)?
+    let lock = std.sys.Fs.open(fanout_path(root(), bucket, key), .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
-    let change = Change { bucket: bucket.clone(), key: key.clone(), seq: 0 }
+    let seq = Native.sequence(bucket, key)
+    if seq < 0 { fail std.sys.io(.Invalid, "queue sequence") }
+    let change = Change { bucket: bucket.clone(), key: key.clone(), seq: seq.to_u64() }
     let count = 1u64
     for peer in peers {
-        if deliver(peer, change) ?? false { count += 1 }
+        if send_change(peer, change)? { count += 1 }
     }
-    if count == peers.len()+1 && Native.ack_key(bucket, key) != 1 { return false }
+    if seq > 0 && count == peers.len()+1 && Native.ack(change.seq) != 1 { return false }
     count >= quorum
+}
+
+fn fanout_path(base: str, bucket: str, key: str) -> str {
+    let hash = std.enc.hex_32(std.crypto.sha256("$bucket/$key"))
+    "$base/.locks/r${hash[0..3]}"
+}
+
+fn send_change(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+    fails { std.sys.IoError } {
+    let id = std.enc.hex_32(std.crypto.sha256(peer.url))
+    if change.seq != 0 {
+        let known = Native.receipt(change.seq, id, 0)
+        if known < 0 { fail std.sys.io(.Invalid, "read receipt") }
+        if known == 1 { return true }
+    }
+    if !(deliver(peer, change) ?? false) { return false }
+    if change.seq != 0 && Native.receipt(change.seq, id, 1) != 1 {
+        fail std.sys.io(.Invalid, "persist receipt")
+    }
+    true
 }
 
 fn empty_call(peer: Peer, method: str, path: str) -> i32 needs { Native } {
@@ -101,11 +123,11 @@ fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock,
     std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
     if Native.catalog("$base/.catalog.sqlite", 0, 0) < 0 { fail std.sys.io(.Invalid, "catalog") }
     defer Native.catalog_close()
-    let targets = ""
+    let targets = Vec.new<str>()
     for peer in peers {
-        targets.push("${peer.url}\n")
+        targets.push(std.enc.hex_32(std.crypto.sha256(peer.url)))
     }
-    if Native.seed(std.enc.hex_32(std.crypto.sha256(targets))) != 1 { fail std.sys.io(.Invalid, "seed queue") }
+    if Native.seed(std.json.encode(targets)) != 1 { fail std.sys.io(.Invalid, "seed queue") }
     Native.signals()
     while Native.stopping() == 0 {
         let after = 0u64
@@ -117,12 +139,15 @@ fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock,
             if n == 0 { break }
             let change = std.json.decode<Change>(std.text.from_utf8_slice(buf[0..n.to_u64()])?)?
             after = change.seq
-            let fanout = std.sys.Fs.open("$base/.fanout", .ReadWriteCreateNoFollow)?
+            let fanout = std.sys.Fs.open(fanout_path(base, change.bucket, change.key), .ReadWriteCreateNoFollow)?
             defer close_file(move fanout)
             std.sys.Fs.lock(fanout, .Exclusive)?
+            let current = Native.sequence(change.bucket, change.key)
+            if current < 0 { fail std.sys.io(.Invalid, "queue sequence") }
+            if current.to_u64() != change.seq { continue }
             let ok = true
             for peer in peers {
-                if !(deliver(peer, change) ?? false) { ok = false }
+                if !send_change(peer, change)? { ok = false }
             }
             if ok {
                 if Native.ack(after) != 1 { fail std.sys.io(.Invalid, "acknowledge queue") }

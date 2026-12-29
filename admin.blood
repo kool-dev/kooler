@@ -52,6 +52,9 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
             bytes += meta.size
         }
     }
+    if verify && std.sys.Fs.exists("$base/.catalog.sqlite")? && compare_inventory(base, [])? != objects {
+        fail std.sys.io(.Invalid, "catalog object count")
+    }
     std.sys.Stdio.write_out("buckets=$buckets objects=$objects bytes=$bytes verified=$verify\n")?
 }
 

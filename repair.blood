@@ -1,0 +1,99 @@
+namespace kooler
+
+fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: str) -> bool
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if expected.sha256.len() != 64 || expected.deleted || expected.size > 5497558138880 { return false }
+    if expected.encrypted && Native.encrypted() == 0 { return false }
+    if std.sys.Fs.exists(stage)? { discard(stage) }
+    let fd = new_stage(stage)?
+    defer close_file(move fd)
+    let remote = "${peer.url}/$bucket/${encode(expected.key).replace(".", "%2E")}"
+    let hash = std.enc.hex_32(std.crypto.sha256(""))
+    let code = Native.transfer("GET", remote, "${peer.access}:${peer.secret}", "x-amz-content-sha256: $hash",
+        fd.borrow().raw_fd(), 0, expected.size)
+    if code != 200 { return false }
+    finish_payload(fd)?
+    let meta = expected.clone()
+    meta.encrypted = Native.encrypted() == 1
+    let header = std.json.encode(meta)
+    if header.len() >= 16335 { return false }
+    write_header(fd, header)?
+    std.sys.Fs.sync(fd, .Stable)?
+    verify_payload(stage, metadata(stage)?)?
+    std.sys.Fs.rename(stage, path)?
+    sync_dir(std.path.parent(path) ?? ".")?
+    true
+}
+
+fn compare_inventory(base: str, peers: Vec<Peer>) -> u64
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    defer Native.end_scan()
+    if Native.inventory("$base/.catalog.sqlite") != 1 {
+        std.sys.Stdio.eprintln("Kooler: inventory unavailable, corrupt, or has incomplete writes")
+        fail std.sys.io(.Invalid, "inventory")
+    }
+    let count = 0u64
+    let repaired = 0u64
+    let failed = 0u64
+    let stage = "$base/.staging/repair.partial"
+    let buf: [u8; 16512] = [0; 16512]
+    while true {
+        let n = Native.next(mut buf)
+        if n == 0 { break }
+        if n < 0 { fail std.sys.io(.Invalid, "inventory read") }
+        let row = std.text.from_utf8_slice(buf[0..n.to_u64()])?
+        let end = row.find("\n") ?? row.len()
+        if end == row.len() { fail std.Malformed { at: 0 } }
+        let bucket = row[0..end].clone()
+        if !valid_bucket(bucket) || !std.sys.Fs.exists("$base/$bucket/.created")? {
+            fail std.sys.io(.Invalid, "bucket missing")
+        }
+        let expected = std.json.decode<Metadata>(row[end+1..row.len()])?
+        let path = object_path("$base/$bucket", expected.key)
+        count += 1
+        let local: Option<Metadata> = try metadata(path)
+        if local is .Some(meta) {
+            if meta.key != expected.key || meta.version != expected.version || meta.sha256 != expected.sha256 ||
+                meta.deleted || meta.size != expected.size || meta.etag != expected.etag {
+                // A valid but different generation may be newer than this catalog.
+                // Never overwrite it based on an ambiguous inventory.
+                fail std.sys.io(.Invalid, "catalog generation mismatch: $path")
+            }
+            if peers.is_empty() || (try verify_payload(path, meta)).is_ok() { continue }
+        }
+        let ok = for peer in peers {
+            if recover_from(peer, bucket, expected, stage, path) ?? false {
+                repaired += 1
+                break true
+            }
+            if std.sys.Fs.exists(stage)? { discard(stage) }
+        } else { false }
+        if !ok {
+            std.sys.Stdio.eprintln("Kooler: missing or damaged generation: $path")
+            failed += 1
+        }
+    }
+    if !peers.is_empty() { std.sys.Stdio.write_out("checked=$count repaired=$repaired failed=$failed\n")? }
+    if failed != 0 { fail std.sys.io(.Invalid, "incomplete inventory") }
+    count
+}
+
+fn repair() needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base = root()
+    let peers = destinations()?
+    if peers.is_empty() { fail std.Malformed { at: 0 } }
+    let owner = std.sys.Fs.open("$base/.owner", .ReadWriteCreateNoFollow)?
+    defer close_file(move owner)
+    std.sys.Fs.lock(owner, .ExclusiveNonBlocking)?
+    let sender = std.sys.Fs.open("$base/.sender", .ReadWriteCreateNoFollow)?
+    defer close_file(move sender)
+    std.sys.Fs.lock(sender, .ExclusiveNonBlocking)?
+    let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    std.sys.Fs.make_dir_all("$base/.staging")?
+    let _ = compare_inventory(base, peers)?
+    std.sys.Fs.lock(lock, .Unlock)?
+    inspect_store(true)?
+}
