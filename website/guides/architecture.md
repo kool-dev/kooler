@@ -76,6 +76,19 @@ grant, bucket controls and applicable denies under the same locks as
 signed reads. HA checks quorum first. Raft and backups preserve the grant.
 External S3 mirrors omit it.
 
+On `main`, [object annotations](OPERATIONS.md#object-annotations) use the
+same generation identity as ACLs. Each version has a directory under
+`.annotations/`, with one file per hashed annotation name. A worker checks
+the staged UTF-8 payload and parent conditions before renaming the file
+under the key lock. Reads pin the selected file before releasing the lock.
+Listings scan the version's annotation headers and sort by name.
+
+Archiving or promoting a version preserves its annotations. Permanent
+version removal, lifecycle expiry and unversioned replacement remove the
+old directory. Raft records these deletions so replay and checkpoint
+compaction also drop the old files. The offline `encrypt` and `verify`
+commands process annotations alongside object data.
+
 On `main`, a [per-object redirect](/kooler/hosting/#redirect-one-object)
 lives in the same header as the object's other metadata. Raft and backups
 preserve it with the version. The website can return a 301 after checking

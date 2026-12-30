@@ -75,6 +75,15 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("annotation") {
+        let action=match req.method() {
+            .Get => if q.contains("annotationName") { "s3:GetObjectAnnotation" } else { "s3:ListObjectAnnotations" },
+            .Put => "s3:PutObjectAnnotation",
+            .Delete => "s3:DeleteObjectAnnotation",
+            _ => "",
+        }
+        return has_key && !action.is_empty() && permits(rules,action,arn)
+    }
     if q.contains("intelligent-tiering") {
         return !has_key && permits(rules,if get { "s3:GetIntelligentTieringConfiguration" } else { "s3:PutIntelligentTieringConfiguration" },arn)
     }

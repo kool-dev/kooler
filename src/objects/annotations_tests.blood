@@ -1,0 +1,144 @@
+namespace kooler
+
+fn note_request(method: str, query: str, condition: str = "") -> http.Request fails { http.Rejected } {
+    let rx=std.bytes.Bytes.new()
+    rx.push_str("$method /photos/item?$query HTTP/1.1\r\nHost: localhost\r\n")
+    if !condition.is_empty() { rx.push_str("x-amz-object-if-match: $condition\r\n") }
+    rx.push_str("\r\n")
+    let head=http.parse_head(rx.view_of(),rx.len())?
+    http.Request { head,rx,body_span:std.bytes.Span { off:0,len:0 } }
+}
+
+fn note_call(method: str, query: str, mut transfer: Transfer, condition: str = "") -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, http.Rejected } {
+    object_annotation(note_request(method,query,condition)?,"/photos","item",parse_query(query)?,mut transfer)?
+}
+
+fn note_stage(data: [u8]) -> Transfer needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let fd=new_stage("/body")?
+    defer close_file(move fd)
+    std.sys.Fs.write_all(fd,data)?
+    Transfer { stage:"/body",size:data.len,md5:std.enc.hex_str(std.crypto.md5(data)),sha256:std.enc.hex_32(std.crypto.sha256(data)) }
+}
+
+test "annotation permissions are independent of public and scoped object access" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        std.sys.Fs.make_dir_all("/store/photos")?
+        let users: Vec<Identity>=[Identity { access:"app",secret:"local",Statement:key_rules("photos","write")? }]
+        std.sys.write_text("/store/.users.json",std.json.encode(users))?
+        let actions=["PutObjectAnnotation","GetObjectAnnotation","DeleteObjectAnnotation","ListObjectAnnotations"]
+        let methods=["PUT","GET","DELETE","GET"]
+        for i in 0..actions.len() {
+            let method=methods[i]
+            let action=actions[i]
+            let query=if action==actions[3] { "annotation" } else { "annotation&annotationName=review" }
+            for suffix in ["","&versionId=null"] {
+                let q=parse_query("$query$suffix")?
+                let req=note_request(method,"$query$suffix")?
+                assert allowed_request("owner",req,q)
+                assert !allowed_request("app",req,q)
+                assert !allowed_request("",req,q)
+                for grant in actions {
+                    let policy=r#"{"Version":"2012-10-17","Statement":{"Principal":{"AWS":"app"},"Effect":"Allow","Resource":"arn:aws:s3:::photos/item","Action":"s3:ACTION"}}"#
+                    std.sys.write_text("/store/photos/.policy",policy.replace("ACTION",grant))?
+                    assert allowed_request("app",req,q)==(grant==action)
+                }
+                std.sys.Fs.remove("/store/photos/.policy")?
+            }
+        }
+    }
+}
+
+test "annotations follow archived versions and pages cannot cross generation or prefix" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        std.sys.Env.Test.set("KOOLER_SECRET_KEY","secret")
+        let path=object_path("/photos","item")
+        let archive=history("/photos","item")
+        std.sys.Fs.make_dir_all(archive)?
+        let id=std.text.repeat("a",32)
+        let parent=Metadata { key:"item",size:0,media:"text/plain",modified:"",etag:"\"parent\"",headers:Map.new<str,str>(),version:id.clone() }
+        let original="${std.json.encode(parent)}\n"
+        std.sys.write_text(path,original)?
+        let query="annotation&annotationName=review"
+        let transfer=note_stage("first")?
+        assert note_call("PUT",query,mut transfer,"\"wrong\"")?.status==412
+        assert note_call("PUT",query,mut transfer,"\"parent\"")?.status==200
+        transfer=note_stage("second")?
+        assert note_call("PUT","${query}2",mut transfer)?.status==200
+        assert std.sys.Fs.read_text(path)?==original
+        let list="annotation&annotation-prefix=rev&max-annotation-results=1"
+        let page=note_call("GET",list,mut transfer)?
+        let fields=elements(page.body.as_bytes(),"ListObjectAnnotationsOutput")?
+        let token=value_of(fields,"ListObjectAnnotationsOutput/NextContinuationToken")
+        assert !token.is_empty()
+        let next="$list&continuation-token=$token"
+        let last=note_call("GET",next,mut transfer)?
+        assert std.text.from_utf8_slice(last.body.as_bytes())?.contains("<AnnotationName>review2</AnnotationName>")
+        control_error(note_call("GET",next.replace("=rev&","=r&"),mut transfer)?,"InvalidArgument")?
+        std.sys.Fs.rename(path,"$archive/$id.ver")?
+        let replacement=parent.clone()
+        replacement.version=std.text.repeat("b",32)
+        std.sys.write_text(path,"${std.json.encode(replacement)}\n")?
+        assert note_call("GET",query,mut transfer)?.status==404
+        control_error(note_call("GET",next,mut transfer)?,"InvalidArgument")?
+        transfer=note_stage("new")?
+        assert note_call("PUT",query,mut transfer)?.status==200
+        let old="$query&versionId=$id"
+        assert note_call("GET",old,mut transfer)?.status==200
+        assert transfer.length==5 && std.sys.Fs.read_text(transfer.download)?.ends_with("first")
+        assert note_call("DELETE",old,mut transfer,"wrong")?.status==412
+        assert note_call("DELETE",old,mut transfer)?.status==204
+        assert note_call("DELETE",old,mut transfer)?.status==204
+        assert note_call("GET",old,mut transfer)?.status==404
+        assert note_call("GET",query,mut transfer)?.status==200 && transfer.length==3
+        remove_sidecars("/photos",parent)?
+        assert !std.sys.Fs.exists(annotation_dir("/photos",parent))?
+        assert std.sys.Fs.exists(transfer.download)?
+    }
+}
+
+test "annotation names, UTF-8, object holds and identical null replacements" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        for bad in ["","a/b","a b","AwSnote","S3","-:","..%","💡",std.text.repeat("é",257)] {
+            assert !annotation_name(bad)
+        }
+        assert annotation_name(std.text.repeat("é",256)) && annotation_name("v1.审阅-ok_2")
+        std.sys.Fs.make_dir_all("/photos")?
+        let path=object_path("/photos","item")
+        let parent=Metadata { key:"item",size:0,media:"",modified:"",etag:"\"same\"",headers:Map.new<str,str>(),acl_id:"one" }
+        std.sys.write_text(path,"${std.json.encode(parent)}\n")?
+        let query="annotation&annotationName=review"
+        let invalid: [u8;2]=[195,40]
+        let transfer=note_stage(invalid)?
+        assert note_call("PUT",query,mut transfer)?.status==415
+        std.sys.Fs.remove("/body")?
+        transfer=note_stage("ok")?
+        assert note_call("PUT",query,mut transfer)?.status==200
+        parent.legal=true
+        std.sys.write_text(path,"${std.json.encode(parent)}\n")?
+        assert note_call("DELETE",query,mut transfer)?.status==403
+        parent.legal=false
+        parent.acl_id="two"
+        std.sys.write_text(path,"${std.json.encode(parent)}\n")?
+        assert note_call("GET",query,mut transfer)?.status==404
+    }
+}
+
+test "annotation cap permits replacements and rejects an extra name" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        let parent=Metadata { key:"item",size:0,media:"",modified:"",etag:"",headers:Map.new<str,str>(),acl_id:"generation" }
+        let folder=annotation_dir("/photos",parent)
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.write_text(object_path("/photos","item"),"${std.json.encode(parent)}\n")?
+        for i in 0..1000 {
+            std.sys.write_text("$folder/${std.enc.hex_32(std.crypto.sha256("note-$i"))}","")?
+        }
+        let transfer=note_stage("updated")?
+        control_error(note_call("PUT","annotation&annotationName=extra",mut transfer)?,"AnnotationLimitExceeded")?
+        assert note_call("PUT","annotation&annotationName=note-999",mut transfer)?.status==200
+        assert std.sys.Fs.list(folder)?.len()==1000
+    }
+}

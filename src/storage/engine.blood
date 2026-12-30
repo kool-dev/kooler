@@ -137,7 +137,7 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Cata
     let obsolete: Option<Metadata> = .None
     if object_file {
         if !reserve(bucket,meta.key,meta.size)? { return error_response(403,"QuotaExceeded") }
-        if (versioned || std.sys.Fs.exists("$folder/.acls")?) && std.sys.Fs.exists(path)? {
+        if (versioned || std.sys.Fs.exists("$folder/.acls")? || std.sys.Fs.exists("$folder/.annotations")?) && std.sys.Fs.exists(path)? {
             let previous = metadata(path)?
             if versioned && (previous.version != "null" || meta.version != "null") {
                 let archive = history(folder, meta.key)
@@ -155,7 +155,7 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Cata
     std.sys.Fs.rename(stage, path)?
     changed(path)?
     sync_dir(folder)?
-    if obsolete is .Some(old) { remove_acl(folder,old)? }
+    if obsolete is .Some(old) { remove_sidecars(folder,old)? }
     if versioned && meta.version == "null" {
         let archive = history(folder, meta.key)
         if std.sys.Fs.exists("$archive/null.ver")? {
@@ -163,7 +163,7 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Cata
             std.sys.Fs.remove("$archive/null.ver")?
             changed("$archive/null.ver")?
             sync_dir(archive)?
-            remove_acl(folder,old)?
+            remove_sidecars(folder,old)?
         }
     }
     if path.ends_with(".obj") {
@@ -190,7 +190,7 @@ fn erase(dir: str, key: str) needs { Catalog, std.sys.Fs, std.sys.Stdio, Native 
     std.sys.Fs.remove(path)?
     changed(path)?
     sync_dir(dir)?
-    remove_acl(dir,old)?
+    remove_sidecars(dir,old)?
     record(bucket,key,"",0,false)?
 }
 

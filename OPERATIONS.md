@@ -334,6 +334,51 @@ restore access to a previously public file whose grant you revoked.
 For rollback, restore a complete pre-upgrade backup to fresh storage and
 review public access before serving traffic.
 
+### Object annotations
+
+On `main`, attach UTF-8 text to a specific object version without changing
+the object's data, ETag or modification time. This example uses boto3
+1.45.9 and an existing object:
+
+```python
+item = {"Bucket": "example", "Key": "photos/one.jpg"}
+parent = s3.head_object(**item)
+if "VersionId" in parent:
+    item["VersionId"] = parent["VersionId"]
+note = dict(**item, AnnotationName="review")
+s3.put_object_annotation(
+    **note, AnnotationPayload=b"approved", ObjectIfMatch=parent["ETag"]
+)
+print(s3.get_object_annotation(**note)["AnnotationPayload"].read().decode())
+print(s3.list_object_annotations(**item, AnnotationPrefix="rev"))
+s3.delete_object_annotation(**note, ObjectIfMatch=parent["ETag"])
+```
+
+Without `VersionId`, each request selects the current version. Two versions
+can have the same ETag. Supply the version ID when you need the exact
+generation. `ObjectIfMatch` checks the **parent** ETag. Replacing or deleting
+an annotation is permanent, even in a versioned bucket. Kooler blocks
+annotation changes on held or retained versions unless a governance bypass
+applies. A delete marker hides the current object; you can still address
+annotations on earlier versions by ID.
+
+Grant `s3:PutObjectAnnotation`, `s3:GetObjectAnnotation`,
+`s3:ListObjectAnnotations` and `s3:DeleteObjectAnnotation` separately
+on the object ARN. A scoped read/write key or a public-read object ACL
+alone gives no annotation access.
+
+Names use 1–512 bytes of letters, ASCII digits, `_`, `.` or `-`. Prefixes
+`aws` and `s3` are reserved regardless of case. Each version holds up to
+1,000 annotations of 1 byte to 1 MiB each. To page through a list, set
+`MaxAnnotationResults` to 1–1,000 and pass `NextContinuationToken` as
+`ContinuationToken` with the same version and prefix.
+
+Upgrade all voters before writing annotations. Keep `.annotations/` with
+the bucket. Raft and backups preserve it. Object copies and external S3
+mirrors omit annotations. Configure [payload encryption](#payload-encryption)
+to encrypt them at rest. Budget disk space separately: live object quotas
+and storage gauges exclude annotation bytes.
+
 ### Bucket policies
 
 Use `put-bucket-policy`, `get-bucket-policy`, and `delete-bucket-policy` with

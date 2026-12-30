@@ -234,7 +234,7 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64, m
             changed("$archive/${meta.version}.ver")?
             // Persist deletion before dropping a legacy private override.
             if meta.public_read { sync_dir(archive)? }
-            remove_acl(dir,meta)?
+            remove_sidecars(dir,meta)?
             count+=1
             break true
         } else { false }

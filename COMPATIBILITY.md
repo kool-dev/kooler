@@ -8,7 +8,7 @@ support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
-Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -66,6 +66,10 @@ before switching to a newer build.
 | GetObjectTagging | Core | Current or specified version. |
 | PutObjectTagging | Core | Replaces up to 10 tags. |
 | DeleteObjectTagging | Core | Clears tags on the selected version. |
+| PutObjectAnnotation | Partial | [UTF-8 annotations](OPERATIONS.md#object-annotations) up to 1 MiB, 1,000 per version. Local encryption only. Supports CRC32, CRC32C, CRC64NVME, SHA1 and SHA256. |
+| GetObjectAnnotation | Core | Signed and presigned reads by name and version, with stored checksum and ETag. Missing names return `404 NoSuchAnnotation`. |
+| ListObjectAnnotations | Core | Name prefix, page size and continuation tokens bound to the parent generation and prefix. |
+| DeleteObjectAnnotation | Core | Idempotent by name on an existing version. Checks the parent ETag when supplied. |
 | CreateMultipartUpload | Partial | Negotiates checksum algorithm and type. Records the website redirect for completion. Local encryption only. |
 | UploadPart | Core | Replaceable parts, numbers 1–10,000. |
 | UploadPartCopy | Core | Local object or version, optional inclusive byte range. |
@@ -109,7 +113,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | DeleteBucketMetricsConfiguration | Core | Idempotent removal by ID. |
 | DeleteBucketReplication | Core | Idempotent removal. Leaves previously delivered objects in place. |
 | DeleteBucketWebsite | Core | Idempotent removal. Leaves objects and access settings intact. |
-| DeleteObjectAnnotation | No | Annotations |
 | GetBucketAbac | No | Attribute-based access |
 | GetBucketAccelerateConfiguration | No | Transfer acceleration |
 | GetBucketAnalyticsConfiguration | No | Analytics |
@@ -125,14 +128,12 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketReplication | Core | Returns the saved role and rules or `404 ReplicationConfigurationNotFoundError`. |
 | GetBucketRequestPayment | Core | The administrator can read the saved payer. Defaults to `BucketOwner`. |
 | GetBucketWebsite | Core | Returns the saved configuration or `404 NoSuchWebsiteConfiguration`. |
-| GetObjectAnnotation | No | Annotations |
 | GetObjectTorrent | No | BitTorrent |
 | ListBucketAnalyticsConfigurations | No | Analytics |
 | ListBucketIntelligentTieringConfigurations | Core | Sorted by ID, 100 per page. Continuation tokens are specific to the bucket and operation. |
 | ListBucketInventoryConfigurations | No | Inventory |
 | ListBucketMetricsConfigurations | Core | Up to 100 configurations per page, ordered by ID with a bucket-specific continuation token. |
 | ListDirectoryBuckets | No | Directory buckets |
-| ListObjectAnnotations | No | Annotations |
 | PutBucketAbac | No | Attribute-based access |
 | PutBucketAccelerateConfiguration | No | Transfer acceleration |
 | PutBucketAnalyticsConfiguration | No | Analytics |
@@ -146,7 +147,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |
 | PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website and object requests. Administrator only. No cross-account billing or `RequestCharged` response. |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
-| PutObjectAnnotation | No | Annotations |
 | RenameObject | No | Directory buckets |
 | RestoreObject | No | Archive retrieval |
 | SelectObjectContent | No | S3 Select |

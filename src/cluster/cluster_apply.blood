@@ -181,12 +181,10 @@ fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, m
     let path="/data/.work/$name"
     let parts=name.split("/")
     let current=parts.len()==2 && name.ends_with(".obj")
-    let directory=parts.len()==1 && valid_bucket(name) || leaf(name)==".outbox" ||
-        leaf(name).starts_with("upload-") || leaf(name).starts_with("history-")
     let key=""
     if snapshot && file.removed { fail std.sys.io(.Invalid,path) }
     if !snapshot && std.sys.Fs.exists(path)? {
-        if file.removed && directory {
+        if file.removed && removed_directory(name) {
             std.sys.Fs.remove_tree(path)?
             return
         }

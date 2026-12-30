@@ -82,6 +82,13 @@ fn encrypt_store() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
             let path = "$dir/${item.name}"
             if item.kind == .File && item.name.ends_with(".obj") {
                 count += encrypt_generation(path, stage)?
+            } else if item.kind==.Dir && item.name==".annotations" {
+                for generation in std.sys.Fs.list(path)? {
+                    let notes="$path/${generation.name}"
+                    for file in std.sys.Fs.list(notes)? {
+                        count+=encrypt_generation("$notes/${file.name}",stage)?
+                    }
+                }
             } else if item.kind == .Dir && (item.name.starts_with("history-") || item.name.starts_with("upload-") || item.name==".acls") {
                 for child in std.sys.Fs.list(path)? {
                     if child.kind == .File && child.name != "info" && !child.name.ends_with(".tmp") {

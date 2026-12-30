@@ -25,6 +25,11 @@ fn error_response(status: u16, code: str) -> http.Response {
     let message = match code {
         "AccessDenied" => "Access Denied",
         "NoSuchKey" => "The specified key does not exist.",
+        "NoSuchAnnotation" => "The specified annotation does not exist.",
+        "InvalidAnnotationName" => "The annotation name is invalid.",
+        "AnnotationNameTooLong" => "The annotation name exceeds 512 bytes.",
+        "AnnotationLimitExceeded" => "The object version already has 1000 annotations.",
+        "UnsupportedMediaType" => "The annotation must contain valid UTF-8 text.",
         "NoSuchBucket" => "The specified bucket does not exist.",
         "NoSuchConfiguration" => "The specified configuration does not exist.",
         "NoSuchBucketPolicy" => "The specified bucket does not have a bucket policy.",
@@ -87,7 +92,8 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         return error_response(503, "ServiceUnavailable")
     }
     if path=="/.kooler/keys" { return key_api(req,transfer.access)? }
-    let controls = 0u64
+    let annotation=params.contains("annotation")
+    let controls = if annotation { 1u64 } else { 0u64 }
     for name in ["policy", "policyStatus", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
         "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "metrics", "intelligent-tiering", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
@@ -95,7 +101,8 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if params.contains("part") && (method!=.Get || path=="/" || !params.contains("uploadId") ||
         !params.contains("partNumber") || params.contains("max-parts") || params.contains("part-number-marker") ||
         req.header("x-amz-server-side-encryption").is_some()) { return error_response(400,"InvalidRequest") }
-    if controls > 1 || (params.contains("versionId") && controls > 0 && !params.contains("tagging") &&
+    if annotation && (path=="/" || req.header("x-amz-copy-source").is_some()) { return error_response(400,"InvalidRequest") }
+    if controls > 1 || (params.contains("versionId") && controls > 0 && !annotation && !params.contains("tagging") &&
         !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl") && !params.contains("attributes")) ||
         (params.contains("partNumber") && !params.contains("uploadId") &&
             (controls>0 || (method!=.Get && method!=.Head) || req.header("range").is_some())) ||
@@ -113,6 +120,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    if annotation && !has_key { return error_response(400,"InvalidRequest") }
     if params.contains("policyStatus") {
         if has_key || method!=.Get { return error_response(400,"InvalidRequest") }
         return policy_status(dir,bucket,transfer.access)?
@@ -262,6 +270,8 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             name == "x-amz-checksum-mode" || name=="x-amz-checksum-crc64nvme" ||
             name == "x-amz-sdk-checksum-algorithm" || name == "x-amz-checksum-crc32" ||
             name == "x-amz-checksum-crc32c" || name == "x-amz-checksum-sha256" || name == "x-amz-checksum-sha1") { continue }
+        if annotation && (name=="annotation" || name=="annotationName" || name=="versionId" ||
+            name=="annotation-prefix" || name=="continuation-token" || name=="max-annotation-results") { continue }
         if has_key && method == .Get && name.starts_with("response-") { continue }
         if name == "uploads" || name == "uploadId" || name == "partNumber" || name == "delete" { continue }
         if has_key && (name == "versionId" || name=="attributes" || name=="part") { continue }
@@ -323,6 +333,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         for c in key.chars() {
             if c < 32 || c == 65534 || c == 65535 { return error_response(400, "InvalidObjectName") }
         }
+        if annotation { return object_annotation(req,dir,key,params,mut transfer)? }
         let response = if multi { multipart(req, dir, bucket, key, params, mut transfer)? }
             else { object(req, base, dir, key, params, mut transfer)? }
         let committed = if multi { method == .Post && params.contains("uploadId") && !params.contains("uploads") }
@@ -358,7 +369,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             .with_header("X-Kooler-Delete",if permits(rules,"s3:DeleteObject",object) { "true" } else { "false" })
     }
     if method == .Delete {
-        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",".acls",
+        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".lifecycle",".acls",".annotations",
             ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics",".tiering"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }

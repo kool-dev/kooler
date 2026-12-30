@@ -57,6 +57,15 @@ tag identifies a build; production readiness requires the checks below.
   Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
+- [x] Implement all four [object annotation operations](OPERATIONS.md#object-annotations)
+  in Blood on `main`. [Direct tests](src/objects/annotations_tests.blood)
+  cover separate permissions, the 1,000-name limit, UTF-8, version isolation
+  and pagination. [Signed clients](tests/annotations_test.py) verified a
+  1 MiB payload, restart, checksums, public ACL denial and cleanup.
+  [Encrypted HA recovery](tests/chunk_recovery.py) preserved distinct notes
+  on identical versions through an interrupted checkpoint and leader loss.
+  Annotation deletion and promotion of the older version survived a second
+  leader failure.
 - [x] Add signed [bucket metrics configuration APIs](tests/bucket_metrics_test.py)
   on `main`. Verified pagination across restart, policy grants, rule
   replacement and filtered Prometheus counts across four workers.

@@ -49,6 +49,7 @@ test "SigV4 expiration, clock skew and maximum lifetime" {
 test "canonical query sorts and encodes once" {
     let q = parse_query("prefix=a%20b%2Fc%2B&uploads&X-Amz-Signature=abc&delimiter=%2F")?
     assert canonical_query(q) == "delimiter=%2F&prefix=a%20b%2Fc%2B&uploads="
+    assert canonical_query(parse_query("annotation-prefix=rev&annotation")?)=="annotation=&annotation-prefix=rev"
     assert (try parse_query("x=1&x=2")).is_err()
 }
 

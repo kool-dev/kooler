@@ -126,7 +126,7 @@ fn remove_version(dir: str, key: str, id: str, override_governance: bool, condit
         std.sys.Fs.remove(target)?
         changed(target)?
         sync_dir(archive)?
-        remove_acl(dir,meta)?
+        remove_sidecars(dir,meta)?
     } else {
         let newest = ""
         let time = std.i64.MIN
@@ -151,7 +151,7 @@ fn remove_version(dir: str, key: str, id: str, override_governance: bool, condit
             changed(path)?
             sync_dir(dir)?
             sync_dir(archive)?
-            remove_acl(dir,meta)?
+            remove_sidecars(dir,meta)?
             let header = if prev.deleted { "" } else { std.json.encode(prev) }
             record(bucket,key,header,prev.size,false)?
         }

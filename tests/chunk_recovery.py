@@ -157,7 +157,26 @@ def main(root):
         upload, blocks, parts, tag = complete(
             clients[leader], [nodes[lag], nodes[other]]
         )
+        note = dict(**item, AnnotationName="review")
+        text = "checkpoint: проверено".encode()
+        saved_note = clients[leader].put_object_annotation(
+            **note, AnnotationPayload=text, ChecksumAlgorithm="SHA256"
+        )
+        assert saved_note["ServerSideEncryption"] == "AES256"
         docker("kill", nodes[lag])
+        writer = clients[leader]
+        versioned = {"Bucket": "versioned-notes", "Key": "photo"}
+        writer.create_bucket(Bucket=versioned["Bucket"])
+        writer.put_bucket_versioning(
+            Bucket=versioned["Bucket"], VersioningConfiguration={"Status": "Enabled"}
+        )
+        versions = {}
+        for value in (b"original note", b"new note"):
+            version = writer.put_object(**versioned, Body=b"same")["VersionId"]
+            versions[version] = value
+            writer.put_object_annotation(
+                **versioned, AnnotationName="review", AnnotationPayload=value
+            )
         for n in range(128):
             clients[leader].put_object(
                 Bucket=BUCKET, Key="padding", Body=str(n).encode()
@@ -168,6 +187,14 @@ def main(root):
         files = json.loads((checkpoint / "entry").read_text())["files"]
         roots = {f["chunks"] for f in files if f.get("chunks")}
         assert original in roots and len(roots) == 2
+        notes = [
+            i
+            for i, f in enumerate(files)
+            if f["name"].startswith(f"{BUCKET}/.annotations/")
+        ]
+        assert len(notes) == 1
+        stored = (checkpoint / str(notes[0])).read_bytes()
+        assert stored.startswith(b"!") and text not in stored
         print(f"Checkpoint {state['base']} preserved the manifest")
         before = len(log(nodes[lag]))
         docker("start", nodes[lag])
@@ -209,6 +236,22 @@ def main(root):
         except ClientError as exc:
             assert not completed and exc.response["Error"]["Code"] == "NoSuchKey"
         print("Abort and completion race: sole winner verified after leader loss")
+        restored = clients[lag].get_object_annotation(**note)
+        assert restored["AnnotationPayload"].read() == text
+        assert restored["ChecksumSHA256"] == saved_note["ChecksumSHA256"]
+        for version, value in versions.items():
+            restored = clients[lag].get_object_annotation(
+                **versioned, VersionId=version, AnnotationName="review"
+            )
+            assert restored["ObjectVersionId"] == version
+            assert restored["AnnotationPayload"].read() == value
+        print(
+            "Distinct annotations on identical versions survived checkpoint and leader loss"
+        )
+        clients[successor].delete_object(
+            **versioned, VersionId=next(reversed(versions))
+        )
+        clients[successor].delete_object_annotation(**note)
         assert clients[lag].get_object(**item)["Body"].read() == body
         for number, part in enumerate(parts, 1):
             read = check(
@@ -234,6 +277,14 @@ def main(root):
         assert clients[survivor].get_object(**item)["Body"].read() == body
         result = clients[survivor].get_object(Bucket=BUCKET, Key=upload["Key"])
         assert result["ETag"] == tag and result["Body"].read() == b"".join(blocks)
+        assert clients[survivor].list_object_annotations(**item)["AnnotationCount"] == 0
+        promoted = clients[survivor].get_object_annotation(
+            **versioned, AnnotationName="review"
+        )
+        assert promoted["AnnotationPayload"].read() == b"original note"
+        print(
+            "Encrypted annotation survived checkpoint and failover; deletion survived second leader loss"
+        )
         print("Leader lost during overwrite: previous committed payload survived")
 
 

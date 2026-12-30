@@ -178,8 +178,15 @@ fn sweep_log(state: HardState) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
+// Replay and checkpoint folding must agree on which deletions cover children.
+fn removed_directory(name: str) -> bool {
+    let last=leaf(name)
+    (!name.contains("/") && valid_bucket(name)) || last==".outbox" ||
+        last.starts_with("upload-") || last.starts_with("history-") || last.starts_with("notes-")
+}
+
 // Fold the log only at election and checkpoint time. Regular writes do not
-// enumerate the store. A removed bucket or upload also removes descendants.
+// enumerate the store.
 fn committed_paths(state: HardState, mut manifests: Map<str,str>) -> Map<str,str> needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let paths = Map.new<str,str>()
@@ -190,7 +197,7 @@ fn committed_paths(state: HardState, mut manifests: Map<str,str>) -> Map<str,str
             if !safe_file(file.name) { fail std.sys.io(.Invalid,file.name) }
             if file.removed {
                 let _ = paths.remove(file.name)
-                if !file.name.contains("/") || leaf(file.name)==".outbox" || leaf(file.name).starts_with("upload-") || leaf(file.name).starts_with("history-") {
+                if removed_directory(file.name) {
                     let removed = Vec.new<str>()
                     for name in paths.keys_view() {
                         if name.starts_with("${file.name}/") { removed.push(name.clone()) }

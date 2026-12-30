@@ -30,6 +30,10 @@ deletes in `0.9.0`.**
   markers and continuation tokens. SQLite indexes current keys. Version and
   multipart upload listings scan the filesystem and support prefix, delimiter,
   URL encoding and paired pagination markers.
+- On `main`, [object annotations](OPERATIONS.md#object-annotations) support
+  1,000 named UTF-8 payloads per version. Each name takes 1–512 bytes and
+  each payload takes 1 byte to 1 MiB. They use separate permissions and
+  consume disk space outside the live object quota.
 - Bucket and object tags, versioning, delete markers, bucket default retention,
   legal holds and per-version GOVERNANCE and COMPLIANCE retention. Standalone
   lifecycle maintenance supports prefix, tag and size filters, date and age

@@ -261,7 +261,8 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
     let writer=PayloadWriter {}
     defer clear_pending(mut writer)
     let remaining = req.head.content_length
-    let limit = if params.contains("uploadId") { 5368709120u64 } else { 5497558138880u64 }
+    let limit = if params.contains("annotation") { 1048576u64 }
+        else if params.contains("uploadId") { 5368709120u64 } else { 5497558138880u64 }
     if fixed {
         if remaining > limit && !ctx.enabled { return 413 }
         if remaining > limit*2+65536 { return 413 }
