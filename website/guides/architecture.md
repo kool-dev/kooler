@@ -132,6 +132,13 @@ On `main`, the [Blood gateway](sockets.blood) forwards signed bytes
 unchanged over mutual TLS. It watches both sockets so the client can
 wait for `100 Continue` before sending the body. Each worker reads up to
 64 KiB at a time from the client and up to 16 KiB from the leader.
+Each gateway and the leader's S3 server load their peer certificate
+and key once before starting their workers. Workers share the initial
+OpenSSL configuration pages and create their own TLS sessions.
+Both HA worker pools ask Linux to disable transparent huge pages for
+their processes. If the kernel refuses, the workers keep the existing
+page policy. Standalone servers and host settings are unchanged.
+See the [memory and throughput measurements](benchmarks/README.md#ha-worker-memory).
 
 The leader records the changed files and replicates them to the other
 voters over mutual TLS. A successful write requires a majority: the leader
@@ -144,6 +151,9 @@ can contain up to 4,096 bytes. A file descriptor message gives the exact
 number of file bytes that follow. Voters transfer those bytes in chunks
 of up to 128 KiB, preserving encrypted headers and authentication tags.
 The receiver syncs each file before accepting the entry.
+Replication starts after the upload finishes. If a transfer breaks,
+the leader resends the file from the beginning. The roadmap describes
+a [proposal for resumable chunk transfers](ROADMAP.md#large-object-replication-proposal).
 
 On `main`, a candidate asks the voter that granted its pre-vote for the
 first binding vote. This avoids a second wait on a paused leader while the

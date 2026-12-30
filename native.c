@@ -78,8 +78,10 @@ int ko_readable(int fd, int ms) {
 
 // Start before any threads. The parent alone owns supervision; each child
 // inherits the listening socket and the data-directory ownership lock.
-int ko_workers(int count, int listener, int grace) {
+int ko_workers(int count, int listener, int grace, int small_pages) {
     if (count < 1 || count > 128) return -1;
+    // Inherited by this pool only. Keep the kernel default if unsupported.
+    if (small_pages) (void)prctl(PR_SET_THP_DISABLE, 1L, 0L, 0L, 0L);
     counters = mmap(NULL, (DRAINING + 1) * sizeof *counters, PROT_READ | PROT_WRITE,
                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (counters == MAP_FAILED) return -1;

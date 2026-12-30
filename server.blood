@@ -49,14 +49,26 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     // The sender shares the term supervisor and dies with the serving workers
     // on demotion. It never accepts HTTP connections or opens the local queue.
     let total=if external.is_empty() { workers } else { workers+1 }
-    let id = Native.workers(total.to_i32(), listener.borrow().raw_fd(), grace.to_i32())
-    if id < 0 { fail std.sys.io(.Invalid, "worker failed") }
+    let id = start_workers(total.to_i32(),listener,grace.to_i32())?
     if id==workers.to_i32() && !external.is_empty() { return ha_sender(external) }
     if id < workers.to_i32() {
-        if Native.tls_init() < 0 { fail std.sys.io(.Invalid, "TLS configuration") }
+        if Native.member()==0 && Native.tls_init()<0 { fail std.sys.io(.Invalid,"TLS configuration") }
         let db=catalog_db(base)?
         provide { CatalogDB(move db,quota) } { worker(listener,id.to_u64(),reserve,endpoint) }
     }
+}
+
+// Both HA pools load the pinned credential once in their single-threaded
+// supervisor. The workers share configuration pages until written and
+// create their own TLS sessions after the fork.
+fn start_workers(count:i32, listener:std.os.Fd, grace:i32) -> i32
+    needs { Native } fails { std.sys.IoError } {
+    let ha=Native.member()
+    if ha!=0 && Native.tls_init()!=1 { fail std.sys.io(.Invalid,"peer TLS configuration") }
+    // Sparse resolver mappings can cost a whole huge page per HA worker.
+    let id=Native.workers(count,listener.borrow().raw_fd(),grace,ha)
+    if id<0 { fail std.sys.io(.Invalid,"worker failed") }
+    id
 }
 
 fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)

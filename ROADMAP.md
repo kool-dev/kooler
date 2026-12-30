@@ -218,12 +218,14 @@ tag identifies a build; production readiness requires the checks below.
   Blood on `main`. KinD verified a signed 2 MiB + 17 byte upload through
   a follower with `100 Continue`, leader failover, 23 acknowledged
   versions after a 30-second partition and restore at commit 361.
-- [ ] Reduce gateway memory use. In three alternating local Docker
-  [benchmark](tests/benchmark.py) trials against `06397ea` (four workers,
-  four concurrent requests, 20 requests per operation and size), median
-  peak anonymous memory across all three voters rose from 49.0 to 59.5 MiB
-  for 16 MiB PUTs. Median throughput fell from 144 to 136 MiB/s for PUT
-  and from 1,444 to 1,384 MiB/s for GET at that size.
+- [x] Reduce gateway memory on `main`. In six [paired HA trials](benchmarks/README.md#ha-worker-memory)
+  per build, median peak anonymous memory across all voters for 16 MiB
+  PUTs fell from 70.32 MiB on `21005b4` to 49.98 MiB. KinD verified leader
+  failover, 23 acknowledged versions after a 30-second partition and
+  encrypted restore at commit 360.
+- [ ] Recover HA throughput without losing the memory savings. On the same
+  host, median 16 MiB PUT throughput fell from 144.72 to 133.25 MiB/s
+  and GET throughput fell from 1,270.34 to 1,204.55 MiB/s.
 - [ ] Move remaining application logic in the C bindings into Blood with
   parity tests. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.
@@ -291,6 +293,41 @@ tag identifies a build; production readiness requires the checks below.
   upgrade, rollback and disaster recovery using the published runbooks.
 - [ ] Evaluate online voter replacement, rebalancing and live erasure coding
   against measured recovery needs and the cost to operate a small cluster.
+
+### Large-object replication (proposal)
+
+On `main`, the leader finishes receiving the upload before it replicates
+the file. [Hard links](cluster_store.blood) avoid a second local payload
+copy, and [bounded buffers](peer_stream.blood) keep memory use independent
+of object size. Recovery can replay complete files from the log.
+
+The tradeoff is that [Raft](raft.blood) handles file transfers while
+other requests wait. An interrupted file starts again at byte zero.
+[Multipart completion](multipart.blood) also assembles a new object and
+replicates the bytes that voters already stored as parts.
+
+- [ ] Measure the current cost of large PUTs and multipart completion.
+  Record bytes sent between voters, time from the last upload byte to the
+  S3 response, peak memory, heartbeat delays and small-request p99 latency.
+- [ ] Prototype a separate transfer path in Blood. Stream immutable chunks
+  to followers during upload, with bounded queues and backpressure. After
+  a disconnect, verify saved chunks and resend only missing or damaged
+  chunks. Keep staged bytes private until the request passes all checks.
+- [ ] Commit a compact manifest through Raft. Require the same majority
+  of voters to verify and durably store **every** referenced chunk before
+  they acknowledge the entry. Bind chunk order, lengths, checksums and
+  encryption metadata to the object version. Return success only after
+  commit. A new leader must have the committed bytes before serving.
+- [ ] Complete multipart uploads by referencing the selected part chunks.
+  Preserve ETags, checksums, ranges and `GetPart` results. Test retries,
+  part replacement and aborts racing with completion.
+- [ ] Keep referenced chunks through compaction, backup, restore and voter
+  replacement. Reclaim abandoned uploads without deleting bytes needed by
+  versions, in-flight reads, pending entries or pinned backups.
+- [ ] Repeat the baseline under slow links, disk exhaustion, partitions
+  and power loss before and after commit. Verify that every acknowledged
+  version survives, uncommitted bytes stay invisible and small requests
+  keep making progress. Document upgrade and rollback before adoption.
 
 ## 5. Production decision
 

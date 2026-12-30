@@ -5,7 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
-// One connection per worker. No SSL context crosses a fork.
+// HA workers inherit only the configured context, never a session.
 static SSL_CTX *context;
 static SSL *session;
 SSL_CTX *ko_peer_context(void);
