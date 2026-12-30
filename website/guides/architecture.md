@@ -151,8 +151,14 @@ can contain up to 4,096 bytes. A file descriptor message gives the exact
 number of file bytes that follow. Voters transfer those bytes in chunks
 of up to 128 KiB, preserving encrypted headers and authentication tags.
 The receiver syncs each file before accepting the entry.
-Replication starts after the upload finishes. If a transfer breaks,
-the leader resends the file from the beginning. The roadmap describes
+Replication starts after the upload finishes. On `main`, HA workers
+flush verified uploads of 4 MiB or more to their private staging files
+before taking the publication lock. This lets other writes commit during
+the flush. The worker still checks conditions under lock, writes the
+final metadata and syncs the file before publication.
+
+If a transfer breaks, the leader resends the file from the beginning.
+The roadmap describes
 a [proposal for resumable chunk transfers](ROADMAP.md#large-object-replication-proposal).
 
 On `main`, a candidate asks the voter that granted its pre-vote for the
@@ -167,6 +173,13 @@ work so the voter can still answer heartbeats. Raft replicates the files;
 the SQLite database stays local. A write can succeed before the followers
 finish indexing it. A new leader waits for its index to catch up before
 serving requests.
+
+On `main`, a follower with an existing catalog can group changes for
+up to 500 ms from the start of its previous replay. At eight pending
+commits it skips this delay. Initial reconstruction and leader promotion
+also skip it. The replay process commits up to 256 object changes per
+SQLite transaction and saves its position only after the whole replay
+is durable. Raft still syncs each entry before acknowledging it.
 
 On restart, each voter checks its saved position against its identity,
 cluster generation and the term at that log entry. If the working files
