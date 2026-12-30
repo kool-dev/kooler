@@ -603,8 +603,14 @@ def jobs(root, cluster):
         with server(store, KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
             resumed_upgrade(client, old, deep=False)
             check_job(client, old)
+            # The revoked job can be dequeued after the authorized one.
+            # Check the result count only once both jobs have been retired.
+            pending = Path(store) / bucket / ".restore-jobs"
+            deadline = time.monotonic() + 30
+            while any(pending.iterdir()):
+                assert time.monotonic() < deadline, list(pending.iterdir())
+                time.sleep(0.15)
             check_query(client, *query)
-            assert not list((Path(store) / bucket / ".restore-jobs").iterdir())
         with server(store, KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
             check_job(client, old)
             check_query(client, *query)

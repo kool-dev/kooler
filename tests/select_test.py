@@ -314,8 +314,10 @@ def ha(root):
         nodes,
     ):
         clients, _ = connect()
-        leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
+        leader_name = ready(clients[0].meta.endpoint_url)
+        leader = int(leader_name.split("-")[-1])
         client = clients[(leader + 1) % 3]
+        assert ready(client.meta.endpoint_url) == leader_name
         client.create_bucket(Bucket=bucket)
         saved = ranges(client)
         compressed = bzip_queries(client)
