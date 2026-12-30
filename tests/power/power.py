@@ -8,6 +8,8 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import boto3
 import pexpect
@@ -19,7 +21,7 @@ ITEM = {"Bucket": BUCKET, "Key": "history"}
 
 
 @contextmanager
-def boot(first=False):
+def boot(first=False, rtc=None):
     args = [
         "-accel",
         "tcg",
@@ -48,6 +50,8 @@ def boot(first=False):
         "user,model=virtio-net-pci,"
         + ",".join(f"hostfwd=tcp:127.0.0.1:{9000 + i}-:{9000 + i}" for i in range(4)),
     ]
+    if rtc:
+        args += ["-rtc", f"base={rtc:%Y-%m-%dT%H:%M:%S}"]
     for i in range(4):
         args += ["-drive", f"file={i}.raw,format=raw,if=virtio,cache=none"]
     vm = pexpect.spawn(
@@ -112,7 +116,9 @@ def check_catalog(vm, i, current):
     ]
     usage = sum(len(body) for _, body in current.values())
     result = command(vm, "sql", i).splitlines()
-    assert result[-len(rows) - 3 :] == ["ok", str(usage), "0", *rows], result
+    assert result[-len(rows) - 3 :] == ["ok", f"{usage}|{len(rows)}", "0", *rows], (
+        result
+    )
     print(
         f"Volume {i}: SQLite integrity ok, {len(rows)} encrypted keys, {usage} bytes, no pending writes"
     )
@@ -224,6 +230,167 @@ def exhaust_checkpoint(vm, leader, current):
     return [disk["base"] for disk in states]
 
 
+AGED = "aged-cleanup"
+
+
+class GuestTime(datetime):
+    @classmethod
+    def utcnow(cls):
+        return super().utcnow() + timedelta(days=3)
+
+
+def inventory(s3):
+    versions = s3.list_object_versions(Bucket=AGED)
+    uploads = s3.list_multipart_uploads(Bucket=AGED)
+    assert not versions["IsTruncated"] and not uploads["IsTruncated"]
+    assert not versions.get("DeleteMarkers")
+    return (
+        {(v["Key"], v["VersionId"], v["IsLatest"]) for v in versions["Versions"]},
+        {(u["Key"], u["UploadId"]) for u in uploads.get("Uploads", [])},
+    )
+
+
+def aged_cleanup():
+    versions = {}
+    uploads = {}
+    expired = set()
+    stale = set()
+    locks = {
+        "due/held": {"ObjectLockLegalHoldStatus": "ON"},
+        "due/retained": {
+            "ObjectLockMode": "COMPLIANCE",
+            "ObjectLockRetainUntilDate": datetime.now(UTC).replace(microsecond=0)
+            + timedelta(days=7),
+        },
+    }
+
+    def write(key, latest, **options):
+        body = os.urandom(4097)
+        obj = s3.put_object(Bucket=AGED, Key=key, Body=body, **options)
+        assert obj["ServerSideEncryption"] == "AES256"
+        versions[key, obj["VersionId"], latest] = body
+
+    def upload(key, **options):
+        obj = s3.create_multipart_upload(Bucket=AGED, Key=key, **options)
+        uid = obj["UploadId"]
+        body = os.urandom(8193)
+        part = s3.upload_part(
+            Bucket=AGED, Key=key, UploadId=uid, PartNumber=1, Body=body
+        )
+        uploads[key, uid] = (part["ETag"], body)
+
+    with boot() as vm:
+        for i in range(3):
+            command(vm, "start", i)
+        s3 = client(ready())
+        # Bookworm's botocore serializes the boolean header as "True".
+        s3.meta.events.register(
+            "before-sign.s3.CreateBucket",
+            lambda request, **_: request.headers.replace_header(
+                "x-amz-bucket-object-lock-enabled", "true"
+            ),
+        )
+        s3.create_bucket(Bucket=AGED, ObjectLockEnabledForBucket=True)
+        # Each kind alone exceeds the 16-name batch, regardless of directory order.
+        due = [f"due/{i}" for i in range(20)]
+        for key in due:
+            write(key, False)
+            upload(key)
+        expired.update(versions)
+        stale.update(uploads)
+        for key in [*locks, "outside"]:
+            write(key, False, **locks.get(key, {}))
+            upload(key, **locks.get(key, {}))
+        write("due/recent", False)
+        for key in [*due, *locks, "outside"]:
+            write(key, True)
+
+    # Debian's botocore signs with datetime.utcnow(). Keep the offset local
+    # to the disposable driver and the two guest boots that use this RTC.
+    with patch("botocore.auth.datetime.datetime", GuestTime):
+        with boot(rtc=GuestTime.utcnow()) as vm:
+            for i in range(3):
+                command(vm, "scan", i)
+            leader = ready()
+            s3 = client(leader)
+            # An old object only becomes noncurrent today.
+            write("due/recent", True)
+            upload("due/recent")
+            assert inventory(s3) == (versions.keys(), uploads.keys())
+            rule = {
+                "ID": "aged",
+                "Filter": {"Prefix": "due/"},
+                "Status": "Enabled",
+                "NoncurrentVersionExpiration": {"NoncurrentDays": 1},
+                "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1},
+            }
+            before = state(vm, leader)["commit"]
+            s3.put_bucket_lifecycle_configuration(
+                Bucket=AGED, LifecycleConfiguration={"Rules": [rule]}
+            )
+            vm.expect(r"lifecycle_expired=(\d+) ")
+            first = int(vm.match.group(1))
+            command(vm, "pause", leader)
+            cut = state(vm, leader)["commit"]
+            # One rule write and exactly one committed batch before failover.
+            assert cut == before + 2, (before, cut)
+            assert 0 < first < len(expired) + len(stale)
+            successor = ready((leader + 1) % 3)
+            assert successor != leader
+            s3 = client(successor)
+            expected = (versions.keys() - expired, uploads.keys() - stale)
+            deadline = time.monotonic() + 60
+            while (found := inventory(s3)) != expected:
+                assert time.monotonic() < deadline, found
+                time.sleep(0.2)
+            commit = state(vm, successor)["commit"]
+            assert commit > cut
+            print(
+                f"Paused store-{leader} after {first} expirations at {cut}; "
+                f"store-{successor} finished at {commit}"
+            )
+
+        # Leave the rule in place but disable scans so replay alone must
+        # preserve the removals, including on the previously paused voter.
+        with boot(rtc=GuestTime.utcnow()) as vm:
+            for i in range(3):
+                command(vm, "start", i)
+            s3 = client(ready())
+            assert inventory(s3) == expected
+            for i in range(3):
+                deadline = time.monotonic() + 45
+                while state(vm, i, "cursor").get("index", 0) < commit:
+                    assert time.monotonic() < deadline, i
+                    time.sleep(0.25)
+            for key, version, latest in expected[0]:
+                obj = s3.get_object(Bucket=AGED, Key=key, VersionId=version)
+                assert obj["Body"].read() == versions[key, version, latest]
+                if not latest:
+                    assert locks.get(key, {}).items() <= obj.items()
+            for key, uid in stale:
+                try:
+                    s3.list_parts(Bucket=AGED, Key=key, UploadId=uid)
+                except ClientError as exc:
+                    assert exc.response["Error"]["Code"] == "NoSuchUpload", exc
+                else:
+                    raise AssertionError(uid)
+            for key, uid in expected[1]:
+                etag, body = uploads[key, uid]
+                s3.complete_multipart_upload(
+                    Bucket=AGED,
+                    Key=key,
+                    UploadId=uid,
+                    MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": etag}]},
+                )
+                obj = s3.get_object(Bucket=AGED, Key=key)
+                assert obj["Body"].read() == body
+                assert locks.get(key, {}).items() <= obj.items()
+            print(
+                f"Scans off: expired {len(expired)} versions and {len(stale)} uploads; "
+                f"verified {len(expected[0])} versions and {len(expected[1])} completed uploads"
+            )
+
+
 def main():
     versions = []
     current = {}
@@ -323,3 +490,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    aged_cleanup()

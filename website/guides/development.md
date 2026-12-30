@@ -121,3 +121,10 @@ The same guest exercises two disk failures on `main`:
    and the client lost the reply. Free the space, restart all voters and
    write another version. Each voter must advance its own checkpoint and
    apply the same committed history.
+
+The final phase advances the guest clock and the test client's signing
+clock by three days. It pauses the leader after the first lifecycle
+batch and lets the successor expire old versions and abort stale uploads.
+After another boot with cleanup disabled, the driver checks that every
+voter applied the changes. It reads each retained version and completes
+the surviving uploads to verify their bytes. The host clock never changes.

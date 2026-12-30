@@ -52,7 +52,10 @@ while read -r op i; do
     vol=/mnt/$i
     case $op in
         single) KOOLER_DATA=/single KOOLER_PORT=9003 chroot /app /kooler serve & ;;
-        start)
+        pause) kill -STOP "$(cat "/run/pid$i")" ;;
+        start|scan)
+            export KOOLER_HA_EXPIRY_SECONDS=0
+            if [ "$op" = scan ]; then export KOOLER_HA_EXPIRY_SECONDS=1; fi
             ip netns exec n$i sh -ec '
                 mount -o bind "$1" /app/data
                 export HOSTNAME=store-$2
@@ -65,7 +68,7 @@ while read -r op i; do
             if [ "$i" != 3 ]; then vol=$vol/.work; fi
             sqlite3 -readonly "$vol/.catalog.sqlite" '
                 PRAGMA integrity_check;
-                SELECT bytes FROM usage;
+                SELECT bytes,live FROM usage;
                 SELECT count(*) FROM pending;
                 SELECT key,json_extract(meta,"$.version"),size,json_extract(meta,"$.encrypted") FROM objects ORDER BY key;'
             ;;

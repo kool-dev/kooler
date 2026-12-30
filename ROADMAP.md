@@ -6,7 +6,8 @@ of cluster services. Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
 requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
-**Next:** test prolonged partitions and qualify recovery on deployment storage.
+**Next:** measure storage monitoring overhead for large deployments, test
+prolonged partitions and qualify recovery on deployment storage.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -180,6 +181,9 @@ tag identifies a build; production readiness requires the checks below.
   leader loss and refused a minority scrape during a 30-second partition.
   A catalog from `b891eb2` migrated with five live objects across three
   buckets. All 12 dashboard PromQL expressions parsed.
+- [ ] Measure scrape latency, memory and impact on PUT latency as bucket
+  counts grow. Test alert delivery during leader changes and low space on
+  individual voter volumes.
 - [x] Upgrade `main` to Blood 0.0.27 and pin all seven dependencies.
   Use service defaults for catalog queries and `std.sys.Random` for IDs
   and election timing. All 50 Blood tests passed in debug and release
@@ -306,8 +310,13 @@ tag identifies a build; production readiness requires the checks below.
   voters reached commit 205. After disabling the rules and restarting all
   pods, marker IDs, archived bytes, legal hold, COMPLIANCE retention and an
   unversioned deletion survived.
-- [ ] Test HA noncurrent expiration and stale multipart cleanup with aged
-  data. Measure latency and memory for large buckets and deep histories.
+- [x] Verify [aged HA cleanup](tests/power/power.py) on encrypted ext4
+  volumes. After 12 expirations at commit 359, the successor finished
+  at 363. With scans disabled after reboot, all three voters applied
+  the removal of 20 archived versions and 20 incomplete uploads. All
+  28 surviving versions and four completed uploads matched byte for byte,
+  including recent, out-of-prefix, legal hold and COMPLIANCE cases.
+- [ ] Measure lifecycle latency and memory for large buckets and deep histories.
 - [x] Isolate the leader in [KinD](tests/ha_test.py) on `main`. During
   30 seconds of writes, the minority refused PUT and DELETE and stayed at
   commit 302. All 23 acknowledged versions matched byte for byte after
