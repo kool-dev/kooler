@@ -9,9 +9,11 @@ fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: s
     let fd = new_stage(stage)?
     defer close_file(move fd)
     let remote = "/$bucket/${encode(expected.key).replace(".", "%2E")}"
-    if !mirror_get(peer,remote,fd,expected.size) { return false }
-    preserve_index(path,fd,expected)?
-    finish_payload(fd)?
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    if !mirror_get(peer,remote,fd,mut writer,expected.size) { return false }
+    preserve_index(path,fd,mut writer,expected)?
+    emit_record(fd,mut writer)?
     let meta = expected.clone()
     meta.encrypted = Native.encrypted() == 1
     let header = std.json.encode(meta)

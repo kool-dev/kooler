@@ -209,6 +209,8 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
     needs { std.sys.Net, std.sys.Fs, Native } fails { std.sys.IoError } {
     let config = http.Config { max_body: if out.is_some() { 4294967295 } else { 4194304 } }
     let fixed = out.is_some() && !req.head.chunked
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
     let remaining = req.head.content_length
     let limit = if params.contains("uploadId") { 5368709120u64 } else { 5497558138880u64 }
     if fixed {
@@ -264,7 +266,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
                         let free = Native.free(file.borrow().raw_fd())
                         if free < reserve || free-reserve < buf.len() { return 507 }
                     }
-                    write_payload(file, buf.view_of())?
+                    write_payload(file,mut writer,buf.view_of())?
                 }
                 else { req.rx.push_bytes(buf.view_of()) }
                 if complete { break }
@@ -279,7 +281,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
     transfer.crc64 = crc64.value
     if want_sha1 { transfer.sha1 = std.enc.base64_str(sha1.finish(), .Standard) }
     if out is .Some(file) {
-        finish_payload(file)?
+        emit_record(file,mut writer)?
         transfer.md5 = file_md5(file, 16384, transfer.size)?
     } else {
         req.body_span.len = transfer.size.to_u32()

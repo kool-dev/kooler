@@ -109,7 +109,7 @@ fn mirror_put(peer: Peer, path: str, fields: Map<str,str>, file: std.os.Fd, star
     mirror_status()
 }
 
-fn mirror_get(peer: Peer, path: str, file: std.os.Fd, expected: u64)
+fn mirror_get(peer: Peer, path: str, file: std.os.Fd, mut writer: PayloadWriter, expected: u64)
     -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
     if !mirror_open(peer,.Get,path,empty_fields(),0) { return false }
     defer Native.out_close()
@@ -117,7 +117,7 @@ fn mirror_get(peer: Peer, path: str, file: std.os.Fd, expected: u64)
     let .Some(head)=mirror_reply(mut rx) else { return false }
     if head.status!=200 { return false }
     mirror_body(head,mut rx,.Some(expected),|part: [u8]| -> bool {
-        (try write_payload(file,part)).is_ok()
+        (try write_payload(file,mut writer,part)).is_ok()
     })
 }
 

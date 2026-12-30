@@ -243,6 +243,8 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     if small { return error_response(400, "EntityTooSmall") }
     let body = new_stage(transfer.stage)?
     defer close_file(move body)
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
     let whole = PayloadHash { algorithm:if composite { "" } else { algorithm.clone() } }
     let index = ""
     for n in numbers {
@@ -250,12 +252,12 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
         let part = metadata(path)?
         let length = std.sys.Fs.stat(path)?.len - overhead(part)
         if length < part.size { return error_response(500, "InternalError") }
-        append_hashed(path, body, length-part.size, part.size, part.sha256,mut whole)?
+        append_hashed(path,body,mut writer,length-part.size,part.size,part.sha256,mut whole)?
         if !index.is_empty() { index.push("\n") }
         index.push("${part.size}:${part.sum_algorithm}:${part.sum_value}:${part.etag.replace("\"","")}")
     }
-    write_payload(body,index)?
-    finish_payload(body)?
+    write_payload(body,mut writer,index)?
+    emit_record(body,mut writer)?
     let (hash,full) = finish_hash(move whole)
     let sum = full.clone()
     if composite {

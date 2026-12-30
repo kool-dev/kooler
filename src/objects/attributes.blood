@@ -24,13 +24,13 @@ fn index_bytes(fd: std.os.Fd, meta: Metadata) -> std.bytes.Bytes
     buf
 }
 
-fn preserve_index(path: str, dest: std.os.Fd, meta: Metadata)
+fn preserve_index(path: str, dest: std.os.Fd, mut writer: PayloadWriter, meta: Metadata)
     needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     if meta.index_size==0 { return }
     let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
     defer close_file(move fd)
     let buf = index_bytes(fd,meta)?
-    write_payload(dest,buf.view_of())?
+    write_payload(dest,mut writer,buf.view_of())?
 }
 
 fn object_parts(path: str, meta: Metadata) -> Vec<ObjectPart>

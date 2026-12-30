@@ -33,6 +33,14 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
+On `main`, the [Blood encryption code](src/storage/encryption.blood) buffers up to
+64 KiB of plaintext per staged write. Multipart completion uses the same
+buffer across part boundaries and the part index. OpenSSL authenticates
+each record separately. Even a one-byte range request verifies the entire
+record containing that byte before sending it to the client. The 16 KiB
+metadata header has its own authentication tag and remains readable on
+disk. The file format is unchanged.
+
 On `main`, `GetPart` reads an unfinished upload directly from its part
 file. After completion, Kooler looks for the upload ID in the current
 object header and, for callers with version access, in that key's history.

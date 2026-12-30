@@ -185,8 +185,10 @@ fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, 
         let free = Native.free(file.borrow().raw_fd())
         if free<reserve || free-reserve<line.len()+32 { return false }
     }
-    write_payload(file,line)?
-    finish_payload(file)?
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    write_payload(file,mut writer,line)?
+    emit_record(file,mut writer)?
     let meta = Metadata { key, size:line.len(), media:media.clone(), headers:Map.new<str,str>(),
         modified:event.stamp.clone(), sha256:std.enc.hex_32(std.crypto.sha256(line)), etag:"\"${std.enc.hex_str(std.crypto.md5(line))}\"" }
     let journal = "/data/.work/.changes"
