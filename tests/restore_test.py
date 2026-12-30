@@ -1,6 +1,7 @@
 """Signed archive access, version-specific restores and recovery."""
 
 import base64
+import bz2
 import hashlib
 import json
 import os
@@ -465,15 +466,18 @@ def check_job(client, old):
     assert sorted(rows) == ["ObjectRestore:Completed", "ObjectRestore:Post"]
 
 
-def queue_query(client, revoke=False):
+def queue_query(client, revoke=False, compressed=False):
     source = {"Bucket": bucket, "Key": "archived.csv"}
     dest = "restore-results"
     client.create_bucket(Bucket=dest)
     client.put_bucket_versioning(
         Bucket=dest, VersioningConfiguration={"Status": "Enabled"}
     )
+    body = DATA + b"skip,0\n"
     version = client.put_object(
-        **source, Body=DATA + b"skip,0\n", StorageClass="GLACIER"
+        **source,
+        Body=bz2.compress(body) if compressed else body,
+        StorageClass="GLACIER",
     )["VersionId"]
     client.put_object(**source, Body=b"wrong,1\n", StorageClass="GLACIER")
     source["VersionId"] = version
@@ -488,6 +492,8 @@ def queue_query(client, revoke=False):
         },
         "OutputLocation": {"S3": {"BucketName": dest, "Prefix": "reports/"}},
     }
+    if compressed:
+        query["SelectParameters"]["InputSerialization"]["CompressionType"] = "BZIP2"
     expect(
         400,
         "InvalidRequest",
@@ -563,7 +569,7 @@ def jobs(root, cluster):
             clients, _ = connect()
             leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
             old = queue_job(clients[leader], "DEEP_ARCHIVE")
-            query = queue_query(clients[leader])
+            query = queue_query(clients[leader], compressed=True)
             docker("kill", nodes[leader])
             client = clients[(leader + 1) % 3]
             successor = int(ready(client.meta.endpoint_url).split("-")[-1])

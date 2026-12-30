@@ -49,7 +49,9 @@ deletes in `0.9.0`.**
   64 projected columns and 16 comparisons. Input and output records are
   limited to 1 MiB each, CSV to 4,096 fields and JSON to 64 nesting levels.
   Each element of a streamed JSON array counts as a separate record.
-  Gzip input has a 1 GiB decoded limit. [ScanRange](OPERATIONS.md#split-a-select-query-by-byte-range)
+  Gzip and BZIP2 input have a 1 GiB decoded limit per query, including
+  concatenated BZIP2 streams. Legacy randomized blocks are unsupported.
+  [ScanRange](OPERATIONS.md#split-a-select-query-by-byte-range)
   requires uncompressed JSON Lines or CSV with multiline fields disabled.
 - On `main`, [metadata reports](OPERATIONS.md#bucket-metadata-reports)
   use one configuration per bucket. Journal retention starts at seven

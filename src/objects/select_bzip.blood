@@ -1,0 +1,265 @@
+namespace kooler
+
+@derive(Copy)
+enum BzipError { Invalid, TooLarge }
+
+// BZIP2 reads most-significant bits first. Refill from the pinned object
+// only when a code crosses the current plaintext buffer.
+struct BzipBits {
+    offset: u64
+    size: u64
+    scanned: u64 = 0
+    buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    at: u64 = 0
+    bits: u64 = 0
+    count: u64 = 0
+    verify: bool = false
+    hash: std.crypto.Sha256 = std.crypto.Sha256.new()
+}
+
+fn bz_read(file: std.os.Fd, mut src: BzipBits, width: u64) -> u64
+    needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError, BzipError } {
+    while src.count<width {
+        if src.at==src.buf.len() {
+            if src.scanned==src.size { fail BzipError.Invalid }
+            src.buf.clear()
+            let got=read_payload(file,src.offset+src.scanned,std.num.min(65536,src.size-src.scanned),mut src.buf)?
+            if got==0 { fail std.sys.io(.UnexpectedEof,"BZIP2 input") }
+            if src.verify { src.hash.update(src.buf.view_of()) }
+            src.scanned+=got
+            src.at=0
+        }
+        src.bits=(src.bits<<8) | src.buf.byte(src.at).to_u64()
+        src.at+=1
+        src.count+=8
+    }
+    src.count-=width
+    (src.bits>>src.count) & ((1u64<<width)-1)
+}
+
+struct BzipCodes {
+    first: [u64;21] = [0;21]
+    count: [u64;21] = [0;21]
+    base: [u64;21] = [0;21]
+    symbols: Vec<u64> = []
+    min_len: u64 = 20
+}
+
+// Canonical Huffman codes, ordered by length then by symbol number.
+fn bz_codes(file: std.os.Fd, mut src: BzipBits, alphabet: u64) -> BzipCodes
+    needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError, BzipError } {
+    let table=BzipCodes {}
+    let lengths: [u64;258]=[0;258]
+    let width=bz_read(file,mut src,5)?
+    for i in 0..alphabet {
+        while true {
+            if width<1 || width>20 { fail BzipError.Invalid }
+            if bz_read(file,mut src,1)?==0 { break }
+            if bz_read(file,mut src,1)?==0 { width+=1 } else { width-=1 }
+        }
+        lengths[i]=width
+        table.count[width]+=1
+        table.min_len=std.num.min(table.min_len,width)
+    }
+    let code=0u64
+    for n in 1..21 {
+        table.first[n]=code
+        table.base[n]=table.symbols.len()
+        code+=table.count[n]
+        if code>(1u64<<n) { fail BzipError.Invalid }
+        code*=2
+        for i in 0..alphabet {
+            if lengths[i]==n { table.symbols.push(i) }
+        }
+    }
+    table
+}
+
+fn bz_symbol(file: std.os.Fd, mut src: BzipBits, table: BzipCodes) -> u64
+    needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError, BzipError } {
+    let n=table.min_len
+    let code=bz_read(file,mut src,n)?
+    loop {
+        let first=table.first[n]
+        if code>=first && code-first<table.count[n] { return table.symbols[table.base[n]+(code-first)] }
+        if n==20 { fail BzipError.Invalid }
+        code=code*2+bz_read(file,mut src,1)?
+        n+=1
+    }
+}
+
+fn bz_front(mut list: [u8], index: u64) -> u8 {
+    let byte=list[index]
+    let i=index
+    while i>0 { list[i]=list[i-1]; i-=1 }
+    list[0]=byte
+    byte
+}
+
+// Decode RUNA/RUNB and move-to-front symbols into the low byte of
+// each word. The upper bits hold the inverse Burrows-Wheeler links.
+fn bz_block(file: std.os.Fd, mut src: BzipBits, capacity: u64, mut words: Vec<u32>) -> u64
+    needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError, BzipError } {
+    if bz_read(file,mut src,1)?!=0 { fail BzipError.Invalid }
+    let origin=bz_read(file,mut src,24)?
+    let used=bz_read(file,mut src,16)?
+    let list: [u8;256]=[0;256]
+    let size=0u64
+    for i in 0..16 {
+        if (used & (32768u64>>i))==0 { continue }
+        let mask=bz_read(file,mut src,16)?
+        for j in 0..16 {
+            if (mask & (32768u64>>j))!=0 { list[size]=(i*16+j).to_u8(); size+=1 }
+        }
+    }
+    let groups=bz_read(file,mut src,3)?
+    let count=bz_read(file,mut src,15)?
+    if size==0 || groups<2 || groups>6 || count==0 || count>18002 { fail BzipError.Invalid }
+    let order: [u8;6]=[0,1,2,3,4,5]
+    let selectors=Vec.with_capacity<u8>(count)
+    for _ in 0..count {
+        let i=0u64
+        while bz_read(file,mut src,1)?!=0 {
+            i+=1
+            if i>=groups { fail BzipError.Invalid }
+        }
+        selectors.push(bz_front(mut order,i))
+    }
+    let tables=Vec.with_capacity<BzipCodes>(groups)
+    for _ in 0..groups { tables.push(bz_codes(file,mut src,size+2)?) }
+    words.clear()
+    let freq: [u64;256]=[0;256]
+    let weight=1u64
+    let done=false
+    for group in selectors {
+        for _ in 0..50 {
+            let symbol=bz_symbol(file,mut src,tables[group.to_u64()])?
+            if symbol==size+1 { done=true; break }
+            let copies=1u64
+            let byte=list[0]
+            if symbol<2 {
+                copies=weight*(symbol+1)
+                weight*=2
+            } else {
+                weight=1
+                byte=bz_front(mut list,symbol-1)
+            }
+            if copies>capacity-words.len() { fail BzipError.Invalid }
+            freq[byte.to_u64()]+=copies
+            for _ in 0..copies { words.push(byte.to_u32()) }
+        }
+        if done { break }
+    }
+    if !done || origin>=words.len() { fail BzipError.Invalid }
+    let sum=0u64
+    for i in 0..256 {
+        let n=freq[i]
+        freq[i]=sum
+        sum+=n
+    }
+    for i in 0..words.len() {
+        let byte=(words[i] & 255).to_u64()
+        let at=freq[byte]
+        words[at]=words[at] | (i.to_u32()<<8)
+        freq[byte]+=1
+    }
+    (words[origin]>>8).to_u64()
+}
+
+struct BzipStream {
+    src: BzipBits
+    capacity: u64 = 0
+    words: Vec<u32> = []
+    position: u64 = 0
+    left: u64 = 0
+    previous: u8 = 0
+    streak: u64 = 0
+    copies: u64 = 0
+    table: Vec<u32> = []
+    expected: u32 = 0
+    crc: u32 = 0
+    combined: u32 = 0
+    remaining: u64 = 1073741824
+    finished: bool = false
+}
+
+// Each member has a combined CRC in addition to the individual block
+// CRCs. Only the member trailer is padded to a whole byte.
+fn bz_next(file: std.os.Fd, mut stream: BzipStream)
+    needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError, BzipError } {
+    while true {
+        if stream.capacity==0 {
+            if bz_read(file,mut stream.src,24)?!=0x425a68 { fail BzipError.Invalid }
+            let level=bz_read(file,mut stream.src,8)?
+            if level<49 || level>57 { fail BzipError.Invalid }
+            stream.capacity=(level-48)*100000
+            stream.combined=0
+        }
+        let marker=bz_read(file,mut stream.src,48)?
+        let crc=bz_read(file,mut stream.src,32)?.to_u32()
+        if marker==0x177245385090 {
+            if crc!=stream.combined { fail BzipError.Invalid }
+            stream.src.count=0
+            stream.capacity=0
+            if stream.src.at==stream.src.buf.len() && stream.src.scanned==stream.src.size {
+                stream.finished=true
+                return
+            }
+            continue
+        }
+        if marker!=0x314159265359 { fail BzipError.Invalid }
+        stream.expected=crc
+        stream.crc=std.u32.MAX
+        stream.streak=0
+        stream.position=bz_block(file,mut stream.src,stream.capacity,mut stream.words)?
+        stream.left=stream.words.len()
+        return
+    }
+}
+
+// The final run-length stage can expand far beyond the transform block.
+// Retain only the current run when Select's output buffer fills.
+fn bz_chunk(file: std.os.Fd, mut stream: BzipStream, mut out: std.bytes.Bytes)
+    needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError, BzipError } {
+    if stream.finished { return }
+    if stream.table.is_empty() {
+        for i in 0..256 {
+            let entry=i.to_u32()<<24
+            for _ in 0..8 {
+                let poly=if (entry>>31)==1 { 0x04c11db7u32 } else { 0u32 }
+                entry=(entry<<1)^poly
+            }
+            stream.table.push(entry)
+        }
+    }
+    if stream.left==0 && stream.copies==0 {
+        bz_next(file,mut stream)?
+        if stream.finished { return }
+    }
+    while out.len()<65536 && (stream.left>0 || stream.copies>0) {
+        if stream.copies==0 {
+            let word=stream.words[stream.position]
+            stream.position=(word>>8).to_u64()
+            stream.left-=1
+            let byte=(word & 255).to_u8()
+            if stream.streak==4 {
+                stream.copies=byte.to_u64()
+                stream.streak=0
+                continue
+            }
+            stream.streak=if byte==stream.previous { stream.streak+1 } else { 1 }
+            stream.previous=byte
+            stream.copies=1
+        }
+        if stream.remaining==0 { fail BzipError.TooLarge }
+        stream.remaining-=1
+        stream.copies-=1
+        let index=(stream.crc>>24)^stream.previous.to_u32()
+        stream.crc=(stream.crc<<8)^stream.table[index.to_u64()]
+        out.push_byte(stream.previous)
+    }
+    if stream.left==0 && stream.copies==0 {
+        if stream.streak==4 || (stream.crc^std.u32.MAX)!=stream.expected { fail BzipError.Invalid }
+        stream.combined=((stream.combined<<1) | (stream.combined>>31))^stream.expected
+    }
+}

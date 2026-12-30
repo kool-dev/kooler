@@ -59,7 +59,7 @@ test "Select rejects unsupported expressions and serialization instead of ignori
         "select s.* from s3object t","select * from s3object where a=1 or b=2","select cast(x as) from s3object"] {
         assert (try select_fixture(sql,"<CSV/>","<JSON/>")).is_err()
     }
-    for input in ["<CSV/><JSON/>","<Parquet/>","<CSV/><CompressionType>BZIP2</CompressionType>",
+    for input in ["<CSV/><JSON/>","<Parquet/>","<CSV/><CompressionType>ZIP</CompressionType>",
         "<CSV><FileHeaderInfo>Maybe</FileHeaderInfo></CSV>","<JSON><Type>OTHER</Type></JSON>"] {
         assert (try select_fixture("SELECT * FROM S3Object",input,"<CSV/>")).is_err()
     }

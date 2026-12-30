@@ -15,6 +15,7 @@ struct SelectTest {
 struct SelectPlan {
     range: Option<SelectRange> = .None
     gzip: bool = false
+    bzip: bool = false
     json_in: bool = false
     json_out: bool = false
     document: bool = false
@@ -81,6 +82,7 @@ fn select_options(fields: Vec<Element>) -> SelectPlan fails { std.Malformed } {
     let kind=values.get("InputSerialization/JSON/Type") ?? "DOCUMENT"
     let compression=values.get("InputSerialization/CompressionType") ?? "NONE"
     plan.gzip=compression=="GZIP"
+    plan.bzip=compression=="BZIP2"
     plan.document=plan.json_in && kind=="DOCUMENT"
     plan.header=values.get("$input/FileHeaderInfo") ?? "NONE"
     let delimiter=values.get("$input/FieldDelimiter") ?? ","
@@ -92,7 +94,7 @@ fn select_options(fields: Vec<Element>) -> SelectPlan fails { std.Malformed } {
     let format=if plan.json_out { "JSON" } else { "CSV" }
     plan.ending=values.get("OutputSerialization/$format/RecordDelimiter") ?? "\n"
     if values.lookup("ExpressionType")!=.Some("SQL") || plan.json_in==values.contains(input) || plan.json_out==values.contains(output) ||
-        (!plan.gzip && compression!="NONE") || (kind!="DOCUMENT" && kind!="LINES") ||
+        (!plan.gzip && !plan.bzip && compression!="NONE") || (kind!="DOCUMENT" && kind!="LINES") ||
         (plan.header!="NONE" && plan.header!="USE" && plan.header!="IGNORE") || (values.get("$input/RecordDelimiter") ?? "\n")!="\n" ||
         (quote!="ASNEEDED" && quote!="ALWAYS") || (progress!="true" && progress!="false") ||
         (multiline!="true" && multiline!="false") || comments.len()!=1 || plan.ending.is_empty() || plan.ending.len()>2 {
@@ -110,7 +112,7 @@ fn select_options(fields: Vec<Element>) -> SelectPlan fails { std.Malformed } {
     plan.comments=comments.byte(0)
     plan.multiline=multiline=="true"
     if values.contains("ScanRange") {
-        if plan.gzip || plan.document || plan.multiline { fail std.Malformed { at:0 } }
+        if plan.gzip || plan.bzip || plan.document || plan.multiline { fail std.Malformed { at:0 } }
         plan.range=.Some(select_range(values)?)
     }
     plan.progress=progress=="true"

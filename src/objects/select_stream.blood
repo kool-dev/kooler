@@ -107,6 +107,7 @@ fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, s
     let scan=SelectScan {}
     let buf=std.bytes.Bytes.new()
     let decoder=std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out:1073741824 })
+    let bzip=BzipStream { src:BzipBits { offset,size,verify:sink.archive } }
     let drain=false
     let scanned=0u64
     let processed=0u64
@@ -126,7 +127,15 @@ fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, s
     let next=millis()+5000
     while !window.done && plan.limit>0 && (scan.matched<plan.limit || !plan.count.is_empty()) {
         buf.clear()
-        if !drain && window.cursor<size {
+        if plan.bzip {
+            try { bz_chunk(file,mut bzip,mut buf)? } catch {
+                BzipError.TooLarge => return "MaxDecompressedSizeExceeded",
+                BzipError.Invalid => return "TruncatedInput",
+                std.sys.IoError { .. } => return "InternalError",
+            }
+            scanned=bzip.src.scanned
+            if bzip.finished { break }
+        } else if !drain && window.cursor<size {
             let got=read_payload(file,offset+window.cursor,std.num.min(size-window.cursor,65536),mut buf) ?? 0
             if got==0 { return "InternalError" }
             if sink.archive { sink.input.update(buf.view_of()) }
@@ -150,7 +159,7 @@ fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, s
             n=hi
         } else {
             window.cursor=scanned
-            if n==0 && scanned==size { break }
+            if !plan.bzip && n==0 && scanned==size { break }
         }
         while at<n {
             let used=select_chunk(plan,mut scan,buf.view_range(at,n))
@@ -175,8 +184,9 @@ fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, s
         select_records(peer,scan.output,mut sent,mut sink)?
     }
     if sink.archive {
-        if !sink.expected.is_empty() && scanned==size && std.enc.hex_32(sink.input.finish())!=sink.expected {
-            return "InternalError"
+        if !sink.expected.is_empty() && scanned==size {
+            let actual=if plan.bzip { bzip.src.hash.finish() } else { sink.input.finish() }
+            if std.enc.hex_32(actual)!=sink.expected { return "InternalError" }
         }
         return ""
     }

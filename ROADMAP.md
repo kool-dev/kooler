@@ -44,7 +44,7 @@ local queue filters matter to self-hosted clients even when AWS SQS is absent.
 | Access control | `GetBucketAcl`, `PutBucketAcl`, `PutBucketPolicy`, `PutPublicAccessBlock`, `GetObjectAcl`, `PutObjectAcl` | Policy conditions, XML grants and public access blocks. Preserve private defaults. |
 | Data protection | `PutObjectLockConfiguration`, `PutObjectRetention`, `GetBucketLifecycle`, `PutBucketLifecycle`, `PutBucketLifecycleConfiguration`, `PutBucketReplication` | Retention boundaries, legacy rules, tag filters and replication of version history. |
 | Reports and events | `GetBucketNotification`, `PutBucketNotification`, `PutBucketNotificationConfiguration`, `PutBucketAnalyticsConfiguration`, `PutBucketInventoryConfiguration`, `PutBucketLogging`, `PutBucketMetricsConfiguration` | Legacy queue responses, event coverage, report formats and tag filters. |
-| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, SELECT output settings, SQL coverage, Parquet and BZIP2. |
+| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, SELECT output settings, SQL coverage and Parquet. |
 
 ### Local design or AWS service dependencies (22)
 
@@ -280,6 +280,15 @@ tag identifies a build; production readiness requires the checks below.
   Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
+- [x] On `main`, decode [BZIP2 in Blood](src/objects/select_bzip.blood).
+  [Signed Select tests](tests/select_test.py) verified encrypted CSV and JSON
+  across restart and HA leader loss. Both HA transfer modes also recovered a
+  [BZIP2 archive query](tests/restore_test.py). All 128 Blood tests passed
+  in debug and release. A local encrypted single-worker run returned the
+  original 1,210,000 CSV bytes at every compression level. Worker peak RSS
+  stayed at 16,612 KiB for one and 16 concatenated level-9 members (1.21 MB
+  and 19.36 MB decoded). A separate 1,028 MiB input of repeated CSV comment
+  lines stopped at the 1 GiB limit with `MaxDecompressedSizeExceeded`.
 - [x] On `main`, support [Select scan ranges](OPERATIONS.md#split-a-select-query-by-byte-range).
   [Blood tests](src/objects/select_range_tests.blood) checked 660 combinations
   of bounds and block sizes. [Signed requests](tests/select_test.py) verified

@@ -86,6 +86,15 @@ builds a plan for one object. Queries never run against SQLite. The
 between blocks, checks encrypted blocks before decoding and frames results
 with CRC32 checksums. A slow client occupies a worker until the query ends.
 
+On `main`, the [Blood BZIP2 decoder](src/objects/select_bzip.blood) reads
+compressed bytes through the same authenticated object reader. It stores one
+transform block of up to 900,000 entries, with the byte and its inverse
+Burrows-Wheeler index packed into one 32-bit word. Run-length expansion
+feeds the parser at most 64 KiB at a time. The decoder verifies each block
+CRC and the combined CRC at the end of each member. `LIMIT` can finish a
+query before it reaches those checks. A successful limited query therefore
+doesn't verify the whole file.
+
 For [ScanRange](OPERATIONS.md#split-a-select-query-by-byte-range) on `main`,
 the worker seeks one byte before the requested start. If that byte is a
 newline, the next row starts inside the range. Otherwise the worker skips

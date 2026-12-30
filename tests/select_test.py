@@ -1,8 +1,10 @@
 """Decode real SelectObjectContent events through botocore on both deployments."""
 
+import bz2
 import gzip
 import json
 import os
+import random
 import sys
 import tempfile
 from itertools import chain
@@ -147,6 +149,7 @@ def ranges(client):
         (CSV, {"Start": 0}),
         ({"JSON": {"Type": "DOCUMENT"}}, {"Start": 0}),
         ({**LINES, "CompressionType": "GZIP"}, {"Start": 0}),
+        ({**LINES, "CompressionType": "BZIP2"}, {"Start": 0}),
     ]:
         expect(
             400,
@@ -159,6 +162,55 @@ def ranges(client):
         "Encrypted ScanRange: inclusive CSV, suffix, CRLF, split UTF-8, headers, JSON Lines and stats passed"
     )
     return args
+
+
+def bzip_queries(client):
+    # Small transform blocks, multiple encrypted input records, and a CSV
+    # line that crosses both the transform and Select buffer boundaries.
+    source = {"CSV": {}, "CompressionType": "BZIP2"}
+    random_hex = random.Random(1).randbytes(530000).hex().encode()
+    rows = b"".join(
+        random_hex[i : i + 106] + b"\n" for i in range(0, len(random_hex), 106)
+    )
+    data = bz2.compress(rows, compresslevel=1)
+    assert len(data) > 8 * 65536
+    client.put_object(**obj, Body=data)
+    assert client.head_object(**obj)["ServerSideEncryption"] == "AES256"
+    args = request("SELECT * FROM S3Object", source, "CSV")
+    verify(events(client, **args), rows, len(data), len(rows))
+    limited = request("SELECT * FROM S3Object LIMIT 1", source, "CSV")
+    verify(events(client, **limited), rows[:107], 65536, 107)
+    malformed(client, data[:-1], source, "TruncatedInput")
+    malformed(
+        client, data[:10] + bytes([data[10] ^ 1]) + data[11:], source, "TruncatedInput"
+    )
+    malformed(client, bz2.compress(b"x" * 1048577), source, "OverMaxRecordSize")
+    document = b'[{"id":2},{"id":3}]'
+    data = bz2.compress(document)
+    client.put_object(**obj, Body=data)
+    args = request(
+        "SELECT s.id FROM S3Object[*] s WHERE s.id = 3",
+        {"JSON": {"Type": "DOCUMENT"}, "CompressionType": "BZIP2"},
+    )
+    verify(events(client, **args), b'{"id":3}\n', len(data), len(document))
+    # A member boundary can even split a UTF-8 character inside a JSON row.
+    rows = '{"v":"é"}\n'.encode() + b'{"v":"abc"}\n' * 100000
+    data = bz2.compress(rows[:7]) + bz2.compress(b"") + bz2.compress(rows[7:])
+    args = request(
+        "SELECT COUNT(*) FROM S3Object", {**LINES, "CompressionType": "BZIP2"}, "CSV"
+    )
+    args["Key"] = "counts.jsonl.bz2"
+    client.put_object(Bucket=bucket, Key=args["Key"], Body=data)
+    verify(events(client, **args), b"100001\n", len(data), len(rows))
+    print(
+        "Encrypted BZIP2: multi-block CSV, early LIMIT, malformed input, JSON documents and concatenated JSON Lines passed"
+    )
+    return args, len(data), len(rows)
+
+
+def repeat_bzip(client, saved):
+    args, size, processed = saved
+    verify(events(client, **args), b"100001\n", size, processed)
 
 
 def queries(client):
@@ -245,8 +297,10 @@ def standalone(root):
     with server(str(root / "encrypted"), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
         client.create_bucket(Bucket=bucket)
         saved = ranges(client)
+        compressed = bzip_queries(client)
     with server(str(root / "encrypted"), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
         verify(events(client, **saved), b"7\n", 17, 10)
+        repeat_bzip(client, compressed)
     print(
         "Select: signed CSV, gzip JSON, terminal errors, progress, stats, pinned overwrite and policy denial passed"
     )
@@ -264,6 +318,7 @@ def ha(root):
         client = clients[(leader + 1) % 3]
         client.create_bucket(Bucket=bucket)
         saved = ranges(client)
+        compressed = bzip_queries(client)
         data = queries(client)
         reader = scoped(client, command(client, "user-add", "reader", bucket, "read"))
         document(reader, data)
@@ -271,6 +326,7 @@ def ha(root):
         assert int(ready(client.meta.endpoint_url).split("-")[-1]) != leader
         document(reader, data)
         verify(events(reader, **saved), b"7\n", 17, 10)
+        repeat_bzip(reader, compressed)
         deny_reader(client, reader)
         expect(403, "AccessDenied", reader.select_object_content, **saved)
         print(

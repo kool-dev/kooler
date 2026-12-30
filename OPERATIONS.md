@@ -891,10 +891,18 @@ other aggregate functions are unavailable.
 - **JSON:** Use `{"JSON": {"Type": "LINES"}}` for one value per line.
   For `DOCUMENT`, use `FROM S3Object` for one value or `FROM S3Object[*] s`
   to stream a top-level array. Use an alias for nested paths like `s.user.id`.
-- **Compression:** Add `"CompressionType": "GZIP"` alongside `CSV` or
-  `JSON` in `InputSerialization`. Gzip input can expand to 1 GiB. For
-  example, query a [bucket inventory](#bucket-inventory) data file with
-  `{"CSV": {}, "CompressionType": "GZIP"}` and positional columns.
+- **Compression:** Set `CompressionType` alongside `CSV` or `JSON` in
+  `InputSerialization`. Use `GZIP` for a [bucket inventory](#bucket-inventory)
+  data file. On `main`, use `{"CSV": {}, "CompressionType": "BZIP2"}` for
+  a headerless `.csv.bz2` file. Both formats also work with
+  [archive SELECT jobs](#query-an-archive).
+
+Kooler accepts BZIP2 levels 1–9 and concatenated streams. Legacy randomized
+blocks are unsupported. The 1 GiB decoded limit applies across the entire
+query, including all members. `MaxDecompressedSizeExceeded` means the
+decoder reached that limit. Split the input into smaller objects and query
+them separately. For `TruncatedInput`, check the compression setting and
+verify the file with `bzip2 -t` before uploading it again.
 
 `BytesScanned` counts source bytes read, `BytesProcessed` counts decoded
 input consumed and `BytesReturned` counts result bytes before event
@@ -920,7 +928,7 @@ interval, including the rest of the last row. Each request applies its own
 `LIMIT` or `COUNT(*)`. Keep the key unchanged across requests so all ranges
 read the same generation.
 
-Empty or reversed ranges, gzip, JSON documents and multiline CSV return
+Empty or reversed ranges, compressed input, JSON documents and multiline CSV return
 `400 InvalidRequest` when used with `ScanRange`. Archive SELECT restore
 jobs do not accept ranges.
 
