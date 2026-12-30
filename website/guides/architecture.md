@@ -109,8 +109,9 @@ and Raft, so a new leader starts with fresh counters.
 On `main`, [storage gauges](OPERATIONS.md#storage-usage) use the local
 SQLite catalog. Each voter updates counts and quota bytes in the same
 transaction as the current object listing. The first upgrade counts
-existing rows once. Scrapes read one usage row per populated bucket
-without opening object files. With bucket labels enabled, Kooler also
+existing rows once. By default SQLite sums usage in one query and returns
+one row to the worker. With bucket labels enabled, Kooler reads one row
+per populated bucket and
 lists bucket directories to report empty buckets. In HA the leader
 checks quorum under the shared publication lock before reading usage.
 

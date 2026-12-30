@@ -1,5 +1,30 @@
 namespace kooler
 
+test "aggregate and labeled scrapes agree and reject invalid bucket counts" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db=catalog_db(tmp.path())?
+        provide { CatalogDB(move db,0) } {
+            let _=setup_catalog(false)?
+            for details in [false,true] {
+                let buckets=Map.new<str,BucketUsage>()
+                Catalog.batch("DELETE FROM usage")?
+                let empty=scrape_usage(details,mut buckets)?
+                assert empty.live==0 && empty.bytes==0
+                Catalog.batch("INSERT INTO usage VALUES('one',8,2),('two',0,1),('empty',0,0)")?
+                let total=scrape_usage(details,mut buckets)?
+                assert total.live==3 && total.bytes==8
+                assert buckets.len()==if details { 2 } else { 0 }
+                Catalog.batch("UPDATE usage SET live=-1 WHERE bucket='two'")?
+                assert (try scrape_usage(details,mut buckets)).is_err()
+                Catalog.batch("UPDATE usage SET live=0,bytes=1 WHERE bucket='two'")?
+                assert (try scrape_usage(details,mut buckets)).is_err()
+            }
+        }
+    }
+}
+
 test "legacy usage migration counts zero-byte objects and survives replacement and deletion" {
     provide { std.sys.Host } {
         let tmp=std.r#test.TempDir.new()?

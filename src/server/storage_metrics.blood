@@ -1,5 +1,31 @@
 namespace kooler
 
+fn scrape_usage(details: bool, mut buckets: Map<str,BucketUsage>) -> BucketUsage
+    needs { Catalog } fails { std.sys.IoError } {
+    let total=BucketUsage {}
+    // Keep the default scrape's result set constant in size. Reject bad
+    // rows before summing so another bucket can't mask a negative count.
+    let rows=if details {
+        Catalog.query("SELECT bucket,bytes,live FROM usage WHERE bytes<>0 OR live<>0")?
+    } else {
+        Catalog.query("SELECT '',coalesce(sum(bytes),0),coalesce(sum(live),0)
+FROM usage WHERE bytes<>0 OR live<>0
+HAVING coalesce(min(live),1)>0 AND coalesce(min(bytes),0)>=0")?
+    }
+    if !details && rows.is_empty() { fail std.sys.io(.Invalid,"catalog usage") }
+    for row in rows.rows {
+        let .Int(bytes)=row.vals[1] else { fail std.sys.io(.Invalid,"usage bytes") }
+        let .Int(live)=row.vals[2] else { fail std.sys.io(.Invalid,"usage count") }
+        if live<0 || (details && live==0) || bytes<0 { fail std.sys.io(.Invalid,"catalog usage") }
+        total.bytes+=bytes.to_u64()
+        total.live+=live.to_u64()
+        if details {
+            buckets.insert(column(row,0)?,BucketUsage { bytes:bytes.to_u64(),live:live.to_u64() })
+        }
+    }
+    total
+}
+
 // One catalog snapshot covers every bucket. Keep the namespace stable
 // while adding empty buckets and fence a former leader before reading.
 fn storage_metrics() -> str
@@ -14,18 +40,7 @@ fn storage_metrics() -> str
     }
     let details=std.sys.Env.var("KOOLER_METRICS_BUCKETS")==.Some("1")
     let buckets=Map.new<str,BucketUsage>()
-    let total=BucketUsage {}
-    let rows=Catalog.query("SELECT bucket,bytes,live FROM usage WHERE bytes<>0 OR live<>0")?
-    for row in rows.rows {
-        let .Int(bytes)=row.vals[1] else { fail std.sys.io(.Invalid,"usage bytes") }
-        let .Int(live)=row.vals[2] else { fail std.sys.io(.Invalid,"usage count") }
-        if live<=0 || bytes<0 { fail std.sys.io(.Invalid,"catalog usage") }
-        total.bytes+=bytes.to_u64()
-        total.live+=live.to_u64()
-        if details {
-            buckets.insert(column(row,0)?,BucketUsage { bytes:bytes.to_u64(),live:live.to_u64() })
-        }
-    }
+    let total=scrape_usage(details,mut buckets)?
     let free=Native.free(lock.borrow().raw_fd())
     let reserve=std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0") ?? 0
     let out="# TYPE kooler_storage_live_bytes gauge\nkooler_storage_live_bytes ${total.bytes}\n"

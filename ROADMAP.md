@@ -185,8 +185,11 @@ tag identifies a build; production readiness requires the checks below.
   leader loss and refused a minority scrape during a 30-second partition.
   A catalog from `b891eb2` migrated with five live objects across three
   buckets. All 12 dashboard PromQL expressions parsed.
-- [ ] Measure scrape latency, memory and impact on PUT latency as bucket
-  counts grow. Test alert delivery during leader changes and low space on
+- [x] Measure [standalone scrapes](benchmarks/README.md#prometheus-scrapes-on-main)
+  at 100 and 5,000 buckets. At 5,000 buckets, SQL aggregation reduced
+  median peak anonymous memory by 4,720 KiB. Continuous scraping raised
+  PUT p95 from 1.937 ms without scrapes to 2.748 ms with totals.
+- [ ] Test alert delivery during leader changes and low space on
   individual voter volumes.
 - [x] Upgrade `main` to Blood 0.0.27 and pin all seven dependencies.
   Use service defaults for catalog queries and `std.sys.Random` for IDs

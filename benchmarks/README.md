@@ -1,5 +1,38 @@
 # Streaming benchmarks
 
+## Prometheus scrapes on main
+
+Run `uv run --with boto3 python tests/scrape_bench.py` on Linux after
+`make build`. To compare two builds, append both executable paths.
+The [driver](../tests/scrape_bench.py) creates one one-byte object per
+bucket through S3. It starts a fresh four-worker standalone server per
+trial, warms up with ten overwrites, then measures at least 300 serial
+overwrites of the same key. A second client scrapes continuously in the
+two monitoring modes. Each scrape checks the totals and bucket series count.
+
+[Results](scrapes.jsonl) show three rounds with alternating binary order.
+Each row below gives the median of three trial p95s and the median peak
+sum of server and child `RssAnon` sampled about every 5 ms. Shared pages
+can count more than once. `kooler-31114e5` is the previous build.
+
+| Buckets | Build and mode | Scrape p95 ms | PUT p95 ms | Peak KiB |
+| ---: | --- | ---: | ---: | ---: |
+| 100 | main, no scrapes | — | 1.678 | 27,004 |
+| 100 | main, totals | 2.621 | 2.116 | 28,348 |
+| 100 | main, bucket labels | 2.264 | 1.882 | 28,392 |
+| 5,000 | main, no scrapes | — | 1.937 | 27,236 |
+| 5,000 | 31114e5, totals | 4.855 | 2.600 | 33,760 |
+| 5,000 | main, totals | 3.904 | 2.748 | 29,040 |
+| 5,000 | main, bucket labels | 19.239 | 2.396 | 31,964 |
+
+At 5,000 buckets, aggregating totals in SQLite saved 4,720 KiB and
+reduced scrape p95 by 0.951 ms. PUT p95 increased by 0.148 ms.
+Continuous scrapes stress the server more than periodic polling. These
+local results cover standalone storage gauges only. HA quorum checks
+and per-prefix traffic rules add work.
+
+## Streaming workload
+
 Run from the repository root on Linux with local Docker, readable cgroup v2
 counters, OpenSSL, uv and the [build dependencies](https://kool-dev.github.io/kooler/development/).
 Allow at least 4 GiB free for the default workload. The benchmark uses
