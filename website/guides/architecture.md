@@ -133,14 +133,24 @@ commits the files and completed period together. A new leader restarts
 unfinished scans. Large reports can delay other writes during publication.
 
 On `main`, the bucket's `.tiering` file holds [archive settings](OPERATIONS.md#intelligent-tiering-configurations).
-Raft replicates the saved rules. No background process tracks access or
-archives objects.
+Raft replicates the saved rules. Intelligent-Tiering does not track access
+or move objects automatically.
 
 A [storage class transition](OPERATIONS.md#storage-class-transitions)
 rewrites the file under the write lock to update its header. Kooler stages
 the complete object and preserves its version ID. In HA, the leader also
 replicates the replacement. Changing a large photo's class costs a full
 write per replica and leaves the photo on the same volume.
+
+On `main`, [RestoreObject](OPERATIONS.md#restore-an-archived-object) writes
+a small record under `.restores/` using the same generation identity as
+object ACLs. The record binds the deadline to the storage class and ETag.
+Encrypted stores authenticate it with the existing header format. The
+payload, multipart index and catalog entry stay unchanged. HA commits the
+record through Raft. Workers check the UTC deadline before opening a
+download, so expiry needs no scheduled scan. An open download can finish.
+Each generation keeps at most one record. A repeat restore replaces it
+and permanent deletion removes it.
 
 On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses

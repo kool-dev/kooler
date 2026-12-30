@@ -1,12 +1,14 @@
 namespace kooler
 
-// Instant-access classes share the same local volume. Only move forward;
+// Storage classes share the same local volume. Only move forward;
 // replacing a lifecycle rule never reclassifies an object back to STANDARD.
 fn class_rank(name: str) -> u64 {
     match name {
         "STANDARD_IA" => 1,
         "ONEZONE_IA" => 2,
         "GLACIER_IR" => 3,
+        "GLACIER" => 4,
+        "DEEP_ARCHIVE" => 5,
         _ => 0,
     }
 }
@@ -49,7 +51,7 @@ fn transition_field(mut step: Transition, mut rule: Expiry, name: str, value: st
     } else if name=="Transition" || name=="NoncurrentVersionTransition" {
         step.archived=name=="NoncurrentVersionTransition"
         if !value.trim().is_empty() || step.target.is_empty() || step.date.is_some()==step.days.is_some() ||
-            (step.target!="GLACIER_IR" && (step.days ?? 30)<30) { fail std.Malformed { at:0 } }
+            (class_rank(step.target)<3 && (step.days ?? 30)<30) { fail std.Malformed { at:0 } }
         for prior in rule.transitions {
             if prior.archived!=step.archived { continue }
             if prior.target==step.target || prior.date.is_some()!=step.date.is_some() { fail std.Malformed { at:0 } }
@@ -87,6 +89,7 @@ fn transition_object(dir: str, path: str, meta: Metadata, target: str)
     let updated=meta.clone()
     updated.headers.insert("x-amz-storage-class",target.clone())
     if replace_metadata(dir,path,stage,updated)?.status!=200 { fail std.sys.io(.Invalid,path) }
+    if archive_class(meta) { remove_restore(dir,meta)? }
 }
 
 test "transition timing, overlapping rules and one-way movement" {

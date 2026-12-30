@@ -138,7 +138,8 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Cata
     let obsolete: Option<Metadata> = .None
     if object_file {
         if !reserve(bucket,meta.key,meta.size)? { return error_response(403,"QuotaExceeded") }
-        if (versioned || std.sys.Fs.exists("$folder/.acls")? || std.sys.Fs.exists("$folder/.annotations")?) && std.sys.Fs.exists(path)? {
+        if std.sys.Fs.exists(path)? && (versioned || std.sys.Fs.exists("$folder/.acls")? ||
+            std.sys.Fs.exists("$folder/.annotations")? || std.sys.Fs.exists("$folder/.restores")?) {
             let previous = metadata(path)?
             if versioned && (previous.version != "null" || meta.version != "null") {
                 let archive = history(folder, meta.key)

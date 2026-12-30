@@ -75,6 +75,10 @@ deletes in `0.9.0`.**
   `GetObjectAttributes` returns selected ETag, size, storage class, checksum
   and paginated part details, including on retained versions. Review the
   [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade) before deployment.
+- On `main`, `GLACIER` and `DEEP_ARCHIVE` use the same local capacity as
+  `STANDARD`. [RestoreObject](OPERATIONS.md#restore-an-archived-object)
+  opens a read window of 1–36,500 days, rounded up to UTC midnight.
+  No offline retrieval, SELECT restore jobs or restore event notifications.
 - Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
   10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.
   HTTP `Transfer-Encoding: chunked` remains limited to 4 GiB minus one byte.

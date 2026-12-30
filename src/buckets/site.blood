@@ -108,11 +108,13 @@ fn site_redirect(site: Site, host: str, key: str, status: u16) -> Option<http.Re
 // The caller holds the bucket lock until the download descriptor is open.
 // Only public response headers cross from object storage to the web origin.
 fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: Transfer, direct: bool = false) -> http.Response
-    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path=object_path(dir,key)
     if !std.sys.Fs.exists(path)? { return http.Response.empty(404) }
     let meta=metadata(path)?
     if meta.deleted { return http.Response.empty(404) }
+    let expiry=if archive_class(meta) { restore_expiry(dir,meta,std.sys.Clock.wall().ns)? } else { 0i64 }
+    if req.method()==.Get && expiry==0 && archive_class(meta) { return error_response(403,"InvalidObjectState") }
     let physical=std.sys.Fs.stat(path)?.len
     if meta.key!=key || physical<overhead(meta)+meta.size { return http.Response.empty(500) }
     let start=0u64
@@ -136,6 +138,9 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
     }
     let date=std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
     let reply=http.Response { status:result,content_type:meta.media.clone(),headers:"",body:.SizedEmpty(end-start) }
+    if archive_class(meta) {
+        reply=restore_header(move reply,expiry)?.with_header("x-amz-storage-class",storage_class(meta))
+    }
     if result==206 { reply=reply.with_header("Content-Range","bytes $start-${end-1}/${meta.size}") }
     for name in ["cache-control","content-encoding","content-language","expires"] {
         if direct && (name=="cache-control" || name=="expires") { continue }
@@ -152,7 +157,7 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
 }
 
 fn serve_site(req: http.Request, bucket: str, host: str, mut transfer: Transfer) -> http.Response
-    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let dir="${root()}/$bucket"
     if !std.sys.Fs.exists("$dir/.created")? || !std.sys.Fs.exists("$dir/.website")? ||
         !std.sys.Fs.exists("$dir/.policy")? || !std.sys.Fs.exists("$dir/.public-access")? {

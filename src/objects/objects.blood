@@ -193,6 +193,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
     meta.completion = ""
     meta.upload_id = ""
     if meta.deleted { return error_response(404, "NoSuchKey") }
+    if archive_locked("$base/$bucket",meta)? { return error_response(403,"InvalidObjectState") }
     meta.legal = false
     meta.until = ""
     meta.retention = "COMPLIANCE"
@@ -303,13 +304,19 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     }
     if params.lookup("versionId") is .Some(id) {
         if !valid_version(id) { return error_response(400, "InvalidArgument") }
-        if !control && method != .Get && method != .Head { return error_response(400, "InvalidRequest") }
+        if !control && !params.contains("restore") && method != .Get && method != .Head { return error_response(400, "InvalidRequest") }
         if !std.sys.Fs.exists(path)? || metadata(path)?.version != id {
             path = "${history(dir, key)}/$id.ver"
             if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchVersion") }
         }
     }
     if control { return update_control(req, dir, path, params, transfer)? }
+    if params.contains("restore") {
+        if !std.sys.Fs.exists(path)? { return error_response(404,"NoSuchKey") }
+        let source=metadata(path)?
+        if source.key!=key || source.deleted { return error_response(404,"NoSuchKey") }
+        return restore_object(req,dir,source,transfer.stage)?
+    }
     let exists = std.sys.Fs.exists(path)?
     if exists && metadata(path)?.deleted {
         if method == .Get || method == .Head {
@@ -332,6 +339,12 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
     if !exists { return error_response(404, "NoSuchKey") }
     let meta = metadata(path)?
+    // An expired grant must not revalidate a cached payload with a 304.
+    let expiry=0i64
+    if archive_class(meta) && !params.contains("attributes") {
+        expiry=restore_expiry(dir,meta,std.sys.Clock.wall().ns)?
+        if method==.Get && expiry==0 { return error_response(403,"InvalidObjectState") }
+    }
     let condition = read_condition(req, meta, "")?
     let date = std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
     if condition == 304 {
@@ -376,6 +389,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         transfer.length = b-a
     }
     let response = http.Response { status, content_type: meta.media.clone(), headers: "", body: .SizedEmpty(b-a) }
+    response=restore_header(move response,expiry)?
     if path.ends_with(".obj") { response = with_expiration(move response,dir,meta) }
     if meta.encrypted { response = response.with_header("x-amz-server-side-encryption", "AES256") }
     if meta.version != "null" || params.contains("versionId") { response = response.with_header("x-amz-version-id", meta.version) }

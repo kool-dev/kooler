@@ -161,8 +161,8 @@ fn remove_version(dir: str, key: str, id: str, override_governance: bool, condit
     result
 }
 
-fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
-    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn versions(dir: str, bucket: str, q: Map<str, str>, restores: bool) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let prefix = q.get("prefix") ?? ""
     let marker = q.get("key-marker") ?? ""
     let version = q.get("version-id-marker") ?? ""
@@ -226,7 +226,10 @@ fn versions(dir: str, bucket: str, q: Map<str, str>) -> http.Response
             if count == limit { more = limit > 0; break }
             let common = "<Key>${display_key(key,encoded)}</Key><VersionId>${meta.version}</VersionId><IsLatest>${i==0}</IsLatest><LastModified>${meta.modified}</LastModified>${owner_xml()}"
             if meta.deleted { out.push("<DeleteMarker>$common</DeleteMarker>") }
-            else { out.push("<Version>$common<ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>${storage_class(meta)}</StorageClass></Version>") }
+            else {
+                let status=if restores { restore_status(dir,meta)? } else { "" }
+                out.push("<Version>$common<ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>${storage_class(meta)}</StorageClass>$status</Version>")
+            }
             next_key = key.clone()
             next_id = meta.version.clone()
             count += 1

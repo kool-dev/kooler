@@ -122,7 +122,7 @@ fn next_meta(mut page: CatalogPage,bucket: str,prefix: str) -> Option<Metadata> 
     .Some(move meta)
 }
 
-fn listing(bucket: str, q: Map<str, str>) -> http.Response needs { Catalog }
+fn listing(bucket: str, q: Map<str, str>, dir: str, restores: bool) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Clock, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let prefix = q.get("prefix") ?? ""
     let delimiter = q.get("delimiter") ?? ""
@@ -156,7 +156,8 @@ fn listing(bucket: str, q: Map<str, str>) -> http.Response needs { Catalog }
         }
         if meta.key <= after { continue }
         let key = display_key(meta.key, encoded)
-        entries.insert(meta.key.clone(), "<Contents><Key>$key</Key><LastModified>${meta.modified}</LastModified><ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>${storage_class(meta)}</StorageClass>$owner</Contents>")
+        let status=if restores { restore_status(dir,meta)? } else { "" }
+        entries.insert(meta.key.clone(), "<Contents><Key>$key</Key><LastModified>${meta.modified}</LastModified><ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>${storage_class(meta)}</StorageClass>$owner$status</Contents>")
     }
     let names = Vec.new<str>()
     for name in entries.keys_view() { names.push(name.clone()) }

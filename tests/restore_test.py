@@ -1,0 +1,275 @@
+"""Signed archive access, version-specific restores and recovery."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+import visibility_test as public
+from benchmark import deployment, docker, ready
+from keys_test import command, scoped
+from public_access_test import expect
+from recovery_bench import seed
+from s3 import bucket, obj, server
+from select_test import request
+from transitions_test import PAST, maintain
+
+DATA = b"alpha,1\n" * 16384
+DAY = {"Days": 1, "GlacierJobParameters": {"Tier": "Standard"}}
+
+
+def restore(client, item, days=1, tier="Standard", status=202):
+    before = datetime.now(UTC).date()
+    result = client.restore_object(
+        **item, RestoreRequest={"Days": days, "GlacierJobParameters": {"Tier": tier}}
+    )
+    assert result["ResponseMetadata"]["HTTPStatusCode"] == status
+    header = client.head_object(**item)["Restore"]
+    assert header.startswith('ongoing-request="false", expiry-date="')
+    expiry = parsedate_to_datetime(header.split('"')[3])
+    assert expiry.hour == expiry.minute == expiry.second == 0
+    assert expiry.date() - timedelta(days=days + 1) in (
+        before,
+        datetime.now(UTC).date(),
+    )
+    return expiry
+
+
+def locked(client, item):
+    head = client.head_object(**item)
+    assert "Restore" not in head
+    expect(
+        403, "InvalidObjectState", client.get_object, **item, IfNoneMatch=head["ETag"]
+    )
+    expect(403, "InvalidObjectState", client.get_object, **item)
+    expect(403, "InvalidObjectState", client.get_object, **item, Range="bytes=1-3")
+    expect(
+        403,
+        "InvalidObjectState",
+        client.copy_object,
+        Bucket=bucket,
+        Key="copy",
+        CopySource=item,
+    )
+
+
+def prepare(client):
+    client.create_bucket(Bucket=bucket)
+    client.put_bucket_versioning(
+        Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+    )
+    expect(404, "NoSuchKey", client.restore_object, **obj, RestoreRequest=DAY)
+    first = client.put_object(
+        **obj, Body=DATA, StorageClass="GLACIER", ChecksumAlgorithm="SHA256"
+    )
+    old = dict(obj, VersionId=first["VersionId"])
+    locked(client, obj)
+    expect(
+        403,
+        "InvalidObjectState",
+        client.select_object_content,
+        **request("SELECT * FROM S3Object", {"CSV": {}}),
+    )
+    dest = {"Bucket": bucket, "Key": "parts"}
+    upload = client.create_multipart_upload(**dest)["UploadId"]
+    expect(
+        403,
+        "InvalidObjectState",
+        client.upload_part_copy,
+        **dest,
+        UploadId=upload,
+        PartNumber=1,
+        CopySource=obj,
+    )
+    client.abort_multipart_upload(**dest, UploadId=upload)
+    writer = scoped(client, command(client, "user-add", "writer", bucket, "write"))
+    expect(403, "AccessDenied", writer.restore_object, **obj, RestoreRequest=DAY)
+    statement = {
+        "Principal": "writer",
+        "Action": "s3:RestoreObject",
+        "Resource": f"arn:aws:s3:::{bucket}/*",
+        "Effect": "Allow",
+    }
+    client.put_bucket_policy(
+        Bucket=bucket,
+        Policy=json.dumps({"Version": "2012-10-17", "Statement": statement}),
+    )
+    expiry = restore(writer, obj, tier="Expedited")
+    listing = client.list_objects_v2(
+        Bucket=bucket, OptionalObjectAttributes=["RestoreStatus"]
+    )
+    assert listing["Contents"][0]["RestoreStatus"] == {
+        "IsRestoreInProgress": False,
+        "RestoreExpiryDate": expiry,
+    }
+    statement["Effect"] = "Deny"
+    client.put_bucket_policy(
+        Bucket=bucket,
+        Policy=json.dumps({"Version": "2012-10-17", "Statement": statement}),
+    )
+    expect(403, "AccessDenied", writer.restore_object, **obj, RestoreRequest=DAY)
+    expect(
+        400, "InvalidRequest", client.restore_object, **old, RestoreRequest={"Days": 0}
+    )
+    assert restore(client, old, days=2, tier="Bulk", status=200) > expiry
+    upload = client.create_multipart_upload(**obj, StorageClass="DEEP_ARCHIVE")[
+        "UploadId"
+    ]
+    part = dict(obj, UploadId=upload, PartNumber=1)
+    tag = client.upload_part(**part, Body=b"deep")["ETag"]
+    second = client.complete_multipart_upload(
+        **obj,
+        UploadId=upload,
+        MultipartUpload={"Parts": [{"PartNumber": 1, "ETag": tag}]},
+    )
+    locked(client, obj)
+    expect(403, "InvalidObjectState", client.get_part, **part)
+    expect(
+        400,
+        "InvalidRequest",
+        client.restore_object,
+        **obj,
+        RestoreRequest={"Days": 1, "GlacierJobParameters": {"Tier": "Expedited"}},
+    )
+    return old, first, part, second["VersionId"]
+
+
+def recover(client, saved, encrypted=False):
+    old, first, part, version = saved
+    locked(client, obj)
+    result = client.get_object(**old, ChecksumMode="ENABLED")
+    assert (
+        result["ETag"] == first["ETag"]
+        and result["ChecksumSHA256"] == first["ChecksumSHA256"]
+    )
+    assert result["StorageClass"] == "GLACIER" and result["Body"].read() == DATA
+    if encrypted:
+        assert result["ServerSideEncryption"] == "AES256"
+    client.copy_object(
+        Bucket=bucket, Key="copy", CopySource=old, StorageClass="STANDARD"
+    )
+    assert client.get_object(Bucket=bucket, Key="copy")["Body"].read() == DATA
+    expect(
+        403,
+        "InvalidObjectState",
+        client.restore_object,
+        Bucket=bucket,
+        Key="copy",
+        RestoreRequest=DAY,
+    )
+    restore(client, dict(obj, VersionId=version), tier="Bulk")
+    assert client.get_part(**part)["Body"].read() == b"deep"
+    assert client.get_object(**obj, Range="bytes=1-3")["Body"].read() == b"eep"
+    versions = client.list_object_versions(
+        Bucket=bucket, Prefix=obj["Key"], OptionalObjectAttributes=["RestoreStatus"]
+    )["Versions"]
+    assert len(versions) == 2 and all(
+        not v["RestoreStatus"]["IsRestoreInProgress"] for v in versions
+    )
+    client.delete_object(**old)
+    expect(404, "NoSuchVersion", client.restore_object, **old, RestoreRequest=DAY)
+
+
+def standalone(root):
+    with server(str(root)) as (client, _):
+        saved = prepare(client)
+    with server(str(root)) as (client, _):
+        recover(client, saved)
+    # Simulate an elapsed window on the disposable plaintext store, offline.
+    (record,) = (root / bucket / ".restores").iterdir()
+    data = json.loads(record.read_bytes())
+    data["until"] = "2000-01-01T00:00:00Z"
+    record.write_text(json.dumps(data) + "\n")
+    with server(str(root)) as (client, _):
+        locked(client, obj)
+        expect(403, "InvalidObjectState", client.get_part, **saved[2])
+        restore(client, obj)
+        public.start(client)
+        client.put_object(
+            **public.OBJ, Body=DATA, ACL="public-read", StorageClass="GLACIER"
+        )
+        public.read(client, 403)
+        path = next((root / public.BUCKET).glob("*.obj"))
+        before = public.unchanged(path)
+        restore(client, public.OBJ)
+        assert public.unchanged(path) == before and public.read(client) == DATA
+        client.put_object(
+            **public.OBJ, Body=DATA, ACL="public-read", StorageClass="GLACIER"
+        )
+        public.read(client, 403)
+        assert not list((root / public.BUCKET / ".restores").iterdir())
+        restore(client, public.OBJ)
+        client.put_bucket_lifecycle_configuration(
+            Bucket=public.BUCKET,
+            LifecycleConfiguration={
+                "Rules": [
+                    {
+                        "ID": "colder",
+                        "Status": "Enabled",
+                        "Filter": {"Prefix": "avatars/"},
+                        "Transitions": [{"Date": PAST, "StorageClass": "DEEP_ARCHIVE"}],
+                    }
+                ]
+            },
+        )
+    maintain(root, {}, 1)
+    key = root.parent / "sse"
+    key.write_bytes(os.urandom(32))
+    settings = {"KOOLER_SSE_KEY_FILE": str(key)}
+    for cmd in ["encrypt", "verify"]:
+        subprocess.run(
+            ["./kooler", cmd],
+            env=dict(os.environ, KOOLER_DATA=str(root), **settings),
+            check=True,
+        )
+    with server(str(root), **settings) as (client, _):
+        assert client.get_object(**obj)["Body"].read() == b"deep"
+        assert client.head_object(**public.OBJ)["StorageClass"] == "DEEP_ARCHIVE"
+        locked(client, public.OBJ)
+    print(
+        "Archives: restart, expiry, public reads, identical replacement, lifecycle and encryption migration passed"
+    )
+
+
+def ha(root):
+    key = root / "key"
+    key.write_bytes(os.urandom(32))
+    volumes = seed(root, 0)
+    with deployment("kooler:local", True, 4, True, volumes, key) as (connect, nodes):
+        clients, _ = connect()
+        leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
+        other = (leader + 1) % 3
+        saved = prepare(clients[other])
+        docker("kill", nodes[leader])
+        successor = int(ready(clients[other].meta.endpoint_url).split("-")[-1])
+        assert successor != leader
+        recover(clients[other], saved, True)
+        docker("start", nodes[leader])
+        clients, _ = connect()
+        ready(clients[leader].meta.endpoint_url)
+        docker("kill", nodes[successor])
+        ready(clients[leader].meta.endpoint_url)
+        assert clients[leader].get_part(**saved[2])["Body"].read() == b"deep"
+        expect(
+            404,
+            "NoSuchVersion",
+            clients[leader].restore_object,
+            **saved[0],
+            RestoreRequest=DAY,
+        )
+    print(
+        "Archives: encrypted version restore, multipart access and deletion survived two leader losses"
+    )
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        if "--ha" in sys.argv:
+            ha(root)
+        else:
+            standalone(root / "store")

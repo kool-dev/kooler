@@ -89,7 +89,7 @@ fn encrypt_store() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
                         count+=encrypt_generation("$notes/${file.name}",stage)?
                     }
                 }
-            } else if item.kind == .Dir && (item.name.starts_with("history-") || item.name.starts_with("upload-") || item.name==".acls") {
+            } else if item.kind == .Dir && (item.name.starts_with("history-") || item.name.starts_with("upload-") || item.name==".acls" || item.name==".restores") {
                 for child in std.sys.Fs.list(path)? {
                     if child.kind == .File && child.name != "info" && !child.name.ends_with(".tmp") {
                         count += encrypt_generation("$path/${child.name}", stage)?

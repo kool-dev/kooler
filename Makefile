@@ -12,6 +12,7 @@ test: build
 	uv run --with boto3==1.45.9 python tests/annotations_test.py
 	uv run --with boto3==1.45.9 python tests/inventory_test.py
 	uv run --with boto3==1.45.9 python tests/analytics_test.py
+	uv run --with boto3==1.45.9 python tests/restore_test.py
 	uv run --with boto3==1.45.9 python tests/select_test.py
 	uv run --with boto3==1.45.9 python tests/abac_test.py
 	uv run --with boto3 python tests/buckets_test.py

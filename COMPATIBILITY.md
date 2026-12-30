@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -23,9 +23,9 @@ before switching to a newer build.
 | ListBuckets | Core | Lexicographic order, prefix, `MaxBuckets` (1–10,000) and continuation tokens. Only `us-east-1` is served. |
 | GetBucketLocation | Core | Empty location constraint for `us-east-1`. |
 | DeleteBucket | Core | Requires an empty bucket. Discards pending uploads. |
-| ListObjects | Core | Prefix, delimiter, marker and URL encoding. |
-| ListObjectsV2 | Core | Continuation token, start-after, owner, prefix and delimiter. |
-| ListObjectVersions | Core | Version and key markers, delete markers, delimiter and URL encoding. |
+| ListObjects | Core | Prefix, delimiter, marker, URL encoding and optional `RestoreStatus`. |
+| ListObjectsV2 | Core | Continuation token, start-after, owner, prefix, delimiter and optional `RestoreStatus`. |
+| ListObjectVersions | Core | Version and key markers, delete markers, delimiter, URL encoding and optional `RestoreStatus`. |
 | GetBucketVersioning | Core | Returns current status. |
 | PutBucketVersioning | Partial | Enable or suspend. No MFA Delete. Object Lock prevents suspension. |
 | GetBucketTagging | Core | Returns the tag set or `NoSuchTagSet`. |
@@ -57,8 +57,8 @@ before switching to a newer build.
 | Operation | Status | Behavior |
 | --- | --- | --- |
 | PutObject | Partial | Streaming, metadata, [website redirects](https://kool-dev.github.io/kooler/hosting/#redirect-one-object), checksums, conditional writes and local AES256. PUT, copy and multipart initiation accept [local storage classes](OPERATIONS.md#storage-class-transitions). No SSE-C or KMS. |
-| GetObject | Partial | Full body, one range or numbered part, versions, conditions and signed overrides. Returns redirect metadata alongside the original bytes. |
-| HeadObject | Partial | Metadata including `WebsiteRedirectLocation`, conditionals, range and part lengths. Errors have no XML body. |
+| GetObject | Partial | Full body, one range or numbered part, versions, conditions and signed overrides. `GLACIER` and `DEEP_ARCHIVE` require an active restore. Returns redirect metadata alongside the original bytes. |
+| HeadObject | Partial | Metadata including `WebsiteRedirectLocation`, storage class and active restore expiry, conditionals, range and part lengths. Errors have no XML body. |
 | GetObjectAttributes | Partial | Selected size, ETag, storage class, checksum and paginated parts. Old multipart files lack the index. |
 | CopyObject | Partial | Local source, version selection, metadata replacement, conditional source and destination. Creates one flat object. Redirects require an explicit destination value even with `COPY`. |
 | DeleteObject | Core | Idempotent missing targets, version removal, delete markers and conditional deletes. |
@@ -148,7 +148,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website and object requests. Administrator only. No cross-account billing or `RequestCharged` response. |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
 | RenameObject | No | Directory buckets |
-| RestoreObject | No | Archive retrieval |
+| RestoreObject | Partial | [Temporary access](OPERATIONS.md#restore-an-archived-object) to current or named `GLACIER` and `DEEP_ARCHIVE` generations. Local restores complete immediately. No offline tier, restore notifications, job upgrades or SELECT restore jobs. |
 | SelectObjectContent | Partial | [SQL subset](OPERATIONS.md#query-an-object) over CSV, JSON Lines and JSON documents, including gzip. Streams CSV or JSON with progress, statistics and terminal events. No Parquet, BZIP2 or `ScanRange`. |
 | UpdateBucketMetadataAnnotationTableConfiguration | No | Metadata tables |
 | UpdateBucketMetadataInventoryTableConfiguration | No | Metadata tables |

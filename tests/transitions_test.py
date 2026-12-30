@@ -104,7 +104,7 @@ def multipart(s3, root, settings):
         s3.put_object,
         **obj,
         Body=b"x",
-        StorageClass="GLACIER",
+        StorageClass="UNKNOWN",
     )
     upload = s3.create_multipart_upload(**obj, StorageClass="STANDARD_IA")
     params = dict(**obj, UploadId=upload["UploadId"])

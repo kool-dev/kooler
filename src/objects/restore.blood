@@ -1,0 +1,99 @@
+namespace kooler
+
+fn archive_class(meta: Metadata) -> bool {
+    let tier=meta.headers.lookup("x-amz-storage-class")
+    tier==.Some("GLACIER") || tier==.Some("DEEP_ARCHIVE")
+}
+
+// The grant follows the generation into history. A transition to a colder
+// class invalidates it even if the process stopped before sidecar cleanup.
+fn restore_record(dir: str, meta: Metadata) -> Option<Metadata>
+    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let name=acl_name(dir,meta)
+    let path="$dir/.restores/$name"
+    if !std.sys.Fs.exists(path)? { return .None }
+    let record=metadata(path)?
+    if record.key!=name || record.media!="application/x-kooler-restore" || record.size!=0 ||
+        record.etag!=meta.etag || (meta.encrypted && !record.encrypted) { fail std.sys.io(.Invalid,path) }
+    if storage_class(record)!=storage_class(meta) { return .None }
+    .Some(move record)
+}
+
+fn remove_restore(dir: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let path="$dir/.restores/${acl_name(dir,meta)}"
+    if !std.sys.Fs.exists(path)? { return }
+    std.sys.Fs.remove(path)?
+    changed(path)?
+    sync_dir("$dir/.restores")?
+}
+
+fn restore_expiry(dir: str, meta: Metadata, now: i64) -> i64
+    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !archive_class(meta) { return 0 }
+    let .Some(record)=restore_record(dir,meta)? else { return 0 }
+    let expiry=std.time.parse_rfc3339(record.until)?.ns
+    if expiry>now { expiry } else { 0 }
+}
+
+fn archive_locked(dir: str, meta: Metadata) -> bool
+    needs { std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    archive_class(meta) && restore_expiry(dir,meta,std.sys.Clock.wall().ns)?==0
+}
+
+fn restore_header(move reply: http.Response, expiry: i64) -> http.Response fails { std.Malformed } {
+    if expiry==0 { return reply }
+    let date=std.text.from_utf8_slice(http.date_header(std.time.Timestamp { ns:expiry }))?
+    reply.with_header("x-amz-restore","ongoing-request=\"false\", expiry-date=\"${date[6..35]}\"")
+}
+
+fn restore_status(dir: str, meta: Metadata) -> str
+    needs { std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let expiry=restore_expiry(dir,meta,std.sys.Clock.wall().ns)?
+    if expiry==0 { return "" }
+    let stamp=std.time.format_rfc3339(std.time.Timestamp { ns:expiry })
+    "<RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>$stamp</RestoreExpiryDate></RestoreStatus>"
+}
+
+fn restore_days(body: [u8], deep: bool) -> i64 fails { std.Malformed } {
+    let values=Map.new<str,str>()
+    for field in elements(body,"RestoreRequest")? {
+        let name=field.name
+        if values.contains(name) { fail std.Malformed { at:0 } }
+        match name {
+            "RestoreRequest" | "RestoreRequest/GlacierJobParameters" => {
+                if !field.value.trim().is_empty() { fail std.Malformed { at:0 } }
+            },
+            "RestoreRequest/Days" | "RestoreRequest/Tier" | "RestoreRequest/GlacierJobParameters/Tier" => (),
+            _ => fail std.Malformed { at:0 },
+        }
+        values.insert(name.clone(),field.value.clone())
+    }
+    let job=values.contains("RestoreRequest/GlacierJobParameters")
+    if job && values.contains("RestoreRequest/Tier") { fail std.Malformed { at:0 } }
+    let tier=if job { values.get("RestoreRequest/GlacierJobParameters/Tier") ?? "" }
+        else { values.get("RestoreRequest/Tier") ?? "Standard" }
+    if tier!="Standard" && tier!="Bulk" && (deep || tier!="Expedited") { fail std.Malformed { at:0 } }
+    let days=std.num.parse_u64(values.get("RestoreRequest/Days") ?? "") ?? 0
+    if days==0 || days>36500 { fail std.Malformed { at:0 } }
+    days.to_i64()
+}
+
+fn restore_object(req: http.Request, dir: str, meta: Metadata, stage: str)
+    -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !archive_class(meta) { return error_response(403,"InvalidObjectState") }
+    let .Some(days)=(try restore_days(req.body_bytes(),storage_class(meta)=="DEEP_ARCHIVE")).ok() else {
+        return error_response(400,"InvalidRequest")
+    }
+    let now=std.sys.Clock.wall()
+    let previous=restore_expiry(dir,meta,now.ns)?
+    let day=now.ns/86400000000000+days+1
+    if day>std.i64.MAX/86400000000000 { return error_response(400,"InvalidArgument") }
+    let expiry=std.time.format_rfc3339(std.time.Timestamp { ns:day*86400000000000 })
+    let record=Metadata { key:acl_name(dir,meta),size:0,media:"application/x-kooler-restore",
+        modified:std.time.format_rfc3339(now),etag:meta.etag.clone(),until:expiry,
+        sha256:std.enc.hex_32(std.crypto.sha256("")),headers:Map.new<str,str>() }
+    record.headers.insert("x-amz-storage-class",storage_class(meta))
+    store_sidecar(dir,".restores",record,stage)?
+    http.Response.empty(if previous==0 { 202u16 } else { 200u16 })
+}

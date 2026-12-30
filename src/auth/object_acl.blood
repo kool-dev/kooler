@@ -30,10 +30,15 @@ fn remove_acl(dir: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, Nativ
 }
 
 // A tag update or repair can encrypt a plaintext generation before the
-// offline migration. Authenticate its existing override first.
-fn seal_acl(dir: str, meta: Metadata, stage: str)
+// offline migration. Authenticate the generation's existing grants first.
+fn seal_sidecars(dir: str, meta: Metadata, stage: str)
     needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !meta.encrypted && Native.encrypted()==1 {
+        if archive_class(meta) {
+            if restore_record(dir,meta)? is .Some(record) {
+                if !record.encrypted { store_sidecar(dir,".restores",record,stage)? }
+            }
+        }
         let visible=acl_visible(dir,meta)?
         if visible!=meta.public_read { store_acl(dir,meta,visible,stage)? }
     }
@@ -44,18 +49,26 @@ fn seal_acl(dir: str, meta: Metadata, stage: str)
 fn store_acl(dir: str, meta: Metadata, visible: bool, stage: str)
     needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     if visible==meta.public_read { return remove_acl(dir,meta)? }
-    let folder="$dir/.acls"
+    let name=acl_name(dir,meta)
+    let record=Metadata { key:name.clone(), size:0, media:"application/x-kooler-acl",
+        modified:meta.modified.clone(), etag:"", sha256:std.enc.hex_32(std.crypto.sha256("")), headers:Map.new<str,str>(),
+        public_read:visible }
+    store_sidecar(dir,".acls",record,stage)?
+}
+
+fn store_sidecar(dir: str, kind: str, input: Metadata, stage: str)
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let folder="$dir/$kind"
     if !std.sys.Fs.exists(folder)? {
         std.sys.Fs.make_dir_all(folder)?
         sync_dir(dir)?
     }
-    let name=acl_name(dir,meta)
-    let record=Metadata { key:name.clone(), size:0, media:"application/x-kooler-acl",
-        modified:meta.modified.clone(), etag:"", sha256:std.enc.hex_32(std.crypto.sha256("")), headers:Map.new<str,str>(),
-        public_read:visible, encrypted:Native.encrypted()==1 }
+    let record=input.clone()
+    record.encrypted=Native.encrypted()==1
+    let name=record.key
     let header=std.json.encode(record)
     if record.encrypted {
-        let tmp="$stage.acl.partial"
+        let tmp="$stage$kind.partial"
         let file=new_stage(tmp)?
         defer close_file(move file)
         errdefer discard(tmp)

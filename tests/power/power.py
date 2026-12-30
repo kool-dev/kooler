@@ -250,6 +250,22 @@ def inventory(s3):
     )
 
 
+def check_archives(s3):
+    short = {"Bucket": "archive-expiry", "Key": "short"}
+    assert "Restore" not in s3.head_object(**short)
+    try:
+        s3.get_object(**short)
+    except ClientError as exc:
+        assert exc.response["Error"]["Code"] == "InvalidObjectState", exc
+    else:
+        raise AssertionError("Expired archive remained readable")
+    long = s3.get_object(Bucket="archive-expiry", Key="long")
+    assert long["ServerSideEncryption"] == "AES256"
+    assert (
+        long["Body"].read() == b"long" and 'ongoing-request="false"' in long["Restore"]
+    )
+
+
 def aged_cleanup():
     versions = {}
     uploads = {}
@@ -283,6 +299,7 @@ def aged_cleanup():
         for i in range(3):
             command(vm, "start", i)
         s3 = client(ready())
+        s3.create_bucket(Bucket="archive-expiry")
         # Bookworm's botocore serializes the boolean header as "True".
         s3.meta.events.register(
             "before-sign.s3.CreateBucket",
@@ -304,6 +321,11 @@ def aged_cleanup():
         write("due/recent", False)
         for key in [*due, *locks, "outside"]:
             write(key, True)
+        for key, days in [("short", 1), ("long", 7)]:
+            item = {"Bucket": "archive-expiry", "Key": key}
+            s3.put_object(**item, StorageClass="DEEP_ARCHIVE", Body=key.encode())
+            s3.restore_object(**item, RestoreRequest={"Days": days})
+            assert s3.get_object(**item)["Body"].read() == key.encode()
 
     # Debian's botocore signs with datetime.utcnow(). Keep the offset local
     # to the disposable driver and the two guest boots that use this RTC.
@@ -313,6 +335,7 @@ def aged_cleanup():
                 command(vm, "scan", i)
             leader = ready()
             s3 = client(leader)
+            check_archives(s3)
             # An old object only becomes noncurrent today.
             write("due/recent", True)
             upload("due/recent")
@@ -338,6 +361,7 @@ def aged_cleanup():
             successor = ready((leader + 1) % 3)
             assert successor != leader
             s3 = client(successor)
+            check_archives(s3)
             expected = (versions.keys() - expired, uploads.keys() - stale)
             deadline = time.monotonic() + 60
             while (found := inventory(s3)) != expected:
@@ -357,6 +381,10 @@ def aged_cleanup():
                 command(vm, "start", i)
             s3 = client(ready())
             assert inventory(s3) == expected
+            check_archives(s3)
+            print(
+                "Encrypted HA archives after 3 days, failover and reboot: 1-day expired, 7-day readable"
+            )
             for i in range(3):
                 deadline = time.monotonic() + 45
                 while state(vm, i, "cursor").get("index", 0) < commit:

@@ -44,6 +44,7 @@ fn error_response(status: u16, code: str) -> http.Response {
         "NoSuchUpload" => "The specified multipart upload does not exist.",
         "BucketNotEmpty" => "The bucket you tried to delete is not empty.",
         "InvalidRange" => "The requested range is not satisfiable.",
+        "InvalidObjectState" => "The operation is not valid for the current storage class and restore state.",
         "InvalidExpression" => "The SQL expression is invalid or uses an unsupported Select feature.",
         "PreconditionFailed" => "At least one of the preconditions you specified did not hold.",
         "BadDigest" => "The supplied digest did not match the received data.",
@@ -90,6 +91,11 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     let path = request_path(req)?
     let method = req.method()
     let selecting=params.contains("select")
+    let restoring=params.contains("restore")
+    if restoring && (method!=.Post || path=="/" || path.starts_with("/.kooler/") || browser_post(req) ||
+        req.header("x-amz-copy-source").is_some() || req.header("range").is_some() || params.lookup("restore")!=.Some("")) {
+        return error_response(400,"InvalidRequest")
+    }
     if selecting && (method!=.Post || path=="/" || path.starts_with("/.kooler/") || params.lookup("select-type")!=.Some("2") ||
         req.header("x-amz-copy-source").is_some() || req.header("range").is_some() || browser_post(req)) {
         return error_response(400,"InvalidRequest")
@@ -101,6 +107,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     let annotation=params.contains("annotation")
     let controls = if annotation { 1u64 } else { 0u64 }
     if selecting { controls+=1 }
+    if restoring { controls+=1 }
     for name in ["policy", "policyStatus", "abac", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
         "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "metrics", "inventory", "analytics", "intelligent-tiering", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
@@ -109,7 +116,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         !params.contains("partNumber") || params.contains("max-parts") || params.contains("part-number-marker") ||
         req.header("x-amz-server-side-encryption").is_some()) { return error_response(400,"InvalidRequest") }
     if (annotation || params.contains("inventory") || params.contains("analytics") || params.contains("abac")) && (path=="/" || req.header("x-amz-copy-source").is_some()) { return error_response(400,"InvalidRequest") }
-    if controls > 1 || (params.contains("versionId") && controls > 0 && !annotation && !params.contains("tagging") &&
+    if controls > 1 || (params.contains("versionId") && controls > 0 && !annotation && !restoring && !params.contains("tagging") &&
         !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl") && !params.contains("attributes")) ||
         (params.contains("partNumber") && !params.contains("uploadId") &&
             (controls>0 || (method!=.Get && method!=.Head) || req.header("range").is_some())) ||
@@ -127,7 +134,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
-    if (annotation || selecting) && !has_key { return error_response(400,"InvalidRequest") }
+    if (annotation || selecting || restoring) && !has_key { return error_response(400,"InvalidRequest") }
     if params.lookup("abac") is .Some(value) {
         if has_key || !value.is_empty() { return error_response(400,"InvalidRequest") }
     }
@@ -283,6 +290,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     for name in params.keys_view() {
         if name == "x-id" || name.starts_with("X-Amz-") { continue }
         if selecting && (name=="select" || name=="select-type") { continue }
+        if restoring && name=="restore" { continue }
         if params.contains("X-Amz-Signature") && (name=="x-amz-expected-bucket-owner" || name=="x-amz-source-expected-bucket-owner" ||
             name == "x-amz-checksum-mode" || name=="x-amz-checksum-crc64nvme" ||
             name == "x-amz-sdk-checksum-algorithm" || name == "x-amz-checksum-crc32" ||
@@ -308,7 +316,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if !has_key && params.contains("versions") {
         if method != .Get { return error_response(405, "MethodNotAllowed") }
         if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
-        return versions(dir, bucket, params)?
+        return versions(dir, bucket, params,req.header("x-amz-optional-object-attributes")==.Some("RestoreStatus"))?
     }
     if !has_key && method == .Put && !multi && !params.contains("delete") {
         if std.sys.Fs.exists("$dir/.created")? {
@@ -380,14 +388,14 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if method == .Head { return http.Response.empty(200).with_header("x-amz-bucket-region", "us-east-1") }
     if method == .Get {
         if params.contains("location") { return xml("<LocationConstraint xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"/>") }
-        let result = listing(bucket, params)?
+        let result = listing(bucket, params,dir,req.header("x-amz-optional-object-attributes")==.Some("RestoreStatus"))?
         let rules = effective_rules(transfer.access,bucket)?
         let object = "arn:aws:s3:::$bucket/*"
         return result.with_header("X-Kooler-Upload",if permits(rules,"s3:PutObject",object) { "true" } else { "false" })
             .with_header("X-Kooler-Delete",if permits(rules,"s3:DeleteObject",object) { "true" } else { "false" })
     }
     if method == .Delete {
-        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".abac",".lifecycle",".acls",".annotations",
+        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".abac",".lifecycle",".acls",".annotations",".restores",
             ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics",".tiering",".inventory",".analytics"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }

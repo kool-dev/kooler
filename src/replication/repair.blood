@@ -4,7 +4,7 @@ fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: s
     needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if expected.sha256.len() != 64 || expected.deleted || expected.size > 5497558138880 { return false }
     if expected.encrypted && Native.encrypted() == 0 { return false }
-    seal_acl(std.path.parent(path) ?? ".",expected,stage)?
+    seal_sidecars(std.path.parent(path) ?? ".",expected,stage)?
     if std.sys.Fs.exists(stage)? { discard(stage) }
     let fd = new_stage(stage)?
     defer close_file(move fd)

@@ -50,6 +50,7 @@ fn get_part(req: http.Request, dir: str, bucket: str, key: str, q: Map<str,str>,
     if !pending {
         let versioned=meta.version!="null" || path.ends_with(".ver")
         if (versioned && !versions) || (!versioned && !ordinary) { return error_response(403,"AccessDenied") }
+        if archive_locked(dir,meta)? { return error_response(403,"InvalidObjectState") }
         let parts=object_parts(path,meta)?
         if number>parts.len() { return error_response(404,"InvalidPart") }
         part=parts[number-1].clone()

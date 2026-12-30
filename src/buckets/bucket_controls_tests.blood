@@ -137,7 +137,9 @@ test "destination defaults replace copied classes and explicit choices take prio
         assert !meta.headers.contains("x-amz-storage-class")
         assert assign_storage_class("/photos",.Some("STANDARD_IA"),mut meta)?
         assert storage_class(meta)=="STANDARD_IA"
-        assert !assign_storage_class("/photos",.Some("GLACIER"),mut meta)?
+        assert assign_storage_class("/photos",.Some("GLACIER"),mut meta)?
+        assert assign_storage_class("/photos",.Some("DEEP_ARCHIVE"),mut meta)?
+        assert !assign_storage_class("/photos",.Some("UNKNOWN"),mut meta)?
     }
 }
 
@@ -150,7 +152,7 @@ test "invalid lifecycle transitions cannot replace a working schedule" {
         let doc="<LifecycleConfiguration><Rule><Status>Enabled</Status><Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition></Rule></LifecycleConfiguration>"
         assert lifecycle(bucket_request("PUT","lifecycle",doc)?,dir)?.status==200
         for bad in [
-            doc.replace("30","29"), doc.replace("STANDARD_IA","DEEP_ARCHIVE"),
+            doc.replace("30","29"), doc.replace("STANDARD_IA","UNSUPPORTED"),
             doc.replace("<Days>30</Days>",""), doc.replace("<Days>30</Days>","<Date>2000-01-01T01:00:00Z</Date>"),
             doc.replace("<Days>30</Days>","<Days>0</Days><Date>2000-01-01T00:00:00Z</Date>").replace("STANDARD_IA","GLACIER_IR"),
             doc.replace("</Rule>","<Transition><Days>15</Days><StorageClass>GLACIER_IR</StorageClass></Transition></Rule>")

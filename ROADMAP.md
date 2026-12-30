@@ -44,10 +44,19 @@ tag identifies a build; production readiness requires the checks below.
   12 age bands and revoked permissions during a 300-object scan.
   [Signed clients](tests/analytics_test.py) verified 100+1 pagination
   across restart and the same encrypted CSV after two leader failures.
-- [ ] The remaining 18 unavailable operations cover metadata tables (9),
-  directory buckets (3), acceleration (2), archive restore, encryption
-  updates, BitTorrent and Object Lambda. Archive restore needs an offline
-  storage tier.
+- [x] Add [local archive restores](OPERATIONS.md#restore-an-archived-object)
+  on `main`. [Blood tests](src/objects/restore_tests.blood) checked the
+  exact expiry boundary and separate restore permissions. [Signed clients](tests/restore_test.py)
+  verified standalone restart, unchanged payload inode and timestamps,
+  encryption migration, multipart access and two encrypted HA leader losses.
+  With the [QEMU guest clock](tests/power/power.py) three days ahead,
+  the one-day restore had expired and the seven-day restore remained
+  readable after failover and reboot. An encrypted standalone snapshot
+  preserved the deadline and bytes. Corrupting the restore record's
+  authentication tag caused GET to fail.
+- [ ] The remaining 17 unavailable operations cover metadata tables (9),
+  directory buckets (3), acceleration (2), encryption updates, BitTorrent
+  and Object Lambda.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
   defaults and lifecycle validation into [six direct Blood tests](src/buckets/bucket_controls_tests.blood).

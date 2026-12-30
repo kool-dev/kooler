@@ -47,6 +47,7 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                     }
                     verify_payload(old, meta)?
                     let _=acl_visible(folder,meta)?
+                    let _=restore_expiry(folder,meta,0)?
                 }
             }
             if !entry.name.ends_with(".obj") { continue }
@@ -56,6 +57,7 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                 if object_path(folder, meta.key) != path { fail std.sys.io(.Invalid, path) }
                 verify_payload(path, meta)?
                 let _=acl_visible(folder,meta)?
+                let _=restore_expiry(folder,meta,0)?
             }
             if meta.deleted { continue }
             objects += 1

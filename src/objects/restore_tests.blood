@@ -1,0 +1,72 @@
+namespace kooler
+
+test "restore validates days and retrieval tiers before changing a grant" {
+    let body="<RestoreRequest><Days>3</Days></RestoreRequest>"
+    assert restore_days(body,true)?==3
+    let tier="<GlacierJobParameters><Tier>Expedited</Tier></GlacierJobParameters>"
+    let fast=body.replace("</RestoreRequest>","$tier</RestoreRequest>")
+    assert restore_days(fast,false)?==3
+    assert (try restore_days(fast,true)).is_err()
+    assert restore_days(fast.replace("Expedited","Bulk"),true)?==3
+    for bad in ["",body.replace("3","0"),body.replace("3","-1"),body.replace("3","36501"),
+        body.replace("3","3</Days><Days>2"),body.replace("Days","Tier"),
+        fast.replace("Expedited","Fast"),fast.replace(tier,"<GlacierJobParameters/>"),
+        fast.replace(tier,"$tier<Tier>Bulk</Tier>"),fast.replace(tier,"<Type>SELECT</Type>")] {
+        assert (try restore_days(bad,false)).is_err()
+    }
+}
+
+test "restore expires at midnight and cannot transfer across a generation or class" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        let dir="/photos"
+        std.sys.Fs.make_dir_all(dir)?
+        let meta=Metadata { key:"a",acl_id:"first",size:3,media:"text/plain",etag:"same",modified:"",headers:Map.new<str,str>() }
+        let request=bucket_request("POST","restore","<RestoreRequest><Days>1</Days></RestoreRequest>")?
+        assert restore_object(request,dir,meta,"/stage")?.status==403
+        meta.headers.insert("x-amz-storage-class","GLACIER_IR")
+        assert !archive_locked(dir,meta)?
+        meta.headers.insert("x-amz-storage-class","GLACIER")
+        assert archive_locked(dir,meta)?
+        assert restore_object(request,dir,meta,"/stage")?.status==202
+        assert !archive_locked(dir,meta)?
+        let end=172800000000000i64
+        assert restore_expiry(dir,meta,end-1)?==end
+        assert restore_expiry(dir,meta,end)?==0
+        assert restore_expiry(dir,meta,end+1)?==0
+        assert restore_object(request,dir,meta,"/stage")?.status==200
+        let bad=bucket_request("POST","restore","<RestoreRequest><Days>0</Days></RestoreRequest>")?
+        assert restore_object(bad,dir,meta,"/stage")?.status==400
+        assert restore_expiry(dir,meta,0)?==end
+        let other=meta.clone()
+        other.acl_id="second"
+        assert archive_locked(dir,other)?
+        other=meta.clone()
+        other.version="older"
+        assert archive_locked(dir,other)?
+        other=meta.clone()
+        other.headers.insert("x-amz-storage-class","DEEP_ARCHIVE")
+        assert archive_locked(dir,other)?
+        remove_sidecars(dir,meta)?
+        assert archive_locked(dir,meta)?
+    }
+}
+
+test "restore requires its own action for both current and named versions" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        std.sys.Fs.make_dir_all("/store/photos")?
+        for action in ["RestoreObject","PutObject","GetObjectVersion","GetObject"] {
+            let grant=Statement { Effect:"Allow",Action:["s3:$action"],Resource:["arn:aws:s3:::photos/item"] }
+            let users: Vec<Identity>=[Identity { access:"app",secret:"local",Statement:[grant] }]
+            std.sys.write_text("/store/.users.json",std.json.encode(users))?
+            for query in ["restore","restore&versionId=null"] {
+                let q=parse_query(query)?
+                let req=note_request("POST",query)?
+                assert allowed_request("app",req,q)==(action=="RestoreObject")
+                assert !allowed_request("",req,q)
+                assert !allowed_request("app",note_request("GET",query)?,q)
+            }
+        }
+    }
+}

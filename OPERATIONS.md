@@ -723,10 +723,10 @@ page. Grant `s3:GetIntelligentTieringConfiguration` to read or list and
 
 #### Storage class transitions
 
-On `main`, use storage classes to classify objects while keeping them
-immediately readable. All classes use the same disks and replica count.
-Changing class saves no disk space. Kooler rejects `GLACIER` and
-`DEEP_ARCHIVE`, which require a restore workflow.
+On `main`, all storage classes use the same disks and replica count.
+Changing class saves no disk space. `GLACIER_IR` remains immediately
+readable. `GLACIER` and `DEEP_ARCHIVE` require a
+[restore](#restore-an-archived-object) before you can read the bytes.
 
 For example, add this rule to the `Rules` array of your lifecycle
 configuration. A PUT replaces the entire configuration, so keep any
@@ -752,8 +752,9 @@ next version's creation. Set `NewerNoncurrentVersions` to keep the newest
 
 - The default minimum is 128 KiB (`all_storage_classes_128K`). An explicit
   size filter overrides it. Other minimum-size modes are unsupported.
-- Rules advance from `STANDARD` or `INTELLIGENT_TIERING` through `STANDARD_IA`, `ONEZONE_IA` and
-  `GLACIER_IR`. You can skip classes. Both IA classes require at least
+- Rules advance from `STANDARD` or `INTELLIGENT_TIERING` through `STANDARD_IA`,
+  `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and `DEEP_ARCHIVE`. You can skip classes.
+  Both IA classes require at least
   30 days for day-based rules. The furthest eligible class wins.
 - Removing a rule leaves existing classes in place. To change one manually,
   copy the object with the desired storage class. Copies use the destination
@@ -761,6 +762,51 @@ next version's creation. Set `NewerNoncurrentVersions` to keep the newest
 - Look for `lifecycle_transitioned=` in maintenance output or leader logs.
   Verify the result with `HeadObject`. A transition preserves the version
   ID, modification time, tags and Object Lock protections.
+
+#### Restore an archived object
+
+On `main`, upgrade every voter before using archive classes. Older servers
+do not enforce restore windows. Set `StorageClass` on PUT, copy or multipart
+initiation, or use a lifecycle transition. This example uses a signed
+boto3 client and an existing bucket:
+
+```python
+item = {"Bucket": "example", "Key": "records/2025.csv"}
+s3.put_object(**item, Body=b"year,count\n2025,42\n", StorageClass="GLACIER")
+s3.restore_object(**item, RestoreRequest={
+    "Days": 7, "GlacierJobParameters": {"Tier": "Standard"}
+})
+print(s3.head_object(**item)["Restore"])
+print(s3.get_object(**item)["Body"].read())
+```
+
+Grant `s3:RestoreObject` on the object's ARN. Readers still need
+`s3:GetObject` or `s3:GetObjectVersion`. A restore lets **all existing
+readers** access that generation, including public readers if enabled.
+Add `VersionId` to the restore and read requests for a particular version.
+Restoring one version leaves others unchanged.
+
+The first request returns 202 and the bytes are available immediately.
+A repeat during the window returns 200 and sets a new deadline from
+the request time. Choose 1–36,500 days. Kooler adds that many days and
+rounds up to the next midnight UTC. `Standard` and `Bulk` work for both
+classes. Only `GLACIER` accepts `Expedited`. All tiers use the same
+local operation.
+
+Check `HeadObject` for `StorageClass` and the `Restore` header, or pass
+`OptionalObjectAttributes=["RestoreStatus"]` when listing objects or
+versions. After expiry, the restore field disappears. GET, range and
+completed part reads, copies from the archive and S3 Select return
+`403 InvalidObjectState` until you restore again. A transition to
+`DEEP_ARCHIVE` also closes the previous window. Object expiration and
+retention schedules continue independently.
+
+Keep voter clocks synchronized. Restore deadlines survive restarts,
+HA failover and backup recovery. External S3 mirrors have independent
+restore windows. To keep a readable copy, use `CopyObject` with
+`StorageClass="STANDARD"` during the window.
+
+#### Standalone snapshots
 
 `kooler backup PATH` copies bucket files and history into a new directory
 and verifies payloads before publication. `KOOLER_DATA=NEW kooler restore PATH`
