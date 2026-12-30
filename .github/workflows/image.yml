@@ -9,10 +9,16 @@ on:
       - 'tools/rootfs.py'
       - 'Dockerfile'
   workflow_dispatch:
+    inputs:
+      promote_latest:
+        description: Reconcile latest with the highest published stable release
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   build:
+    if: ${{ !inputs.promote_latest }}
     strategy:
       fail-fast: false
       matrix:
@@ -129,6 +135,10 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ./*.tar.gz ./*.sha256
   latest:
     needs: binaries
+    if: ${{ !cancelled() && (needs.binaries.result == 'success' || (github.ref == 'refs/heads/main' && inputs.promote_latest)) }}
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency: kooler-image-latest

@@ -22,12 +22,13 @@ run the same image on a [three-node cluster](https://kool-dev.github.io/kooler/a
 
 ## Run locally
 
-For native Linux builds on `main`, see [Linux release archives](website/guides/development.md#linux-release-archives).
+Download [Linux binaries and checksums](https://github.com/kool-dev/kooler/releases/tag/v0.10.0)
+for amd64 or arm64. See [installation instructions](website/guides/development.md#linux-release-archives).
 
-On Linux amd64, start Kooler with a persistent Docker volume:
+To run the Linux amd64 or arm64 image with a persistent Docker volume:
 
 ```sh
-export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.9.0
+export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.10.0
 export KOOLER_ACCESS_KEY=local
 export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
 
@@ -41,7 +42,7 @@ curl --retry 6 --retry-all-errors --retry-delay 1 -fs http://127.0.0.1:9000/.koo
 ```
 
 Save the generated secret in a password manager. These credentials have full access.
-On `main`, use [Access keys](https://kool-dev.github.io/kooler/keys/) to give
+Use [Access keys](https://kool-dev.github.io/kooler/keys/) to give
 each app read-only or read/write access to selected buckets.
 
 ## Upload a file
@@ -69,7 +70,7 @@ aws s3 cp s3://example/hello.txt -
 See the [client guide](https://kool-dev.github.io/kooler/clients/) for presigned URLs,
 [configuration](https://kool-dev.github.io/kooler/configuration/) for server settings,
 and [operations](https://kool-dev.github.io/kooler/operations/) for backups and recovery.
-On `main`, [monitor storage in Prometheus and Grafana](OPERATIONS.md#storage-usage)
+[Monitor storage in Prometheus and Grafana](OPERATIONS.md#storage-usage)
 with optional per-bucket usage and quota panels.
 
 ## License

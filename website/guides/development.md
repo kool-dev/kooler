@@ -27,15 +27,23 @@ from the [release checklist](ROADMAP.md#1-release-verification).
 
 ## Linux release archives
 
-On `main`, `make package-linux` builds an archive for the host architecture
+Since v0.10.0, `make package-linux` builds an archive for the host architecture
 in `dist/`. It includes `kooler`, the console, README and license. The
 binary uses the host's glibc and OpenSSL 3. CI builds on Ubuntu 24.04
 with separate amd64 and arm64 runners. The release workflow checks the
 extracted version and runs the S3 image smoke test on both architectures.
 
 Download the matching `.tar.gz` and `.tar.gz.sha256` from the same
-[GitHub release](https://github.com/kool-dev/kooler/releases). Verify
-the checksum with `sha256sum --check FILE.tar.gz.sha256` before extraction.
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.10.0).
+For example, on Linux amd64 (use `arm64` on AArch64):
+
+```sh
+sha256sum --check kooler-0.10.0-linux-amd64.tar.gz.sha256
+tar -xzf kooler-0.10.0-linux-amd64.tar.gz
+cd kooler-0.10.0-linux-amd64
+./kooler --version
+```
+
 Run `./kooler serve` from the extracted directory with the credentials
 above. Set `KOOLER_UI` to the absolute path of `console/` if you move
 the executable. The v0.9.0 release has only a Helm chart.

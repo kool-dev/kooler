@@ -27,7 +27,7 @@ link](/kooler/clients/#presigned-uploads-and-downloads).
 For a local server, set the endpoint to `http://127.0.0.1:9000`, use `us-east-1`
 and enable path-style addressing. The [S3 client guide](/kooler/clients/) walks
 through uploading, downloading and sharing a file.
-On `main`, issue a [separate key for each application](/kooler/keys/).
+Issue a [separate key for each application](/kooler/keys/).
 
 If you're moving an existing workload, check the [S3 operations it uses](/kooler/compatibility/)
 first. For example, Kooler can encrypt new objects with a local key, but
@@ -47,7 +47,7 @@ commits a write](/kooler/architecture/#what-changes-in-a-cluster) before
 allocating storage.
 
 Kooler is pre-production. Keep [independent backups](/kooler/operations/).
-Examples use release **0.9.0**. Check [API coverage](/kooler/compatibility/)
-for features available only on `main`.
+Examples use **0.10.0**. See [Linux downloads](/kooler/development/#linux-release-archives)
+and [API coverage](/kooler/compatibility/).
 
 [Source code](https://github.com/kool-dev/kooler) · [Releases](https://github.com/kool-dev/kooler/releases) · [Development checklist](ROADMAP.md)

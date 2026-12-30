@@ -9,7 +9,7 @@ helm search repo kooler/kooler --versions
 ```
 
 Use the [chart in this repository](deploy/kooler/README.md) with Linux
-amd64 nodes. Choose a profile before creating the storage claims:
+amd64 or arm64 nodes. Choose a profile before creating the storage claims:
 
 | Mode | Storage | What happens if a pod fails |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ printf 'KOOLER_ACCESS_KEY=%s\nKOOLER_SECRET_KEY=%s\n' \
   "${KOOLER_ACCESS_KEY:?}" "${KOOLER_SECRET_KEY:?}" |
   kubectl -n storage create secret generic kooler-credentials --from-env-file=/dev/stdin
 helm upgrade --install storage kooler/kooler -n storage \
-  --version 0.9.0 --set storage=10Gi,workers=2 \
+  --version 0.10.0 --set storage=10Gi,workers=2 \
   --wait --timeout 10m
 kubectl -n storage port-forward svc/storage 9000:9000
 ```

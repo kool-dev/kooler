@@ -17,9 +17,15 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
 
-- [ ] Qualify native Linux amd64 and arm64 [release archives](website/guides/development.md#linux-release-archives)
-  and the two-platform image. Verify both downloads and the public chart
-  after the next tag.
+- [x] Release [v0.10.0](https://github.com/kool-dev/kooler/releases/tag/v0.10.0)
+  at `ae2cd50`. Both [native runners](https://github.com/kool-dev/kooler/actions/runs/52764590322)
+  passed 115 Blood tests and the Docker S3 smoke test. [Full conformance](https://github.com/kool-dev/kooler/actions/runs/52764590321)
+  passed on amd64. Verified public archive checksums, chart download and
+  anonymous pulls for both platforms at index digest
+  `sha256:ccb341b94cd2c03c3ed6720e9f465f1f672568db5454fc2712be427c002abc4e`.
+  The tag checkout replaced the local annotated tag with its commit. The
+  [recovery workflow](https://github.com/kool-dev/kooler/actions/runs/52768962559)
+  published the chart from the original tag.
 - [ ] Port process supervision to macOS arm64. Replace the Linux
   parent-death signal and `/proc/self/exe` assumptions, verify durable
   file and directory syncs and run crash and worker shutdown tests on a Mac.
