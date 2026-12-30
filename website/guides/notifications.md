@@ -122,8 +122,9 @@ downloading.** The wildcard now includes three events:
 - `Delete` means temporary access expired. The archived object still exists.
   Intelligent-Tiering restores have no expiry.
 
-Overlapping event selectors produce one record per event. Failed requests
-and extensions of an active window produce none. The latest deadline
+Overlapping event selectors produce one record per event. Failed requests,
+speed upgrades and extensions of an active window produce no new `Post`.
+An upgraded job still sends one `Completed` event. The latest deadline
 controls expiry. Run [maintenance](OPERATIONS.md#restore-an-archived-object)
 to deliver expiry events. A scan can group several expiries in one message.
 If a new restore arrives first, its message can start with the old `Delete`.

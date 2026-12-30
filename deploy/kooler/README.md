@@ -235,9 +235,11 @@ for the Grafana dashboard, quota query and accounting limits.
 
 ### Background archive restores
 
-On `main`, set `restoreSeconds: 5` for standalone or HA to queue new
-[archive restores](../../OPERATIONS.md#restore-an-archived-object) for at
-least five seconds. The chart accepts `0` (immediate, the default) or
+On `main`, set `restoreSeconds: 10` for standalone or HA to schedule new
+[archive restores](../../OPERATIONS.md#restore-an-archived-object) after
+10 seconds for Standard, 20 for Bulk or 5 for Expedited. Clients can
+[upgrade pending jobs](../../OPERATIONS.md#speed-up-a-pending-restore).
+The chart accepts `0` (immediate, the default) or
 `1`–`86400` and sets `KOOLER_RESTORE_SECONDS` on the serving container.
 Upgrade every voter before enabling this option. Jobs survive pod replacement
 with the original PVC and resume on a new leader. They run independently

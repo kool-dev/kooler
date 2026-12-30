@@ -70,8 +70,13 @@ fn restore_status(dir: str, meta: Metadata) -> str
     "<RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>$stamp</RestoreExpiryDate></RestoreStatus>"
 }
 
-priv fn restore_days(body: [u8], deep: bool, intelligent: bool = false) -> i64 fails { std.Malformed } {
-    if intelligent && body.is_empty() { return 0 }
+struct RestorePlan {
+    days: i64 = 0
+    speed: str = "Standard"
+}
+
+priv fn restore_plan(body: [u8], deep: bool, intelligent: bool = false) -> RestorePlan fails { std.Malformed } {
+    if intelligent && body.is_empty() { return RestorePlan {} }
     let values=Map.new<str,str>()
     for field in elements(body,"RestoreRequest")? {
         let name=field.name
@@ -92,11 +97,11 @@ priv fn restore_days(body: [u8], deep: bool, intelligent: bool = false) -> i64 f
     if tier!="Standard" && tier!="Bulk" && (deep || tier!="Expedited") { fail std.Malformed { at:0 } }
     if intelligent {
         if values.contains("RestoreRequest/Days") { fail std.Malformed { at:0 } }
-        return 0
+        return RestorePlan { speed:move tier }
     }
     let days=std.num.parse_u64(values.get("RestoreRequest/Days") ?? "") ?? 0
     if days==0 || days>36500 { fail std.Malformed { at:0 } }
-    days.to_i64()
+    RestorePlan { days:days.to_i64(),speed:move tier }
 }
 
 fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Transfer)
@@ -105,29 +110,33 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Tra
     if monitored(meta) {
         let (tier,stamp)=access_state(dir,meta)?
         if tier.is_empty() { return error_response(403,"InvalidObjectState") }
-        if (try restore_days(req.body_bytes(),tier=="DEEP_ARCHIVE_ACCESS",true)).is_err() {
+        let .Some(plan)=(try restore_plan(req.body_bytes(),tier=="DEEP_ARCHIVE_ACCESS",true)).ok() else {
             return error_response(400,"InvalidRequest")
         }
-        if restore_pending(dir,meta)? { return error_response(409,"RestoreAlreadyInProgress") }
-        if restore_delay()?>0 { return queue_restore(dir,meta,0,tier,stamp,mut transfer)? }
+        if restore_record(dir,meta)? is .Some(saved) && saved.headers.contains("restore-due") {
+            return upgrade_restore(dir,saved,plan,transfer.stage)?
+        }
+        if restore_delay()?>0 { return queue_restore(dir,meta,plan,tier,stamp,mut transfer)? }
         restored_notice(mut transfer,meta,"")
         event_intent(dir,"$dir/.restores/${acl_name(dir,meta)}",transfer.event_id,0,transfer.notices)?
         save_access(dir,meta,std.time.format_rfc3339(std.sys.Clock.wall()),"",transfer.stage)?
         return http.Response.empty(202)
     }
     if !archive_class(meta) { return error_response(403,"InvalidObjectState") }
-    let .Some(days)=(try restore_days(req.body_bytes(),storage_class(meta)=="DEEP_ARCHIVE")).ok() else {
+    let .Some(plan)=(try restore_plan(req.body_bytes(),storage_class(meta)=="DEEP_ARCHIVE")).ok() else {
         return error_response(400,"InvalidRequest")
     }
     let now=std.sys.Clock.wall()
     let prior=restore_record(dir,meta)?
-    if prior is .Some(saved) && saved.headers.contains("restore-due") { return error_response(409,"RestoreAlreadyInProgress") }
+    if prior is .Some(saved) && saved.headers.contains("restore-due") {
+        return upgrade_restore(dir,saved,plan,transfer.stage)?
+    }
     let active=if prior is .Some(grant) { std.time.parse_rfc3339(grant.until)?.ns>now.ns } else { false }
-    let .Some(expiry)=(try restore_deadline(now.ns,days)).ok() else { return error_response(400,"InvalidArgument") }
+    let .Some(expiry)=(try restore_deadline(now.ns,plan.days)).ok() else { return error_response(400,"InvalidArgument") }
     if !active {
         // A fresh restore may replace an elapsed window before maintenance.
         if prior.is_some() && transfer.notify { transfer.notices.push(restore_notice("Delete",meta)) }
-        if restore_delay()?>0 { return queue_restore(dir,meta,days,"",std.time.format_rfc3339(now),mut transfer)? }
+        if restore_delay()?>0 { return queue_restore(dir,meta,plan,"",std.time.format_rfc3339(now),mut transfer)? }
     }
     let record=Metadata { key:acl_name(dir,meta),size:0,media:"application/x-kooler-restore",
         modified:std.time.format_rfc3339(now),etag:meta.etag.clone(),until:expiry,

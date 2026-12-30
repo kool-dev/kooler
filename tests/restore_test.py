@@ -364,16 +364,17 @@ def ha(root):
     )
 
 
-def queue_job(client):
+def queue_job(client, storage):
     client.create_bucket(Bucket=bucket)
     client.create_bucket(Bucket=events.QUEUE)
     client.put_bucket_versioning(
         Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
     )
     subscribe(client, ["s3:ObjectRestore:*"])
-    v = client.put_object(**obj, Body=DATA, StorageClass="DEEP_ARCHIVE")["VersionId"]
+    v = client.put_object(**obj, Body=DATA, StorageClass=storage)["VersionId"]
     old = dict(obj, VersionId=v)
-    response = client.restore_object(**obj, RestoreRequest=DAY)
+    bulk = {"Days": 1, "GlacierJobParameters": {"Tier": "Bulk"}}
+    response = client.restore_object(**obj, RestoreRequest=bulk)
     assert response["ResponseMetadata"]["HTTPStatusCode"] == 202
     assert client.head_object(**old)["Restore"] == 'ongoing-request="true"'
     expect(
@@ -381,14 +382,14 @@ def queue_job(client):
         "RestoreAlreadyInProgress",
         client.restore_object,
         **old,
-        RestoreRequest=DAY,
+        RestoreRequest=bulk,
     )
     expect(403, "InvalidObjectState", client.get_object, **old)
     listing = client.list_objects_v2(
         Bucket=bucket, OptionalObjectAttributes=["RestoreStatus"]
     )
     assert listing["Contents"][0]["RestoreStatus"] == {"IsRestoreInProgress": True}
-    client.put_object(**obj, Body=DATA, StorageClass="DEEP_ARCHIVE")
+    client.put_object(**obj, Body=DATA, StorageClass=storage)
     versions = client.list_object_versions(
         Bucket=bucket, OptionalObjectAttributes=["RestoreStatus"]
     )["Versions"]
@@ -397,9 +398,38 @@ def queue_job(client):
         for v in versions
         if v.get("RestoreStatus", {}).get("IsRestoreInProgress")
     ] == [old["VersionId"]]
+    upgrade = client.restore_object(**old, RestoreRequest=DAY)
+    assert upgrade["ResponseMetadata"]["HTTPStatusCode"] == 202
+    expect(
+        409,
+        "RestoreAlreadyInProgress",
+        client.restore_object,
+        **old,
+        RestoreRequest=bulk,
+    )
     assert len(events.messages(client)) == 1
     assert client.head_object(**old)["Restore"] == 'ongoing-request="true"'
     return old
+
+
+def resumed_upgrade(client, old, deep):
+    # A lost upgrade would accept Standard again. Verify the persisted tier
+    # before the background worker opens access.
+    expect(
+        409,
+        "RestoreAlreadyInProgress",
+        client.restore_object,
+        **old,
+        RestoreRequest=DAY,
+    )
+    fast = {"Days": 1, "GlacierJobParameters": {"Tier": "Expedited"}}
+    if deep:
+        expect(400, "InvalidRequest", client.restore_object, **old, RestoreRequest=fast)
+    else:
+        result = client.restore_object(**old, RestoreRequest=fast)
+        assert result["ResponseMetadata"]["HTTPStatusCode"] == 202
+    expect(403, "InvalidObjectState", client.get_object, **old)
+    assert len(events.messages(client)) == 1
 
 
 def check_job(client, old):
@@ -439,15 +469,16 @@ def jobs(root, cluster):
     if cluster:
         volumes = seed(root, 0)
         with deployment(
-            "kooler:local", True, 4, False, volumes, key, restore_seconds=6
+            "kooler:local", True, 4, False, volumes, key, restore_seconds=15
         ) as (connect, nodes):
             clients, _ = connect()
             leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
-            old = queue_job(clients[leader])
+            old = queue_job(clients[leader], "DEEP_ARCHIVE")
             docker("kill", nodes[leader])
             client = clients[(leader + 1) % 3]
             successor = int(ready(client.meta.endpoint_url).split("-")[-1])
             assert successor != leader
+            resumed_upgrade(client, old, deep=True)
             check_job(client, old)
             docker("start", nodes[leader])
             clients, _ = connect()
@@ -456,7 +487,7 @@ def jobs(root, cluster):
             ready(clients[leader].meta.endpoint_url)
             check_job(clients[leader], old)
         print(
-            "Encrypted HA: pending restore survived leader loss and restored only the retained version"
+            "Encrypted HA: Bulk to Standard survived failover; retained grant survived second leader loss"
         )
     else:
         store = str(root / "jobs")
@@ -465,17 +496,20 @@ def jobs(root, cluster):
             store,
             processes=procs,
             KOOLER_SSE_KEY_FILE=str(key),
-            KOOLER_RESTORE_SECONDS="3",
+            KOOLER_RESTORE_SECONDS="10",
         ) as (client, _):
-            old = queue_job(client)
+            old = queue_job(client, "GLACIER")
             procs[0].kill()
             procs[0].wait(timeout=5)
         with server(store, KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
+            resumed_upgrade(client, old, deep=False)
             check_job(client, old)
             assert not list((Path(store) / bucket / ".restore-jobs").iterdir())
         with server(store, KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
             check_job(client, old)
-        print("Encrypted standalone: pending restore survived SIGKILL and two restarts")
+        print(
+            "Encrypted standalone: Bulk to Standard survived SIGKILL, Expedited completed after restart"
+        )
 
 
 if __name__ == "__main__":

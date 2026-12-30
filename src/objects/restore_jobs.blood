@@ -28,9 +28,40 @@ fn clear_restore_job(dir: str, name: str)
     sync_dir("$dir/.restore-jobs")?
 }
 
+// Relative wait in half-Standard units. A legacy job has no recorded
+// speed, so it can finish normally but cannot prove a strict upgrade.
+fn restore_weight(speed: str) -> i64 {
+    match speed {
+        "Bulk" => 4,
+        "Standard" => 2,
+        "Expedited" => 1,
+        _ => 0,
+    }
+}
+
+fn upgrade_restore(dir: str, saved: Metadata, plan: RestorePlan, stage: str) -> http.Response
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed } {
+    let old=restore_weight(saved.headers.get("restore-speed") ?? "")
+    let next=restore_weight(plan.speed)
+    if next==0 || next>=old || saved.headers.lookup("restore-days")!=.Some("${plan.days}") {
+        return error_response(409,"RestoreAlreadyInProgress")
+    }
+    let due=std.num.parse_i64(saved.headers.get("restore-due") ?? "") ?? fail std.Malformed { at:0 }
+    let now=std.sys.Clock.wall().ns
+    // Scale only the unfinished work. Never postpone a job already due,
+    // even after a restart with a different delay setting.
+    let earlier=if due>now { now+(due-now)/(old/next) } else { due }
+    let job=saved.clone()
+    job.headers.insert("restore-speed",plan.speed.clone())
+    job.headers.insert("restore-due","$earlier")
+    store_sidecar(dir,".restores",job,stage)?
+    http.Response.empty(202)
+}
+
 // The marker is only a scan hint. Sync it first so a crash can leave a
 // redundant marker but cannot hide a pending job from the next worker.
-fn queue_restore(dir: str, meta: Metadata, days: i64, tier: str, stamp: str, mut transfer: Transfer)
+fn queue_restore(dir: str, meta: Metadata, plan: RestorePlan, tier: str, stamp: str, mut transfer: Transfer)
     -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let name=acl_name(dir,meta)
@@ -40,8 +71,10 @@ fn queue_restore(dir: str, meta: Metadata, days: i64, tier: str, stamp: str, mut
     job.headers.insert("x-amz-storage-class",storage_class(meta))
     if !tier.is_empty() { job.headers.insert("x-amz-archive-status",tier.clone()) }
     job.headers.insert("restore-key",meta.key.clone())
-    job.headers.insert("restore-days","$days")
-    job.headers.insert("restore-due","${std.sys.Clock.wall().ns+restore_delay()?}")
+    job.headers.insert("restore-days","${plan.days}")
+    job.headers.insert("restore-speed",plan.speed.clone())
+    let delay=restore_delay()?/2*restore_weight(plan.speed)
+    job.headers.insert("restore-due","${std.sys.Clock.wall().ns+delay}")
     let folder="$dir/.restore-jobs"
     if !std.sys.Fs.exists(folder)? {
         std.sys.Fs.make_dir_all(folder)?
@@ -114,6 +147,7 @@ fn finish_restore(marker: str, reserve: u64)
         } else {
             let grant=metadata(path)?
             let _=grant.headers.remove("restore-days")
+            let _=grant.headers.remove("restore-speed")
             let _=grant.headers.remove("restore-due")
             grant.modified=stamp
             grant.until=move expiry

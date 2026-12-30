@@ -25,7 +25,7 @@ podDisruptionBudget: false
 # Optional outbound S3 mirror for standalone only. Cluster replication is automatic.
 replication: false
 maintenance: false
-# Minimum delay for new archive jobs. Zero keeps immediate local restores.
+# Standard restore delay. Bulk doubles it, Expedited halves it. Zero is immediate.
 restoreSeconds: 0
 # Opt in only after reviewing existing expiration rules. Zero disables HA scans.
 haExpirySeconds: 0

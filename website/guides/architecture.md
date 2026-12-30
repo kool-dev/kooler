@@ -279,7 +279,11 @@ Each generation keeps at most one record. A repeat restore replaces it
 and permanent deletion removes it.
 
 With `KOOLER_RESTORE_SECONDS` enabled on `main`, the same record holds the
-pending job's earliest completion time, requested days, source key and version.
+pending job's earliest completion time, retrieval speed, requested days,
+source key and version. A [speed upgrade](OPERATIONS.md#speed-up-a-pending-restore)
+atomically replaces the record under the publication lock. HA commits
+the new speed and deadline together through Raft. The worker reads the
+record when processing the marker, so an upgrade needs no new queue entry.
 Kooler syncs a marker under `.restore-jobs/` first. Its name is the generation
 hash. The marker lets worker zero find jobs without scanning all grants.
 An interrupted standalone write can leave an extra marker. Only a pending

@@ -27,17 +27,18 @@ test "reopening an expired restore before the scan consumes the old window once"
 
 test "restore validates days and retrieval tiers before changing a grant" {
     let body="<RestoreRequest><Days>3</Days></RestoreRequest>"
-    assert restore_days(body,true)?==3
+    assert restore_plan(body,true)?.days==3
+    assert restore_plan(body,true)?.speed=="Standard"
     let tier="<GlacierJobParameters><Tier>Expedited</Tier></GlacierJobParameters>"
     let fast=body.replace("</RestoreRequest>","$tier</RestoreRequest>")
-    assert restore_days(fast,false)?==3
-    assert (try restore_days(fast,true)).is_err()
-    assert restore_days(fast.replace("Expedited","Bulk"),true)?==3
+    assert restore_plan(fast,false)?.speed=="Expedited"
+    assert (try restore_plan(fast,true)).is_err()
+    assert restore_plan(fast.replace("Expedited","Bulk"),true)?.speed=="Bulk"
     for bad in ["",body.replace("3","0"),body.replace("3","-1"),body.replace("3","36501"),
         body.replace("3","3</Days><Days>2"),body.replace("Days","Tier"),
         fast.replace("Expedited","Fast"),fast.replace(tier,"<GlacierJobParameters/>"),
         fast.replace(tier,"$tier<Tier>Bulk</Tier>"),fast.replace(tier,"<Type>SELECT</Type>")] {
-        assert (try restore_days(bad,false)).is_err()
+        assert (try restore_plan(bad,false)).is_err()
     }
 }
 

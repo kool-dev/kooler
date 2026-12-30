@@ -1276,25 +1276,24 @@ The first request returns 202. By default the bytes are available immediately.
 A repeat during the window returns 200 and sets a new deadline from
 the request time. Choose 1–36,500 days. Kooler adds that many days and
 rounds up to the next midnight UTC. `Standard` and `Bulk` work for both
-classes. Only `GLACIER` accepts `Expedited`. All tiers use the same
-local operation.
+classes. `GLACIER` and Intelligent-Tiering `ARCHIVE_ACCESS` also accept
+`Expedited`. Both deep archive tiers reject it with `400 InvalidRequest`.
 
-On `main`, set `KOOLER_RESTORE_SECONDS=5` to queue new restores for at
-least five seconds. Use `0` (default) for immediate access or `1`–`86400`
-for background jobs. The delay applies to all retrieval tiers, including
-Intelligent-Tiering archives. The bytes stay on the same volume.
+On `main`, use `KOOLER_RESTORE_SECONDS=0` (default) for immediate access
+or `1`–`86400` for background jobs. This sets the Standard delay in seconds.
+For example, `KOOLER_RESTORE_SECONDS=10` schedules Bulk after 20 seconds,
+Standard after 10 and Expedited after 5. The bytes stay on the same volume.
 Worker zero checks jobs automatically, even with lifecycle scans disabled.
 Allow extra time for a busy worker or a backlog.
 
 While a job is pending, HEAD reports `ongoing-request="true"`, listings
-with `RestoreStatus` report `IsRestoreInProgress=true`, and a second
-valid restore returns `409 RestoreAlreadyInProgress`. Reads remain blocked.
+with `RestoreStatus` report `IsRestoreInProgress=true`, and reads remain blocked.
 Wait for `Completed` or check HEAD again. Temporary access starts at
 completion. For Intelligent-Tiering, both `ArchiveStatus` and the pending
 restore header disappear when access resumes.
 
 Upgrade all voters before enabling jobs and set the same delay on each.
-A restart or leader change resumes pending jobs with their original deadlines.
+A restart or leader change resumes pending jobs with their latest saved deadlines.
 Setting the delay back to zero affects new requests only. Before downgrading,
 stop submitting restores and let all pending jobs finish. If a job stalls,
 check quorum, disk space and server logs for `restore job deferred`. Correct
@@ -1313,6 +1312,29 @@ Keep voter clocks synchronized. Restore deadlines survive restarts,
 HA failover and backup recovery. External S3 mirrors have independent
 restore windows. To keep a readable copy, use `CopyObject` with
 `StorageClass="STANDARD"` during the window.
+
+##### Speed up a pending restore
+
+On `main`, repeat `RestoreObject` for the same version with a faster tier.
+Keep the original `Days` value. Omit it for Intelligent-Tiering. For example,
+to upgrade a pending seven-day Bulk restore to Standard:
+
+```python
+s3.restore_object(**item, RestoreRequest={
+    "Days": 7, "GlacierJobParameters": {"Tier": "Standard"}
+})
+```
+
+Kooler returns 202 and halves the remaining delay for Bulk to Standard
+or Standard to Expedited. Going directly from Bulk to Expedited cuts the
+remaining delay to a quarter. A job already due stays due. An upgrade
+keeps the same job and sends no second `ObjectRestore:Post` event.
+
+Repeating the same tier, choosing a slower tier or changing `Days` while
+pending returns `409 RestoreAlreadyInProgress`. Jobs created before Kooler
+recorded retrieval speeds also return 409 and finish on their original
+schedule. Once a temporary grant is active, another restore renews it
+and returns 200.
 
 #### Standalone snapshots
 

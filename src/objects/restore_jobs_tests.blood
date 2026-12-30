@@ -1,5 +1,50 @@
 namespace kooler
 
+test "speed upgrades scale remaining time without extending access or duplicating events" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        std.sys.Env.Test.set("KOOLER_RESTORE_SECONDS","60")
+        let dir="/photos"
+        std.sys.Fs.make_dir_all(dir)?
+        let meta=Metadata { key:"old",size:0,media:"text/plain",etag:"etag",
+            modified:"1970-01-01T00:00:00Z",headers:Map.new<str,str>() }
+        meta.headers.insert("x-amz-storage-class","GLACIER")
+        let body="<RestoreRequest><Days>3</Days><Tier>Bulk</Tier></RestoreRequest>"
+        let bulk=bucket_request("POST","restore",body)?
+        let fast=bucket_request("POST","restore",body.replace("Bulk","Expedited"))?
+        let standard=bucket_request("POST","restore",body.replace("Bulk","Standard"))?
+        let transfer=Transfer { stage:"/stage",notify:true }
+        assert restore_object(bulk,dir,meta,mut transfer)?.status==202
+        let .Some(job)=restore_record(dir,meta)? else { assert false; return }
+        assert job.headers.lookup("restore-due")==.Some("120000000000")
+        // Simulate 40 seconds left and a new server configuration.
+        job.headers.insert("restore-due","40000000000")
+        store_sidecar(dir,".restores",job,"/stage")?
+        std.sys.Env.Test.set("KOOLER_RESTORE_SECONDS","0")
+        let change=bucket_request("POST","restore",body.replace("3","4").replace("Bulk","Standard"))?
+        assert restore_object(change,dir,meta,mut transfer)?.status==409
+        assert restore_object(standard,dir,meta,mut transfer)?.status==202
+        assert restore_object(standard,dir,meta,mut transfer)?.status==409
+        assert restore_object(bulk,dir,meta,mut transfer)?.status==409
+        let .Some(mid)=restore_record(dir,meta)? else { assert false; return }
+        assert mid.headers.lookup("restore-due")==.Some("20000000000")
+        assert restore_object(fast,dir,meta,mut transfer)?.status==202
+        let .Some(end)=restore_record(dir,meta)? else { assert false; return }
+        assert end.headers.lookup("restore-due")==.Some("10000000000")
+        assert end.headers.lookup("restore-speed")==.Some("Expedited")
+        assert end.headers.lookup("restore-days")==.Some("3")
+        assert archive_locked(dir,meta)? && transfer.notices.len()==1
+        assert std.sys.Fs.list("$dir/.restore-jobs")?.len()==1
+        job.headers.insert("restore-due","0")
+        store_sidecar(dir,".restores",job,"/stage")?
+        assert restore_object(fast,dir,meta,mut transfer)?.status==202
+        let .Some(due)=restore_record(dir,meta)? else { assert false; return }
+        assert due.headers.lookup("restore-due")==.Some("0")
+        let _=job.headers.remove("restore-speed")
+        store_sidecar(dir,".restores",job,"/stage")?
+        assert restore_object(fast,dir,meta,mut transfer)?.status==409
+    }
+}
+
 test "queued restore stays locked, survives expiry scans and cancels with its generation" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
         std.sys.Env.Test.set("KOOLER_RESTORE_SECONDS","86401")
@@ -50,10 +95,15 @@ test "Intelligent-Tiering job preserves archive access until completion and igno
             let request=bucket_request("POST","restore","<RestoreRequest/>")?
             let transfer=Transfer { stage:"/stage" }
             assert restore_object(request,dir,meta,mut transfer)?.status==202
+            let fast=bucket_request("POST","restore","<RestoreRequest><Tier>Expedited</Tier></RestoreRequest>")?
+            assert restore_object(fast,dir,meta,mut transfer)?.status==202
+            assert restore_object(request,dir,meta,mut transfer)?.status==409
             let marker="$dir/.restore-jobs/${acl_name(dir,meta)}"
             finish_restore(marker,0)?
             assert archive_locked(dir,meta)? && restore_pending(dir,meta)?
             let .Some(job)=restore_record(dir,meta)? else { assert false; return }
+            assert job.headers.lookup("restore-due")==.Some("500000000")
+            assert job.headers.lookup("x-amz-archive-status")==.Some("ARCHIVE_ACCESS")
             job.headers.insert("restore-due","0")
             store_sidecar(dir,".restores",job,"/stage")?
             finish_restore(marker,0)?
