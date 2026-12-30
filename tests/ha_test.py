@@ -3,6 +3,7 @@
 import base64
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -712,6 +713,28 @@ def disk_full():
     )
 
 
+def partition_usage(client):
+    prefix = f'kooler_bucket_live_bytes{{bucket="{bucket}"}} '
+    (line,) = (
+        line for line in metrics.scrape(client, secret) if line.startswith(prefix)
+    )
+    return int(line.removeprefix(prefix))
+
+
+@contextmanager
+def pending_scrape(client):
+    # Make demotion hit an established relay even on fast workers. Hold
+    # back the final CRLF so the healthy leader cannot answer before the cut.
+    url = urllib.parse.urlsplit(client.meta.endpoint_url)
+    with socket.create_connection((url.hostname, url.port), timeout=15) as conn:
+        conn.sendall(
+            f"GET /.kooler/metrics HTTP/1.1\r\nHost: {url.netloc}\r\n"
+            f"Authorization: Bearer {secret}\r\n".encode()
+        )
+        assert partition_usage(client) > 0
+        yield conn
+
+
 def sustained_partition():
     item = {"Bucket": bucket, "Key": "partition-history"}
     acknowledged = {}
@@ -726,9 +749,19 @@ def sustained_partition():
         isolated = ready(client)
         write(client)
     other = next(p for p in workers if p != isolated)
-    with connect(isolated) as minority, connect(other) as majority, partition(isolated):
+    with (
+        connect(isolated) as minority,
+        connect(other) as majority,
+        pending_scrape(minority) as pending,
+        partition(isolated),
+    ):
         cut = state(isolated)["commit"]
         successor = ready(majority, isolated)
+        pending.sendall(b"\r\n")
+        with http.client.HTTPResponse(pending) as response:
+            response.begin()
+            assert response.status == 503, response.status
+            assert b"kooler_storage_" not in response.read()
         try:
             metrics.scrape(minority, secret)
         except urllib.error.HTTPError as exc:
@@ -752,7 +785,8 @@ def sustained_partition():
         assert len(acknowledged) >= 10
         assert state(isolated)["commit"] == cut
         check_history(majority, item, acknowledged)
-        metrics.scrape(majority, secret)
+        usage = partition_usage(majority)
+        assert usage > 0
         committed = state(successor)["commit"]
     wait_for_copy(
         lambda: state(isolated)["commit"] >= committed,
@@ -762,8 +796,11 @@ def sustained_partition():
         ready(healed)
         write(healed)
         check_history(healed, item, acknowledged)
+        # The last overwrite has the same size, so both routes must agree.
+        assert partition_usage(healed) == usage
     print(
-        f"30s partition {isolated} -> {successor}: minority stayed at commit {cut}; {len(acknowledged)} acknowledged versions verified after healing",
+        f"30s partition {isolated} -> {successor}: pending and fresh minority scrapes returned 503, "
+        f"minority stayed at commit {cut}; {len(acknowledged)} acknowledged versions and metrics verified after healing",
         flush=True,
     )
     return item, acknowledged

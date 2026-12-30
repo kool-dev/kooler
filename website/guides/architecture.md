@@ -177,7 +177,13 @@ so use an SDK or the CLI for large transfers.
 through the Service. Followers forward requests to the elected leader,
 which runs the same S3 handler as a standalone server.
 
-On `main`, the [Blood gateway](src/server/sockets.blood) forwards signed bytes
+On `main`, the gateway looks up the leader when the first request bytes
+arrive. If the leader disconnects before replying, the gateway returns
+`503 ServiceUnavailable`. Once it has forwarded any response bytes,
+including `100 Continue`, it closes the interrupted connection. The
+gateway never replays a request on a new leader.
+
+The [Blood gateway](src/server/sockets.blood) forwards signed bytes
 unchanged over mutual TLS. It watches both sockets so the client can
 wait for `100 Continue` before sending the body. Each worker reads up to
 64 KiB at a time from the client and up to 16 KiB from the leader.

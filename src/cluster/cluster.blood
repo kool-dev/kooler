@@ -269,17 +269,18 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env
         let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move peer) }
         Native.timeouts(peer.borrow().raw_fd())
+        // Resolve a route only once the client starts a request. Keep the
+        // first block for the relay; a failed route must not read it twice.
+        let buf=std.bytes.Bytes.new()
+        if (std.sys.Net.recv_upto(peer,mut buf,65536) ?? 0)==0 { continue }
         let host = std.sys.Fs.read_text("/data/.raft/route") ?? ""
         if !host.is_empty() {
             if (try open_channel(host,9002,1,120000)).ok() is .Some(leader) {
                 defer close_channel(move leader,1)
-                relay(peer,leader) ?? ()
-                continue
+                let result=relay(peer,leader,move buf) ?? RelayExit.Closed
+                if result is .Closed { continue }
             }
         }
-        let buf = std.bytes.Bytes.new()
-        if (std.sys.Net.recv_upto(peer,mut buf,65536) ?? 0) > 0 {
-            send_reply(peer,error_response(503,"ServiceUnavailable"),false) ?? ()
-        }
+        send_reply(peer,error_response(503,"ServiceUnavailable"),false) ?? ()
     }
 }

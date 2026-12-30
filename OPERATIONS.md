@@ -773,7 +773,9 @@ customer queries there. A dashboard filter alone cannot enforce access.
 
 Scrape **one stable endpoint per HA cluster**. All routes forward to the
 leader. Summing three routes would triple the usage. A leader without
-quorum refuses the scrape. Alert on `up == 0` for the Kooler job and
+quorum refuses the scrape. On `main`, if the leader steps down before
+replying, the gateway returns HTTP 503. Treat a failed or interrupted
+scrape as missing data. Alert on `up == 0` for the Kooler job and
 monitor free space and inodes on every volume independently. For example,
 this query finds buckets using more than 90% of their configured quota:
 
