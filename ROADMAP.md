@@ -24,9 +24,8 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** profile encrypted HA retries with shallow histories. Separate
-time waiting for the publication lock and quorum from header lookup time.
-Compare small GETs with and without competing retries.
+**Next:** investigate the tail latency of shallow HA retries on independent
+volumes. Measure gateway and coordinator delays on the slowest requests.
 
 ## Partial operation audit
 
@@ -62,6 +61,10 @@ measurement or review is recorded here or linked from the change. A release
 tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
+
+- [ ] Compare parallel Linux CI against the [23m34s serial run](https://github.com/kool-dev/kooler/actions/runs/52779731449).
+  Track tag-to-publication time separately. Keep native archive, Helm,
+  failover and power-loss checks on the release path.
 
 - [x] Release [v0.10.0](https://github.com/kool-dev/kooler/releases/tag/v0.10.0)
   at `ae2cd50`. Both [native runners](https://github.com/kool-dev/kooler/actions/runs/52764590322)
@@ -410,6 +413,9 @@ tag identifies a build; production readiness requires the checks below.
   Verified pending and retained uploads from `79e7ec1`, mixed pagination
   markers during aborts, and encrypted part reuse on both followers.
   All 120 Blood tests passed in debug and release.
+- [x] [Profile 16-version retries](benchmarks/README.md#shallow-encrypted-ha-profile).
+  With concurrent reads the two majority calls averaged 11.37 ms combined,
+  lock wait 2.00 ms and the handler 0.18 ms across 400 requests.
 - [ ] Explain the higher shallow HA retry p95 in the longer 16-version
   trials (33.72 to 39.03 ms). Repeat on independent volumes.
 - [x] Export [Prometheus storage gauges](OPERATIONS.md#storage-usage) on

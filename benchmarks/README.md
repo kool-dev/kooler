@@ -51,6 +51,33 @@ but encrypted HA hit p95 still rose from 33.72 to 39.03 ms and concurrent
 GET p95 from 34.69 to 35.75 ms. These runs include client, network and
 quorum time. They do not isolate the cause of the shallow HA slowdown.
 
+### Shallow encrypted HA profile
+
+Run `uv run --with boto3==1.45.9 python tests/completion_profile.py kooler:local`
+after `make image`. Pass two image names to alternate their order. Each
+of four fresh clusters runs 100 identical retries after 16 overwrites,
+both alone and alongside a GET loop, with ten warmups per condition.
+The driver checks the saved response, unchanged Raft state and latest bytes.
+Unlike the earlier trials, these include successful retries only.
+
+With competing reads, [the paired runs](completion-profile.jsonl) showed
+mean latency of 38.20 ms on `79e7ec1` and 38.06 ms on `938d1eb`. Median
+trial p95 rose from 47.70 to 56.66 ms. Mean handler time, including lookup,
+fell from 0.30 to 0.19 ms. The cause of the higher tail remains open.
+
+[Separate runs with extra coordinator timings](completion-quorum.jsonl)
+measured these means in milliseconds. The majority calls and prefix save
+are included in the check and publish phases.
+
+| Load | Total | Lock wait | Check | Handler | Publish | Both majority calls | Save prefix |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Retry alone | 28.07 | 0.03 | 9.91 | 0.21 | 9.76 | 11.20 | 0.13 |
+| With GET | 32.98 | 2.00 | 10.87 | 0.18 | 9.89 | 11.37 | 0.12 |
+
+Total includes client and gateway time outside the worker timings.
+Each successful retry still takes two majority checks without appending
+a version. These trials used one Docker host.
+
 ## Prometheus scrapes on main
 
 Run `uv run --with boto3 python tests/scrape_bench.py` on Linux after

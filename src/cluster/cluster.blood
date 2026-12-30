@@ -29,11 +29,17 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
         }
     } else if req.op != "check" && req.op != "backup" { return no }
     let added = if voter.profile { millis() } else { 0u64 }
+    let voting = if voter.profile { std.sys.Clock.now() } else { 0u64 }
     if !majority(mut voter)? {
         if publish { follow(mut voter,voter.disk.term,3)? }
         return no
     }
+    let voted = if voter.profile { std.sys.Clock.now() } else { 0u64 }
     if publish { save_prefix(voter.disk)? }
+    if voter.profile {
+        let prefix=if publish { (std.sys.Clock.now()-voted)/1000 } else { 0u64 }
+        std.sys.Stdio.eprintln("ha_us ${req.op} majority=${(voted-voting)/1000} prefix=$prefix")
+    }
     if voter.profile && publish {
         std.sys.Stdio.eprintln("ha_ms leader local=${added-start} replicate_commit=${millis()-added}")
     }
