@@ -280,6 +280,13 @@ tag identifies a build; production readiness requires the checks below.
   Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
+- [x] On `main`, support [NOT, IS NULL and IS NOT NULL](OPERATIONS.md#filter-null-values).
+  [Blood tests](src/objects/select_tests.blood) covered all 27 combinations
+  of true, false and unknown for three predicates. A local encrypted query
+  comparison with SQLite matched 41,472 row decisions across 512 generated
+  expressions. [Signed tests](tests/select_test.py) verified the same stored
+  JSON Lines data before and after standalone restart and HA leader loss in
+  both replication modes. All 137 Blood tests passed in debug and release.
 - [x] On `main`, stream [SUM, AVG, MIN, MAX and COUNT](OPERATIONS.md#calculate-aggregates)
   in one pass. [Signed tests](tests/select_test.py) verified 65,537 matches
   across encrypted standalone restart and HA leader loss in both transfer

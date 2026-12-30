@@ -72,6 +72,47 @@ test "Select evaluates AND before OR and honors nested groups for every four-col
     }
 }
 
+test "Select NOT binds above AND and OR and preserves unknown through negated groups" {
+    let input="<JSON><Type>LINES</Type></JSON>"
+    let sql="SELECT COUNT(*) FROM S3Object WHERE "
+    let plain=select_fixture("${sql}NOT a=1 AND b=1 OR c=1",input,"<CSV/>")?
+    let group=select_fixture("${sql}NOT (a=1 AND b=1 OR c=1)",input,"<CSV/>")?
+    let nested=select_fixture("${sql}NOT (a=1 OR NOT (b=1 AND c=1))",input,"<CSV/>")?
+    let values: Vec<str>=["0","1","null"]
+    for a in values {
+        for b in values {
+            for c in values {
+                let row="{\"a\":$a,\"b\":$b,\"c\":$c}"
+                assert select_fragments(plain,row).output==(if (a=="0" && b=="1") || c=="1" { "1\n" } else { "0\n" })
+                assert select_fragments(group,row).output==(if (a=="0" || b=="0") && c=="0" { "1\n" } else { "0\n" })
+                assert select_fragments(nested,row).output==(if a=="0" && b=="1" && c=="1" { "1\n" } else { "0\n" })
+            }
+        }
+    }
+}
+
+test "Select null tests distinguish missing values from empty strings and skip guarded casts" {
+    let input="<JSON><Type>LINES</Type></JSON>"
+    let sql="SELECT s.id FROM S3Object s WHERE "
+    let rows="{\"id\":1,\"p\":{\"x\":null}}\n{\"id\":2}\n{\"id\":3,\"p\":{\"x\":\"\"}}\n{\"id\":4,\"p\":{\"x\":false}}\n{\"id\":5,\"p\":{\"x\":0}}"
+    for expr in ["s.p.x IS NULL","not s.p.x is NOT Null","NOT NOT (s.p.x IS NULL)"] {
+        let plan=select_fixture("$sql$expr",input,"<CSV/>")?
+        assert select_fragments(plan,rows).output=="1\n2\n"
+    }
+    let present=select_fixture("${sql}s.p.x Is NoT nUlL",input,"<CSV/>")?
+    assert select_fragments(present,rows).output=="3\n4\n5\n"
+    for expr in ["s.p.x = null","NOT s.p.x <> NULL","NOT (s.id = 1 OR s.id = NULL)"] {
+        let plan=select_fixture("$sql$expr",input,"<CSV/>")?
+        assert select_fragments(plan,rows).output.is_empty()
+    }
+    let csv="<CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV>"
+    let guard=select_fixture("${sql}NOT (s.\"NOT\"='' OR CAST(s.\"NOT\" AS INT) IS NULL)",csv,"<CSV/>")?
+    let scan=select_fragments(guard,"id,NOT\n1,\n2\n3,5")
+    assert scan.error.is_empty() && scan.output=="3\n"
+    let text=select_fixture("${sql}s.\"NOT\" IS NOT NULL",csv,"<CSV/>")?
+    assert select_fragments(text,"id,NOT\n1,\n2\n3,NULL").output=="1\n3\n"
+}
+
 test "Select skips irrelevant casts and preserves quoted operators and missing fields" {
     let sql="SELECT s.id FROM S3Object s WHERE s.\"OR\"='(x OR y)' OR (s.active=true AND CAST(s.qty AS INT)>2) LIMIT 2"
     let plan=select_fixture(sql,"<JSON><Type>LINES</Type></JSON>","<CSV/>")?
@@ -89,7 +130,9 @@ test "Select rejects malformed groups and bounds predicate depth and comparisons
         let plan=select_fixture("$query$expr","<CSV/>","<CSV/>")?
         assert select_fragments(plan,"1\n1\n").output=="2\n"
     }
-    for expr in ["()","(","(x=1","x=1)","((x=1)","x=1 OR ()","OR x=1","x=1 AND OR y=2","x=1 OR OR y=2",
+    for expr in ["NOT","NOT ()","x IS","x IS NOT","x IS TRUE","x IS NOT NOT NULL","x NOT NULL","NOT OR x=1",
+        "x IS NULL = 1","x=1 AND NOT","x IS NULL OR bad.y IS NULL",
+        "()","(","(x=1","x=1)","((x=1)","x=1 OR ()","OR x=1","x=1 AND OR y=2","x=1 OR OR y=2",
         "x=1 (y=2)","(x=1) y=2","(x=1 OR )","x=1 OR bad.y=2","($nested)","$many AND s._1=2"] {
         assert (try select_fixture("$query$expr","<CSV/>","<CSV/>")).is_err()
     }

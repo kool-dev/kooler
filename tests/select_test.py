@@ -250,6 +250,35 @@ def predicates(client, upload=False):
     print(
         "Encrypted Select: AND precedence, grouped OR, nested LIMIT and invalid expressions passed"
     )
+    item = {"Bucket": bucket, "Key": "nullable.jsonl"}
+    rows = (
+        b'{"id":1,"x":null}\n{"id":2,"pad":"'
+        + b"x" * 65536
+        + b'"}\n{"id":3,"x":0}\n{"id":4,"x":1}\n{"id":5,"x":2}'
+    )
+    if upload:
+        client.put_object(**item, Body=rows)
+        assert client.head_object(**item)["ServerSideEncryption"] == "AES256"
+    query = "SELECT s.id FROM S3Object s WHERE "
+    for condition, expected in [
+        ("s.x IS NULL", b"1\n2\n"),
+        ("s.x IS NOT NULL", b"3\n4\n5\n"),
+        ("NOT s.x=1", b"3\n5\n"),
+        ("NOT s.x=1 AND s.id=3 OR s.id=1", b"1\n3\n"),
+        ("NOT (s.x=1 AND s.id=3 OR s.id=1)", b"2\n3\n4\n5\n"),
+        ("NOT (s.x=1 OR s.id=3)", b"5\n"),
+        ("NOT s.x IS NULL AND s.x <> NULL", b""),
+    ]:
+        args = request(query + condition, LINES, "CSV")
+        args.update(item)
+        verify(events(client, **args), expected, len(rows))
+    for condition in ["NOT", "s.x IS NOT", "s.x IS NOT NULL NOT"]:
+        args = request(query + condition, LINES)
+        args.update(item)
+        expect(400, "InvalidExpression", client.select_object_content, **args)
+    print(
+        "Encrypted Select: NOT precedence, null, missing and unknown comparisons passed"
+    )
 
 
 def aggregates(client, upload=False):

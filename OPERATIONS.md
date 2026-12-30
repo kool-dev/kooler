@@ -878,8 +878,9 @@ the current generation, which may have changed.
 Use `SELECT *`, a list of columns with optional `AS` aliases, or
 [aggregates](#calculate-aggregates). `WHERE` supports comparisons (`=`, `!=`, `<>`, `<`, `<=`,
 `>`, `>=`) against string, number or boolean literals. On `main`, combine
-up to 16 comparisons with `AND` and `OR`. `AND` takes precedence over `OR`.
-Use parentheses to change the order, up to 16 levels deep.
+up to 16 comparisons or [null tests](#filter-null-values). `NOT` applies
+to the next predicate or parenthesized group, then `AND` takes precedence
+over `OR`. Parentheses can nest up to 16 levels deep.
 
 For example, `WHERE s.name = 'tea' OR s.name = 'coffee' AND s.qty >= 10`
 selects all tea orders and only coffee orders with at least 10 units.
@@ -891,7 +892,7 @@ jobs](#query-an-archive).
 
 Use single quotes around strings and double quotes around field names
 with spaces. Field names are case-sensitive. `CAST` supports `INT`,
-`INTEGER`, `FLOAT` and `STRING`. Joins, `GROUP BY`, `ORDER BY` and `NOT`
+`INTEGER`, `FLOAT` and `STRING`. Joins, `GROUP BY` and `ORDER BY`
 are unavailable.
 
 - **CSV:** Use `FileHeaderInfo: USE` for names, `IGNORE` to skip a header,
@@ -918,6 +919,26 @@ verify the file with `bzip2 -t` before uploading it again.
 `BytesScanned` counts source bytes read, `BytesProcessed` counts decoded
 input consumed and `BytesReturned` counts result bytes before event
 framing. `LIMIT` can stop a query before the end of the object.
+
+#### Filter null values
+
+On `main`, use `IS NULL` to find an explicit JSON `null`, a missing JSON
+path or a missing field in a short CSV row. `IS NOT NULL` includes zero,
+`false`, empty strings and the literal text `NULL`. An empty CSV cell is
+an empty string. A column absent from a `USE` header still raises
+`InvalidColumnName`.
+
+An ordinary comparison with null has an unknown result. `NOT` leaves it
+unknown, and `WHERE` returns only rows where the condition is true.
+For example, `NOT (s.qty = 5)` excludes rows with no quantity. To keep
+those rows, include them explicitly:
+
+```sql
+SELECT s.name FROM S3Object s WHERE s.qty IS NULL OR NOT (s.qty = 5)
+```
+
+Use `IS NULL` in place of `= NULL` and `IS NOT NULL` in place of `<> NULL`.
+Kooler treats missing values as null and has no separate `IS MISSING` test.
 
 #### Calculate aggregates
 

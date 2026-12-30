@@ -84,7 +84,10 @@ locks before processing 64 KiB blocks. The [Blood query parser](src/objects/sele
 builds a plan for one object. On `main`, it records which comparison to
 run next for each true or false result in a `WHERE` clause. The worker
 follows these branches in order, skipping unnecessary comparisons without
-building an expression tree for each row. Queries never run against SQLite. The
+building an expression tree for each row. The parser pushes `NOT` down to
+individual tests and reverses the branches for negated groups. Comparisons
+with null stay unknown under negation, so only an explicit [null test](OPERATIONS.md#filter-null-values)
+can match a null value directly. Queries never run against SQLite. The
 [streaming reader](src/objects/select_stream.blood) carries partial records
 between blocks, checks encrypted blocks before decoding and frames results
 with CRC32 checksums. A slow client occupies a worker until the query ends.

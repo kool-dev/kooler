@@ -47,8 +47,11 @@ fn select_value(row: std.json.Value, col: SelectColumn) -> std.json.Value fails 
 
 fn select_matches(row: std.json.Value, predicate: SelectTest) -> bool fails { std.Malformed } {
     let left=select_value(row,predicate.column)?
-    if left.is_null() { return false }
+    if predicate.op=="IS NULL" { return left.is_null()!=predicate.negated }
     let right=predicate.literal
+    // A null comparison is UNKNOWN, even under NOT. Once negations are
+    // pushed down, only TRUE can contribute a match to AND or OR.
+    if left.is_null() || right.is_null() { return false }
     let less=false
     let equal=false
     if right.is_number() {
@@ -70,7 +73,7 @@ fn select_matches(row: std.json.Value, predicate: SelectTest) -> bool fails { st
         less=a<b
         equal=a==b
     }
-    match predicate.op {
+    let result=match predicate.op {
         "=" => equal,
         "<" => less,
         ">" => !less && !equal,
@@ -78,6 +81,7 @@ fn select_matches(row: std.json.Value, predicate: SelectTest) -> bool fails { st
         ">=" => !less,
         _ => !equal,
     }
+    result!=predicate.negated
 }
 
 fn csv_output(plan: SelectPlan, value: std.json.Value) -> str {
