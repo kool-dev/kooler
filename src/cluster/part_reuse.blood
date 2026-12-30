@@ -60,7 +60,10 @@ fn compose_stage(path: str, file: LogFile, recipe: str, header: [u8]) -> bool
         if part.sha256!=pair[1] || part.encrypted!=(Native.encrypted()==1) ||
             part.size>file.size-total || part.index_size!=0 { return false }
         total+=part.size
-        append_pinned(input,src,fd,mut writer,16384,part.size,part.sha256,mut unused,false)?
+        // Plain parts are copied verbatim. Verify their bytes once against
+        // the leader's full manifest below. Re-encryption also checks plaintext.
+        let expected=if part.encrypted { part.sha256.clone() } else { "" }
+        append_pinned(input,src,fd,mut writer,16384,part.size,expected,mut unused,false)?
         if !index.is_empty() { index.push("\n") }
         index.push("${part.size}:${part.sum_algorithm}:${part.sum_value}:${part.etag.replace("\"","")}")
     }

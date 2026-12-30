@@ -109,6 +109,32 @@ restarted the follower and checked both stored manifests against the
 leader. The follower installed the checkpoint through the transfer worker.
 The test then verified the acknowledged objects after two leader failures.
 
+## Multipart verification
+
+On `main`, followers check plaintext part metadata against the requested
+digests and verify the assembled bytes against the leader's manifest.
+This saves a separate SHA-256 pass over each plaintext part. Encrypted
+parts retain both checks.
+
+The [24 measurements](multipart-verify.jsonl) use the same 128 MiB
+workload and run order as the lock comparison. The baseline image
+(`kooler:pre-supervision`) includes the tiering APIs. The new image also
+includes the Blood worker supervisor. Each row shows six local Docker
+trials, summarized by median. All four clusters converged at commit 36.
+
+| Build | Operation | Total ms | Lock held ms | Publish ms | Peak anon MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Baseline | PUT | 1185.4 | 338.0 | 321.5 | 30.62 |
+| New | PUT | 1102.8 | 310.5 | 294.5 | 31.08 |
+| Baseline | Complete | 1055.2 | 1042.0 | 419.5 | 32.04 |
+| New | Complete | 1003.6 | 996.5 | 398.0 | 32.71 |
+
+Completion took 4.9% less time and sent 34,114 bytes across both peers
+in each build. Raft carried zero file bytes. PUT times also varied, so
+these trials cannot isolate the effect of the digest change. A direct
+Blood test altered a part without updating its metadata and confirmed
+that the follower refused the resulting file.
+
 ## Where the time went
 
 Run on the [baseline host](README.md#what-the-numbers-cover) with the same

@@ -1,0 +1,62 @@
+namespace kooler
+
+fn tiering_request(method: str, query: str, body: str = "") -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+    fails { http.Rejected, std.sys.IoError, std.Malformed, std.json.Bad } {
+    bucket_tiering(bucket_request(method,query,body)?,"/store/photos","photos",parse_query(query)?)?
+}
+
+test "tiering rules round trip both tiers, reject malformed replacement and delete by ID" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null, Native } {
+        let query="intelligent-tiering&id=cold"
+        let tag="<Tag><Key>owner</Key><Value>a&amp;b</Value></Tag>"
+        let prefix="<Prefix>photos/</Prefix>"
+        let filter="<Filter><And>$prefix$tag</And></Filter>"
+        let archive="<Tiering><Days>90</Days><AccessTier>ARCHIVE_ACCESS</AccessTier></Tiering>"
+        let deep="<Tiering><Days>180</Days><AccessTier>DEEP_ARCHIVE_ACCESS</AccessTier></Tiering>"
+        let doc="<IntelligentTieringConfiguration><Id>cold</Id>$filter<Status>Enabled</Status>$archive$deep</IntelligentTieringConfiguration>"
+        assert tiering_request("PUT",query,doc)?.status==404
+        std.sys.Fs.make_dir_all("/store/photos")?
+        std.sys.write_text("/store/photos/.created","1")?
+        assert tiering_request("PUT",query,doc)?.status==200
+        for bad in [
+            doc.replace("cold","other"),doc.replace("Enabled","enabled"),doc.replace("90","89"),
+            doc.replace("180","179"),doc.replace("180","731"),doc.replace("90","180"),
+            doc.replace(deep,archive),doc.replace("$archive$deep",""),doc.replace(tag,""),
+            doc.replace(tag,"$tag$tag"),doc.replace(filter,"<Filter>$prefix$tag</Filter>"),
+            doc.replace(filter,"<Filter>$prefix<And>$tag</And></Filter>"),
+            doc.replace("ARCHIVE_ACCESS","GLACIER"),doc.replace("</Id>","</Id><Id>cold</Id>")
+        ] { control_error(tiering_request("PUT",query,bad)?,"MalformedXML")? }
+        let got=tiering_request("GET",query)?
+        let text=std.text.from_utf8_slice(got.body.as_bytes())?
+        assert got.status==200 && text.contains(filter) && text.contains("$archive$deep")
+        for replacement in ["","<Filter>$prefix</Filter>","<Filter>$tag</Filter>"] {
+            let update=doc.replace(filter,replacement).replace("Enabled","Disabled").replace(archive,"")
+            assert tiering_request("PUT",query,update)?.status==200
+            let list=tiering_request("GET","intelligent-tiering")?
+            assert std.text.from_utf8_slice(list.body.as_bytes())?.contains("$replacement<Status>Disabled</Status>$deep")
+        }
+        control_error(tiering_request("GET","$query&continuation-token=x")?,"InvalidArgument")?
+        control_error(tiering_request("DELETE","intelligent-tiering&id=../bad")?,"InvalidArgument")?
+        assert tiering_request("DELETE",query)?.status==204
+        assert tiering_request("DELETE",query)?.status==204
+        assert !std.sys.Fs.exists("/store/photos/.tiering")?
+        let missing=tiering_request("GET",query)?
+        assert missing.status==404 && value_of(elements(missing.body.as_bytes(),"Error")?,"Error/Code")=="NoSuchConfiguration"
+    }
+}
+
+test "configuration pagination binds the cursor to both bucket and API" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("KOOLER_SECRET_KEY","local")
+        let ids=Vec.new<str>()
+        for n in 0..101 { ids.push("rule-${200-n}") }
+        let first=config_page(mut ids,"tiering:photos",parse_query("")?)?
+        assert first.ids.len()==100 && first.ids[0]=="rule-100" && first.ids[99]=="rule-199"
+        let q=parse_query("continuation-token=${first.next}")?
+        let second=config_page(mut ids,"tiering:photos",q)?
+        assert second.ids.len()==1 && second.ids[0]=="rule-200" && second.next.is_empty()
+        assert (try config_page(mut ids,"metrics:photos",q)).is_err()
+        assert (try config_page(mut ids,"tiering:other",q)).is_err()
+    }
+}

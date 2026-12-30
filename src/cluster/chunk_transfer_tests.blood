@@ -80,7 +80,11 @@ test "multipart stage checks pinned parts, regenerated index and final manifest"
         assert !compose_stage("/data/stale",file,recipe.replace(digest,std.text.repeat("0",64)),header)?
         assert !compose_stage("/data/order",file,"$recipe\n7:$digest",header)?
         assert !compose_stage("/data/index",file,"$digest\n$folder\n7:$digest",header)?
+        let original=file.chunks.clone()
         file.chunks=digest
         assert !compose_stage("/data/wrong",file,recipe,header)?
+        file.chunks=original
+        std.sys.write_text("/data/.work/$folder/7","$json\n${std.text.repeat(" ",16383-json.len())}abd")?
+        assert !compose_stage("/data/corrupt",file,recipe,header)?
     }
 }

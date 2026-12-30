@@ -62,12 +62,45 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
 // supervisor. The workers share configuration pages until written and
 // create their own TLS sessions after the fork.
 fn start_workers(count:i32, listener:std.os.Fd, grace:i32) -> i32
-    needs { Native } fails { std.sys.IoError } {
+    needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
     let ha=Native.member()
     if ha!=0 && Native.tls_init()!=1 { fail std.sys.io(.Invalid,"peer TLS configuration") }
-    let id=Native.workers(count,listener.borrow().raw_fd(),grace)
-    if id<0 { fail std.sys.io(.Invalid,"worker failed") }
-    id
+    if count<1 || count>128 || Native.shared_counters()!=1 { fail std.sys.io(.Invalid,"worker pool") }
+    let children=Vec.new<i32>()
+    let failed=for slot in 0..count.to_u64() {
+        let pid=Native.fork_worker()
+        if pid==0 { return slot.to_i32() }
+        if pid<0 { break true }
+        children.push(pid)
+    } else { false }
+    while !failed && Native.stopping()==0 {
+        // Peek at any exited child; drain collects each exit status once.
+        if Native.worker_status(-1)!=0 { failed=Native.stopping()==0; break }
+        let _=Native.readable(-1,50)
+    }
+    // Stop accepting across all workers without signalling active uploads.
+    Native.drain(listener.borrow().raw_fd())
+    let deadline=Native.millis()+grace.to_u64()*1000
+    while true {
+        let active=0u64
+        for i in 0..children.len() {
+            if children[i]==0 { continue }
+            let status=Native.worker_status(children[i])
+            if status==0 { active+=1; continue }
+            if status<0 { failed=true }
+            children[i]=0
+        }
+        if active==0 { break }
+        if Native.millis()>=deadline {
+            std.sys.Stdio.eprintln("Kooler: shutdown deadline reached, stopping $active workers")
+            for pid in children { if pid>0 { Native.reap(pid) } }
+            failed=true
+            break
+        }
+        let _=Native.readable(-1,10)
+    }
+    if failed { fail std.sys.io(.Invalid,"worker failed") }
+    count
 }
 
 fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)

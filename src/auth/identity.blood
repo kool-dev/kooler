@@ -75,6 +75,9 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("intelligent-tiering") {
+        return !has_key && permits(rules,if get { "s3:GetIntelligentTieringConfiguration" } else { "s3:PutIntelligentTieringConfiguration" },arn)
+    }
     if q.contains("metrics") {
         return !has_key && permits(rules,if get { "s3:GetMetricsConfiguration" } else { "s3:PutMetricsConfiguration" },arn)
     }

@@ -432,6 +432,36 @@ and versions untouched. To reset it, put `STANDARD`. Grant
 frequency and moves no bytes between disks. Use lifecycle rules for
 age-based changes.
 
+#### Intelligent-Tiering configurations
+
+On `main`, you can save and retrieve S3 archive settings. Even with
+`Status="Enabled"`, Kooler keeps objects online on the same volume.
+These settings neither change the bucket default nor trigger archival.
+
+```python
+rule = {
+    "Id": "cold",
+    "Status": "Enabled",
+    "Tierings": [{"Days": 90, "AccessTier": "ARCHIVE_ACCESS"}],
+}
+s3.put_bucket_intelligent_tiering_configuration(
+    Bucket="example", Id=rule["Id"], IntelligentTieringConfiguration=rule
+)
+print(s3.get_bucket_intelligent_tiering_configuration(Bucket="example", Id="cold"))
+```
+
+Omit `Filter` for the whole bucket or supply a `Prefix`, a `Tag`, or an
+`And` combining at least two conditions. Use up to ten distinct tag keys.
+Archive Access accepts 90–730 days and Deep Archive Access accepts 180–730
+days. If you set both, Deep Archive Access must come later.
+
+Each bucket holds up to 1,000 configurations. IDs use 1–64 ASCII letters,
+digits, dots, underscores or hyphens. The XML limit is 64 KiB per PUT.
+Writing an existing ID replaces the configuration. List up to 100 at a
+time and pass `NextContinuationToken` as `ContinuationToken` for the next
+page. Grant `s3:GetIntelligentTieringConfiguration` to read or list and
+`s3:PutIntelligentTieringConfiguration` to write or delete.
+
 #### Storage class transitions
 
 On `main`, use storage classes to classify objects while keeping them

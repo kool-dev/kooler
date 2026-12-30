@@ -85,6 +85,9 @@ On `main`, the [default storage class](OPERATIONS.md#bucket-default-storage-clas
 lives in the bucket's `.storage-class` file. Raft commits changes to this
 file and includes it in backups. Changing the default leaves existing
 objects in place. `INTELLIGENT_TIERING` uses the same volume as `STANDARD`.
+On `main`, the bucket's `.tiering` file holds [archive settings](OPERATIONS.md#intelligent-tiering-configurations).
+Raft replicates the saved rules. No background process tracks access or
+archives objects.
 
 A [storage class transition](OPERATIONS.md#storage-class-transitions)
 rewrites the file under the write lock to update its header. Kooler stages
@@ -147,7 +150,9 @@ wait for `100 Continue` before sending the body. Each worker reads up to
 Each gateway and the leader's S3 server load their peer certificate
 and key once before starting their workers. Workers share the initial
 OpenSSL configuration pages and create their own TLS sessions.
-On `main`, each voter asks Linux to disable transparent huge pages before
+On `main`, the [Blood supervisor](src/server/server.blood) starts workers,
+checks for unexpected exits and drains active requests at shutdown.
+Each voter asks Linux to disable transparent huge pages before
 it starts its child processes. If the kernel refuses, they keep the existing
 page policy. Standalone servers and host settings are unchanged.
 See the [memory and throughput measurements](benchmarks/README.md#ha-worker-memory).
@@ -212,6 +217,8 @@ For [multipart completion](src/cluster/part_reuse.blood), the leader sends
 the stored header, upload directory, ordered part numbers and SHA-256
 digests. Each follower opens its own immutable parts, regenerates the
 part index, and verifies both the index and the full stored manifest.
+For plaintext parts the manifest check covers the copied bytes. Encrypted
+parts also undergo a plaintext digest check during re-encryption.
 It can use recent committed log entries while local replay catches up.
 The result is a complete independent file, so deleting upload parts
 cannot invalidate a completed object. The publication lock still covers

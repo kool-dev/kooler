@@ -72,64 +72,29 @@ int ko_readable(int fd, int ms) {
     return poll(&p, 1, ms);
 }
 
-// Start before any threads. The parent alone owns supervision; each child
-// inherits the listening socket and the data-directory ownership lock.
-int ko_workers(int count, int listener, int grace) {
-    if (count < 1 || count > 128) return -1;
+int ko_shared_counters(void) {
     counters = mmap(NULL, (DRAINING + 1) * sizeof *counters, PROT_READ | PROT_WRITE,
                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (counters == MAP_FAILED) return -1;
-    pid_t children[128] = {0}, parent = getpid();
-    int failed = 0;
-    for (int i = 0; i < count; i++) {
-        pid_t pid = fork();
-        if (pid < 0) { failed = 1; break; }
-        if (!pid) {
-            if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0) _exit(1);
-            if (getppid() != parent) _exit(1);
-            return i;
-        }
-        children[i] = pid;
+    return counters != MAP_FAILED;
+}
+int ko_fork_worker(void) {
+    pid_t parent = getpid(), pid = fork();
+    if (!pid && (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)) _exit(1);
+    return pid;
+}
+int ko_worker_status(int pid) {
+    if (pid == -1) {
+        siginfo_t si = {0};
+        return waitid(P_ALL, 0, &si, WNOHANG | WEXITED | WNOWAIT) ? errno != EINTR : si.si_pid != 0;
     }
-    while (!stopping && !failed) {
-        pid_t dead = waitpid(-1, NULL, WNOHANG);
-        if (dead > 0) {
-            for (int i = 0; i < count; i++) if (children[i] == dead) children[i] = 0;
-            failed = !stopping;
-            break;
-        }
-        usleep(50000);
-    }
-    // Stop accepting across all inherited descriptors. Established sockets
-    // remain usable until the drain deadline.
-    // Signalling a busy worker would interrupt poll or TLS mid-request.
+    int status;
+    pid_t result = waitpid(pid, &status, WNOHANG);
+    if (!result || (result < 0 && errno == EINTR)) return 0;
+    return result > 0 && WIFEXITED(status) && !WEXITSTATUS(status) ? 1 : -1;
+}
+void ko_drain(int listener) {
     atomic_store(&counters[DRAINING], 1);
     shutdown(listener, SHUT_RDWR);
-    struct timespec start, now;
-    if (clock_gettime(CLOCK_MONOTONIC, &start)) grace = 0;
-    for (;;) {
-        int active = 0;
-        for (int i = 0; i < count; i++) if (children[i]) {
-            int status;
-            pid_t pid = waitpid(children[i], &status, WNOHANG);
-            if (!pid || (pid < 0 && errno == EINTR)) { active++; continue; }
-            if (pid < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) failed = 1;
-            children[i] = 0;
-        }
-        if (!active) return failed ? -1 : count;
-        if (!grace || clock_gettime(CLOCK_MONOTONIC, &now) ||
-            now.tv_sec > start.tv_sec + grace ||
-            (now.tv_sec == start.tv_sec + grace && now.tv_nsec >= start.tv_nsec)) {
-            fprintf(stderr, "Kooler: shutdown deadline reached, stopping %d workers\n", active);
-            failed = 1;
-            break;
-        }
-        usleep(10000);
-    }
-    for (int i = 0; i < count; i++) if (children[i]) kill(children[i], SIGKILL);
-    for (int i = 0; i < count; i++) if (children[i])
-        while (waitpid(children[i], NULL, 0) < 0 && errno == EINTR) {}
-    return failed ? -1 : count;
 }
 void ko_timeouts(int fd) {
     struct timeval timeout = { .tv_sec = 15 };

@@ -7,7 +7,7 @@ struct MetricRule {
     generation: str
 }
 
-fn metric_id(id: str) -> bool {
+fn configuration_id(id: str) -> bool {
     if id.is_empty() || id.len()>64 { return false }
     for c in id.chars() {
         if !(c>=48 && c<=57) && !(c>=65 && c<=90) && !(c>=97 && c<=122) && c!=45 && c!=95 && c!=46 {
@@ -43,36 +43,55 @@ fn metric_xml(id: str, rule: MetricRule) -> str {
     "<MetricsConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>$id</Id>$filter</MetricsConfiguration>"
 }
 
-fn metric_page(rules: Map<str,MetricRule>, bucket: str, q: Map<str,str>) -> http.Response needs { std.sys.Env } {
+struct ConfigPage {
+    ids: Vec<str> = []
+    token: str = ""
+    next: str = ""
+}
+
+fn config_page(mut ids: Vec<str>, scope_key: str, q: Map<str,str>) -> ConfigPage needs { std.sys.Env } fails { std.Malformed } {
     let token=q.get("continuation-token") ?? ""
-    let ids=Vec.new<str>()
-    for id in rules.keys_view() { ids.push(id.clone()) }
     ids.sort()
     let after=""
     if q.contains("continuation-token") {
-        let .Some(split)=(try token.find(":")).ok() else { return error_response(400,"InvalidArgument") }
+        let .Some(split)=(try token.find(":")).ok() else { fail std.Malformed { at:0 } }
         after=token[0..split].clone()
-        if !metric_id(after) || token!="$after:${bucket_token("metrics:$bucket",after)}" {
-            return error_response(400,"InvalidArgument")
+        if !configuration_id(after) || token!="$after:${bucket_token(scope_key,after)}" {
+            fail std.Malformed { at:0 }
         }
     }
-    let out="<ListMetricsConfigurationsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
-    if !after.is_empty() { out.push("<ContinuationToken>$token</ContinuationToken>") }
-    let count=0u64
-    let last=""
+    let page=ConfigPage { token }
     for id in ids {
         if id<=after { continue }
-        if count==100 {
-            let next="$last:${bucket_token("metrics:$bucket",last)}"
-            out.push("<IsTruncated>true</IsTruncated><NextContinuationToken>$next</NextContinuationToken></ListMetricsConfigurationsResult>")
-            return xml(out)
+        if page.ids.len()==100 {
+            let last=page.ids[99]
+            page.next="$last:${bucket_token(scope_key,last)}"
+            break
         }
-        if rules.lookup(id) is .Some(rule) { out.push(metric_xml(id,rule)) }
-        count+=1
-        last=id.clone()
+        page.ids.push(id.clone())
     }
-    out.push("<IsTruncated>false</IsTruncated></ListMetricsConfigurationsResult>")
+    page
+}
+
+fn config_list(name: str, page: ConfigPage, entries: str) -> http.Response {
+    let out="<List${name}ConfigurationsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+    if !page.token.is_empty() { out.push("<ContinuationToken>${page.token}</ContinuationToken>") }
+    if page.next.is_empty() { out.push("<IsTruncated>false</IsTruncated>") }
+    else { out.push("<IsTruncated>true</IsTruncated><NextContinuationToken>${page.next}</NextContinuationToken>") }
+    out.push(entries)
+    out.push("</List${name}ConfigurationsResult>")
     xml(out)
+}
+
+fn metric_page(rules: Map<str,MetricRule>, bucket: str, q: Map<str,str>) -> http.Response needs { std.sys.Env } {
+    let ids=Vec.new<str>()
+    for id in rules.keys_view() { ids.push(id.clone()) }
+    let .Some(page)=(try config_page(mut ids,"metrics:$bucket",q)).ok() else { return error_response(400,"InvalidArgument") }
+    let out=""
+    for id in page.ids {
+        if rules.lookup(id) is .Some(rule) { out.push(metric_xml(id,rule)) }
+    }
+    config_list("Metrics",page,out)
 }
 
 fn metric_rules(path: str) -> Map<str,MetricRule> needs { std.sys.Fs }
@@ -94,7 +113,7 @@ fn bucket_metrics(req: http.Request, dir: str, bucket: str, q: Map<str,str>) -> 
     let rules=metric_rules(path)?
     if req.method()==.Get && !q.contains("id") { return metric_page(rules,bucket,q) }
     let id=q.get("id") ?? ""
-    if !metric_id(id) || q.contains("continuation-token") { return error_response(400,"InvalidArgument") }
+    if !configuration_id(id) || q.contains("continuation-token") { return error_response(400,"InvalidArgument") }
     if req.method()==.Get {
         let .Some(rule)=rules.lookup(id) else { return error_response(404,"NoSuchConfiguration") }
         return xml(metric_xml(id,rule))

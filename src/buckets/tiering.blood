@@ -1,0 +1,118 @@
+namespace kooler
+
+// Store only XML rebuilt from validated values. These settings describe
+// archive eligibility; the local storage engine keeps all objects online.
+fn tiering_xml(body: [u8], id: str) -> str fails { std.Malformed } {
+    let name="IntelligentTieringConfiguration"
+    let fields=elements(body,name)?
+    let status=""
+    let found=false
+    let filter=""
+    let prefix=""
+    let tags=Map.new<str,str>()
+    let tag_xml=""
+    let pending=Map.new<str,str>()
+    let parent=""
+    let tiers=""
+    let archive=0u64
+    let deep=0u64
+    let and_filter=false
+    let direct=false
+    for field in fields {
+        let path=field.name[name.len()..field.name.len()]
+        let value=field.value
+        if !parent.is_empty() && path!=parent && !path.starts_with("$parent/") { fail std.Malformed { at:0 } }
+        if path=="/Id" {
+            if found || value!=id { fail std.Malformed { at:0 } }
+            found=true
+        } else if path=="/Status" {
+            if !status.is_empty() || (value!="Enabled" && value!="Disabled") { fail std.Malformed { at:0 } }
+            status=value.clone()
+        } else if path=="/Tiering/Days" || path=="/Tiering/AccessTier" {
+            if pending.contains(path) { fail std.Malformed { at:0 } }
+            parent="/Tiering"
+            pending.insert(path.clone(),value.clone())
+        } else if path=="/Tiering" {
+            let days=std.num.parse_u64(pending.get("/Tiering/Days") ?? "") ?? 0
+            let tier=pending.get("/Tiering/AccessTier") ?? ""
+            if !value.trim().is_empty() || days>730 { fail std.Malformed { at:0 } }
+            if tier=="ARCHIVE_ACCESS" && archive==0 && days>=90 { archive=days }
+            else if tier=="DEEP_ARCHIVE_ACCESS" && deep==0 && days>=180 { deep=days }
+            else { fail std.Malformed { at:0 } }
+            tiers.push("<Tiering><Days>$days</Days><AccessTier>$tier</AccessTier></Tiering>")
+            pending=Map.new<str,str>()
+            parent=""
+        } else if path.starts_with("/Filter") && filter.is_empty() {
+            let nested=path.starts_with("/Filter/And/")
+            let base=if nested { "/Filter/And" } else { "/Filter" }
+            if nested && direct { fail std.Malformed { at:0 } }
+            if !nested && path.starts_with("/Filter/") && path!="/Filter/And" { direct=true }
+            if path=="/Filter" {
+                let count=tags.len()+if prefix.is_empty() { 0u64 } else { 1u64 }
+                if !value.trim().is_empty() || count==0 || (count>1)!=and_filter || !valid_tags(tags,10) {
+                    fail std.Malformed { at:0 }
+                }
+                let inner=if and_filter { "<And>$prefix$tag_xml</And>" } else { "$prefix$tag_xml" }
+                filter="<Filter>$inner</Filter>"
+            } else if and_filter { fail std.Malformed { at:0 } }
+            else if path=="/Filter/And" {
+                if direct || !value.trim().is_empty() { fail std.Malformed { at:0 } }
+                and_filter=true
+            } else if path=="$base/Prefix" {
+                if !prefix.is_empty() || value.len()>1024 { fail std.Malformed { at:0 } }
+                prefix="<Prefix>${escape(value)}</Prefix>"
+            } else if path=="$base/Tag/Key" || path=="$base/Tag/Value" {
+                if pending.contains(path) { fail std.Malformed { at:0 } }
+                parent="$base/Tag"
+                pending.insert(path.clone(),value.clone())
+            } else if path=="$base/Tag" {
+                let key=pending.get("$base/Tag/Key") ?? ""
+                let text=pending.get("$base/Tag/Value") ?? fail std.Malformed { at:0 }
+                if !value.trim().is_empty() || key.is_empty() || tags.contains(key) { fail std.Malformed { at:0 } }
+                tag_xml.push("<Tag><Key>${escape(key)}</Key><Value>${escape(text)}</Value></Tag>")
+                tags.insert(key,text)
+                pending=Map.new<str,str>()
+                parent=""
+            } else { fail std.Malformed { at:0 } }
+        } else if !path.is_empty() || !value.trim().is_empty() { fail std.Malformed { at:0 } }
+    }
+    if !found || status.is_empty() || tiers.is_empty() || (deep>0 && archive>=deep) { fail std.Malformed { at:0 } }
+    "<$name xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>$id</Id>$filter<Status>$status</Status>$tiers</$name>"
+}
+
+fn bucket_tiering(req: http.Request, dir: str, bucket: str, q: Map<str,str>) -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path="$dir/.tiering"
+    let rules=if std.sys.Fs.exists(path)? { std.json.decode<Map<str,str>>(std.sys.Fs.read_text(path)?)? }
+        else { Map.new<str,str>() }
+    if req.method()==.Get && !q.contains("id") {
+        let ids=Vec.new<str>()
+        for id in rules.keys_view() { ids.push(id.clone()) }
+        let .Some(page)=(try config_page(mut ids,"tiering:$bucket",q)).ok() else { return error_response(400,"InvalidArgument") }
+        let out=""
+        for id in page.ids { out.push(rules.get(id) ?? "") }
+        return config_list("IntelligentTiering",page,out)
+    }
+    let id=q.get("id") ?? ""
+    if !configuration_id(id) || q.contains("continuation-token") { return error_response(400,"InvalidArgument") }
+    if req.method()==.Get {
+        let .Some(rule)=rules.lookup(id) else { return error_response(404,"NoSuchConfiguration") }
+        return xml(rule)
+    }
+    if req.method()==.Put {
+        let .Some(rule)=(try tiering_xml(req.body_bytes(),id)).ok() else { return error_response(400,"MalformedXML") }
+        if rules.len()>=1000 && !rules.contains(id) { return error_response(400,"TooManyConfigurations") }
+        rules.insert(id.clone(),rule)
+    } else if req.method()==.Delete {
+        if !rules.contains(id) { return http.Response.no_content() }
+        let _=rules.remove(id)
+    } else { return error_response(405,"MethodNotAllowed") }
+    if rules.is_empty() {
+        std.sys.Fs.remove(path)?
+        sync_dir(dir)?
+    } else { raft_write(dir,".tiering",std.json.encode(rules))? }
+    changed(path)?
+    if req.method()==.Delete { return http.Response.no_content() }
+    http.Response.empty(200)
+}

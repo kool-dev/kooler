@@ -59,7 +59,7 @@ remain in the executable:
 | File | What it handles |
 | --- | --- |
 | [channel.c](src/native/channel.c) | Child processes, monotonic time, socket options, OpenSSL sessions, certificate checks and individual TLS reads and writes |
-| [native.c](src/native/native.c) | Worker supervision, Linux page policy for HA workers, signals, socket timeouts, shared counters, hard links, free space, file permissions and incremental OpenSSL MD5 for ETags |
+| [native.c](src/native/native.c) | Linux fork and wait calls, listener shutdown, HA page policy, signals, socket timeouts, shared counters, hard links, free space, file permissions and incremental OpenSSL MD5 for ETags |
 | [storage_crypto.c](src/native/storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
 | [tls.c](src/native/tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
 

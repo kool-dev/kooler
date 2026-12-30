@@ -254,7 +254,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     Native.reap(voter.backend)
 }
 
-fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random }
+fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     let count = std.num.parse_u64(std.sys.Env.var("KOOLER_WORKERS") ?? "4") ?? 0
     if count==0 || count>128 { fail std.Malformed { at:0 } }

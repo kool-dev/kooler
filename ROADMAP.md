@@ -76,6 +76,11 @@ tag identifies a build; production readiness requires the checks below.
   explicit overrides and reset. [HA tests](tests/ha_test.py) covered leader
   loss, minority refusal, restart and restoration at commit 322.
   `INTELLIGENT_TIERING` records a class on the same volume.
+- [x] Support the four [Intelligent-Tiering configuration APIs](OPERATIONS.md#intelligent-tiering-configurations)
+  on `main`. [Blood tests](src/buckets/tiering_tests.blood) cover malformed
+  replacements, filters and pagination. Signed boto3 tests listed 101
+  rules across restart and retrieved a rule after leader loss. Access-based
+  archival remains unsupported.
 - [x] Implement [GetPart](tests/get_part_test.py) on `main`. Verified signed
   and presigned reads, part-relative ranges, SHA-256, aborted uploads,
   sparse numbering and archived versions after restart. [Policy tests](tests/policy_test.py)
@@ -227,6 +232,9 @@ tag identifies a build; production readiness requires the checks below.
   over HTTPS. Peak RSS was 16,764 KiB for the sender and 16,632 KiB for
   repair. The SigV4 test matches botocore. KinD verified leader loss,
   minority refusal, overwrite coalescing, delete markers and revocation.
+- [x] Move worker startup, exit handling and shutdown deadlines to Blood.
+  Graceful drain, stalled uploads and restart passed. Four native files
+  remain, totaling 407 lines.
 - [x] [Inventory the native bindings](website/guides/development.md#native-dependencies-on-main)
   and move [Raft framing and file streaming](src/cluster/peer_stream.blood) to Blood on
   `main`. Mixed quorums with `0802350` accepted writes in both directions
@@ -392,6 +400,8 @@ can stage a large file and reuse multipart data on each voter.
 - [x] Reduce PUT lock time and worker memory. In [six trials per build](benchmarks/ha-writes.md#publication-lock-and-worker-memory),
   median PUT lock time fell from 424.5 to 337 ms and peak anonymous memory
   fell about 23% for both PUT and completion.
+- [x] Remove redundant plaintext part hashing on followers. [Median completion](benchmarks/ha-writes.md#multipart-verification)
+  fell from 1,055 to 1,004 ms. A damaged part failed manifest verification.
 - [ ] Reduce multipart lock time and total write latency. Move remaining
   staging misses, new multi-file writes and election-time transfers off Raft.
 - [ ] Keep referenced chunks through compaction, backup, restore and voter
