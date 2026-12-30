@@ -10,6 +10,13 @@ Blood and C sources live in `src/`, grouped by area; see
 beside the code as `*_tests.blood`. C goes in `src/native/`, listed by its
 path from the repository root in `package.blood`.
 
+## Security checks
+
+Run `make native-test` after changing C code and `make security-scan` after
+`make image`. Pin GitHub Actions to a commit SHA and tool images to a digest.
+This repository is public: report suspected vulnerabilities privately, never
+in an issue, pull request or commit message.
+
 ## Documentation
 
 Update docs in the same change as each user-visible feature, default,

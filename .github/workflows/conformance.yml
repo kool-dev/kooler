@@ -10,8 +10,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - name: Install Blood
         run: |
           mkdir -p "$RUNNER_TEMP/blood"
@@ -22,7 +24,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libssl-dev
       - run: blood pkg fetch
       - run: make test
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: tests/go/go.mod
           cache-dependency-path: tests/go/go.sum
@@ -35,13 +37,15 @@ jobs:
           git -C "$S3_TESTS" fetch --depth=1 https://github.com/ceph/s3-tests.git 5b3987116eca0b4b8fa57d6b10f3db57bab196b6
           git -C "$S3_TESTS" checkout FETCH_HEAD
           uv run --with boto3 python tests/clients.py ceph
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - run: make js-test
       - run: uv run --with playwright playwright install --with-deps chromium
       - run: uv run --with boto3 --with playwright python tests/console_test.py
       - run: make image
+      - name: Scan the libraries shipped in the image
+        run: make security-scan
       - run: python3 tests/docker_test.py
       - run: uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
       - name: Cut VM power during checkpoint and after acknowledged overwrite
@@ -55,7 +59,7 @@ jobs:
           uv run --with boto3 python tests/kubernetes_test.py
           make ha-test
           bash tools/package-chart.sh HEAD "$RUNNER_TEMP"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: kooler-helm
           path: ${{ runner.temp }}/kooler-*.tgz

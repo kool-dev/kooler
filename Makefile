@@ -1,4 +1,7 @@
-.PHONY: build test image console-test js-test chart-test kubernetes-test ha-test benchmark power-test
+# 0.77.0
+TRIVY := aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+.PHONY: build test native-test security-scan image console-test js-test chart-test kubernetes-test ha-test benchmark power-test
 
 build:
 	blood build --release -o kooler
@@ -7,6 +10,7 @@ test: build
 	blood check
 	blood test
 	blood lint
+	uv run --with boto3 python tests/http_security_test.py
 	uv run --with botocore==1.45.9 python tests/compatibility_test.py
 	uv run --with boto3 python tests/s3.py
 	uv run --with boto3 python tests/buckets_test.py
@@ -38,6 +42,25 @@ test: build
 	uv run --with boto3 --with requests python tests/notifications_test.py
 	uv run --with boto3 python tests/encryption_test.py
 	uv run --with boto3 --with requests python tests/policy_test.py
+
+# Needs Clang 16+ and OpenSSL headers. The analyzer fails on any finding.
+native-test:
+	rm -rf .native-test && mkdir .native-test
+	for file in src/native/*.c; do \
+		clang --analyze --analyzer-output text -Xclang -analyzer-werror \
+			-Xclang -analyzer-checker=core,unix,security.FloatLoopCounter,security.insecureAPI.strcpy,security.insecureAPI.gets \
+			-Wall -Wextra -Werror -o /dev/null $$file || exit 1; \
+	done
+	clang -g -O1 -D_GNU_SOURCE -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+		tests/native/storage_crypto_test.c src/native/storage_crypto.c -lcrypto -o .native-test/crypto
+	cd .native-test && ./crypto
+
+# Run after `make image`. Fails on fixable high or critical CVEs in the
+# shared libraries that ship in the image.
+security-scan:
+	test -f .docker/rootfs/var/lib/dpkg/status.d/libssl3t64 # an empty scan would pass
+	docker run --rm -v "$(CURDIR)/.docker/rootfs:/rootfs:ro" $(TRIVY) \
+		rootfs --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 /rootfs
 
 console-test: build
 	uv run --with boto3 --with playwright python tests/console_test.py

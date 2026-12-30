@@ -62,7 +62,9 @@ to measure a local build with disposable Docker volumes.
 make test          # Blood tests, AWS CLI v2, boto3 and system tests; needs uv
 make js-test       # AWS SDK v3; needs Node 24+ and npm
 make console-test  # Playwright; needs Chromium on PATH or installed by Playwright
+make native-test   # C analyzer, then storage encryption under ASan and UBSan
 make image
+make security-scan # known CVEs in the shared libraries inside the image
 make ha-test       # same image, disposable four-node kind cluster
 make power-test    # cut power to a disposable Linux guest with four ext4 disks
 python3 tests/docker_test.py

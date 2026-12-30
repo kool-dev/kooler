@@ -4,13 +4,15 @@ on:
     tags: ['v*']
 permissions:
   contents: read
-  packages: write
 jobs:
   publish:
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Validate release version
@@ -55,6 +57,9 @@ jobs:
       tags: ${{ github.ref_name }}
   latest:
     needs: helm
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency: kooler-image-latest

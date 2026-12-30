@@ -9,6 +9,7 @@
 /kooler
 /data/
 /.docker/
+/.native-test/
 __pycache__/
 .env
 .ruff_cache/
