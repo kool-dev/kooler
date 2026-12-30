@@ -22,6 +22,8 @@ run the same image on a [three-node cluster](https://kool-dev.github.io/kooler/a
 
 ## Run locally
 
+For native Linux builds on `main`, see [Linux release archives](website/guides/development.md#linux-release-archives).
+
 On Linux amd64, start Kooler with a persistent Docker volume:
 
 ```sh

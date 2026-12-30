@@ -2,49 +2,106 @@ name: Publish image
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    paths:
+      - '.github/workflows/image.yml'
+      - 'tools/package-linux.sh'
+      - 'tools/rootfs.py'
+      - 'Dockerfile'
+  workflow_dispatch:
 permissions:
   contents: read
-  packages: write
 jobs:
-  publish:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            blood_arch: x86_64
+            checksum: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            blood_arch: arm64
+            checksum: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Validate release version
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version=$(awk -F'"' '/^    version: / {print $2}' package.blood)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          fi
           grep -Fx "version: $version" deploy/kooler/Chart.yaml
           grep -Fx "appVersion: \"$version\"" deploy/kooler/Chart.yaml
           grep -Fx "    version: \"$version\"" package.blood
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Build Linux amd64 image
+      - name: Build and test native Linux image and archive
         run: |
           mkdir -p "$RUNNER_TEMP/blood"
-          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
-          echo "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-${{ matrix.blood_arch }}.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
+          echo "${{ matrix.checksum }}  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
           export PATH="$RUNNER_TEMP/blood:$PATH"
           sudo apt-get update
           sudo apt-get install -y libssl-dev
           blood pkg fetch
           blood --frozen check
-          make image
+          blood test
+          make image package-linux
+          test -f "dist/kooler-$VERSION-linux-${{ matrix.arch }}.tar.gz"
+          test "$(docker image inspect kooler:local --format '{{.Architecture}}')" = "${{ matrix.arch }}"
           docker run --rm kooler:local --version | grep -Fx "kooler $VERSION"
           python3 tests/docker_test.py
-      - name: Publish versioned image
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+      - name: Save tested container
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          docker tag kooler:local kooler:${{ matrix.arch }}
+          docker save -o "image-${{ matrix.arch }}.tar" kooler:${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: image-${{ matrix.arch }}
+          path: image-${{ matrix.arch }}.tar
+          retention-days: 1
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          merge-multiple: true
+      - name: Publish versioned multi-platform image
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          image="ghcr.io/kool-dev/kooler:$VERSION"
+          image="ghcr.io/kool-dev/kooler:${GITHUB_REF_NAME#v}"
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          docker tag kooler:local "$image"
-          docker push "$image"
-          docker image inspect "$image" --format '{{json .RepoDigests}}' >> "$GITHUB_STEP_SUMMARY"
+          for arch in amd64 arm64; do
+            docker load -i "image-$arch.tar"
+            docker tag "kooler:$arch" "$image-$arch"
+            docker push "$image-$arch"
+          done
+          docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
+          docker buildx imagetools inspect "$image" >> "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools inspect --raw "$image" |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
   helm:
     needs: publish
     permissions:
@@ -54,8 +111,24 @@ jobs:
     uses: ./.github/workflows/helm.yml
     with:
       tags: ${{ github.ref_name }}
-  latest:
+  binaries:
     needs: helm
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linux-*
+          merge-multiple: true
+      - name: Attach tested archives and checksums to the chart release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check ./*.sha256
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" ./*.tar.gz ./*.sha256
+  latest:
+    needs: binaries
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency: kooler-image-latest

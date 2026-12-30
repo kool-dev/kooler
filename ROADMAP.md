@@ -17,6 +17,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
 
+- [ ] Qualify native Linux amd64 and arm64 [release archives](website/guides/development.md#linux-release-archives)
+  and the two-platform image. Verify both downloads and the public chart
+  after the next tag.
+- [ ] Port process supervision to macOS arm64. Replace the Linux
+  parent-death signal and `/proc/self/exe` assumptions, verify durable
+  file and directory syncs and run crash and worker shutdown tests on a Mac.
+  Blood 0.0.28 has an Apple Silicon compiler. Kooler still requires Linux.
 - [x] Verify the untagged Docker image anonymously. The `latest` manifest
   matched 0.9.0 and all three layer digests passed. A client-side dry run
   of the unversioned Helm install selected the 0.9.0 image.

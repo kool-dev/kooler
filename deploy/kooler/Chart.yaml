@@ -2,5 +2,5 @@ apiVersion: v2
 name: kooler
 description: S3-compatible storage with one server or three Raft voters on separate volumes
 type: application
-version: 0.9.0
-appVersion: "0.9.0"
+version: 0.10.0
+appVersion: "0.10.0"

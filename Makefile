@@ -1,7 +1,10 @@
-.PHONY: build test image console-test js-test chart-test kubernetes-test ha-test benchmark power-test
+.PHONY: build package-linux test image console-test js-test chart-test kubernetes-test ha-test benchmark power-test
 
 build:
 	blood build --release -o kooler
+
+package-linux: build
+	bash tools/package-linux.sh
 
 test: build
 	blood check
