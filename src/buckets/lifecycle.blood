@@ -31,7 +31,15 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
             let expiration = seen.contains("Expiration/Days") || rule.date.is_some() || seen.contains("Expiration/ExpiredObjectDeleteMarker")
             let tag = rule.tags.len()>0
             let combined = seen.contains("Filter/And")
-            let size = rule.above.is_some() || rule.below.is_some()
+            let direct = seen.contains("Filter/Prefix") || seen.contains("Filter/Tag") ||
+                seen.contains("Filter/ObjectSizeGreaterThan") || seen.contains("Filter/ObjectSizeLessThan")
+            let predicates = rule.tags.len()
+            if seen.contains("Filter/And/Prefix") || seen.contains("Filter/Prefix") { predicates+=1 }
+            if rule.above.is_some() { predicates+=1 }
+            if rule.below.is_some() { predicates+=1 }
+            if rule.above is .Some(low) {
+                if rule.below is .Some(high) { if low>=high { fail std.Malformed { at:0 } } }
+            }
             for action in rule.transitions {
                 if action.keep>0 && !seen.contains("Filter") { fail std.Malformed { at:0 } }
                 if !action.archived && ((rule.days>0 && action.date.is_some()) ||
@@ -39,12 +47,9 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
             }
             if !seen.contains("Status") || (!expiration && rule.abort_days==0 && rule.noncurrent==0 && rule.transitions.is_empty()) ||
                 (seen.contains("Filter") && seen.contains("Prefix")) ||
-                (combined && (seen.contains("Filter/Tag") || seen.contains("Filter/Prefix") ||
-                    size || !tag || (rule.tags.len()<2 && !seen.contains("Filter/And/Prefix")))) ||
-                (seen.contains("Filter/Prefix") && (tag || size)) ||
-                (tag && (size || rule.tags.len()>10 ||
+                (combined && (direct || predicates<2)) || (!combined && predicates>1) ||
+                (tag && (rule.tags.len()>10 ||
                     rule.abort_days>0 || seen.contains("Expiration/ExpiredObjectDeleteMarker"))) ||
-                (rule.above.is_some() && rule.below.is_some()) ||
                 (seen.contains("Expiration") != expiration) ||
                 (seen.contains("AbortIncompleteMultipartUpload") != (rule.abort_days>0)) ||
                 (seen.contains("NoncurrentVersionExpiration") != (rule.noncurrent>0)) ||
@@ -93,7 +98,8 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
             rule.id = field.value.clone()
         } else if name == "Filter/Prefix" || name == "Prefix" || name=="Filter/And/Prefix" {
             rule.prefix = field.value.clone()
-        } else if name == "Filter/ObjectSizeGreaterThan" || name == "Filter/ObjectSizeLessThan" {
+        } else if name == "Filter/ObjectSizeGreaterThan" || name == "Filter/ObjectSizeLessThan" ||
+            name=="Filter/And/ObjectSizeGreaterThan" || name=="Filter/And/ObjectSizeLessThan" {
             let .Some(size) = (try std.num.parse_u64(field.value)).ok() else { fail std.Malformed { at:0 } }
             if name.ends_with("GreaterThan") { rule.above = .Some(size) } else { rule.below = .Some(size) }
         } else if name == "Expiration/Date" {
@@ -117,6 +123,44 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
     }
     if rules.is_empty() || rules.len() > 1000 { fail std.Malformed { at: 0 } }
     rules
+}
+
+// Insert missing IDs once, before replication. Use XML token offsets so
+// comments, CDATA, escaped values and qualified rule names survive intact.
+fn lifecycle_ids(doc: str, fields: Vec<Element>, ids: Set<str>) -> str fails { std.Malformed } {
+    let missing=Vec.new<bool>()
+    let named=false
+    for field in fields {
+        if field.name=="LifecycleConfiguration/Rule/ID" { named=true }
+        if field.name=="LifecycleConfiguration/Rule" { missing.push(!named); named=false }
+    }
+    if missing.len()==ids.len() { return doc.clone() }
+    let scanner=xml.Scanner.new()
+    scanner.push(doc)
+    scanner.finish()
+    let out=""
+    let at=0u64
+    let index=0u64
+    let next=1u64
+    loop {
+        let .Some(step)=(try scanner.next()).ok() else { fail std.Malformed { at:0 } }
+        if step is .Eof { break }
+        let .Token { token }=step else { fail std.Malformed { at:0 } }
+        if token.kind!=.StartTag || std.text.from_utf8_slice(token.local(scanner.buffer()))? !="Rule" { continue }
+        if index>=missing.len() { fail std.Malformed { at:0 } }
+        let generate=missing[index]
+        index+=1
+        if !generate { continue }
+        while ids.contains("kooler-$next") { next+=1 }
+        let prefix=doc[token.name_start..token.local_start].clone()
+        out.push(doc[at..token.end])
+        out.push("<${prefix}ID>kooler-$next</${prefix}ID>")
+        next+=1
+        at=token.end
+    }
+    if index!=missing.len() { fail std.Malformed { at:0 } }
+    out.push(doc[at..doc.len()])
+    out
 }
 
 fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
@@ -146,7 +190,9 @@ fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Env, 
             }
         }
         if (try expiry_rules(fields)).is_err() { return error_response(400, "InvalidRequest") }
-        raft_write(dir,".lifecycle",std.text.from_utf8_slice(req.body_bytes())?)?
+        let doc=lifecycle_ids(std.text.from_utf8_slice(req.body_bytes())?,fields,ids)?
+        if doc.len()>65536 { return error_response(400,"InvalidRequest") }
+        raft_write(dir,".lifecycle",doc)?
         changed(path)?
         return http.Response.empty(200).with_header("x-amz-transition-default-minimum-object-size","all_storage_classes_128K")
     } else if req.method() == .Delete {

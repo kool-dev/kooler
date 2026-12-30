@@ -517,7 +517,7 @@ def lifecycle_failover():
         leader = ready(s3)
     with connect(next(p for p in workers if p != leader)) as s3:
         s3.create_bucket(Bucket=plain)
-        tier_before = tiers.prepare(s3)
+        tier_before, tier_rule = tiers.prepare(s3)
         s3.put_object(Bucket=plain, Key="due/erase", Body=b"erase")
         s3.create_bucket(Bucket=locked, ObjectLockEnabledForBucket=True)
         versions = {
@@ -543,12 +543,19 @@ def lifecycle_failover():
         with pause(leader):
             successor = ready(s3, leader)
             after = wait_for_batch(s3)
-            tiers.check(s3, [tiers.RULE])
+            tiers.check(s3, [tier_rule])
             for _ in range(100):
                 if s3.head_object(**tiers.OBJ).get("StorageClass") == "STANDARD_IA":
                     break
                 time.sleep(0.2)
             tiers.verify(s3, tier_before)
+            assert s3.head_object(**tiers.OBJ)["Expiration"].endswith(
+                f'rule-id="{tier_rule["ID"]}"'
+            )
+            print(
+                "Encrypted lifecycle And transition and generated ID survived failover",
+                flush=True,
+            )
             s3.delete_bucket_lifecycle(Bucket=tiers.BUCKET)
             assert before.items() <= after.items()
             # Disable further cleanup so a lost deletion cannot be repaired

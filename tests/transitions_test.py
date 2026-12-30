@@ -49,8 +49,43 @@ def prepare(s3):
     s3.put_object(Bucket=BUCKET, Key="photos/small", Body=DATA[:-1])
     s3.put_object(Bucket=BUCKET, Key="outside", Body=DATA)
     before = s3.head_object(**OBJ, ChecksumMode="ENABLED")
-    configure(s3, [RULE])
-    return before
+    combined = {
+        "Status": "Enabled",
+        "Filter": {
+            "And": {
+                "Prefix": "photos/",
+                "Tags": [{"Key": "kind", "Value": "photo"}],
+                "ObjectSizeGreaterThan": len(DATA) - 1,
+                "ObjectSizeLessThan": len(DATA) + 1,
+            }
+        },
+        "Transitions": RULE["Transitions"],
+        "Expiration": {"Date": datetime(2100, 1, 1, tzinfo=UTC)},
+    }
+    s3.put_bucket_lifecycle_configuration(
+        Bucket=BUCKET, LifecycleConfiguration={"Rules": [combined]}
+    )
+    saved = s3.get_bucket_lifecycle_configuration(Bucket=BUCKET)["Rules"][0]
+    assert saved["ID"] and saved == {**combined, "ID": saved["ID"]}
+    assert s3.head_object(**OBJ)["Expiration"].endswith(f'rule-id="{saved["ID"]}"')
+    expect(
+        400,
+        "InvalidRequest",
+        s3.put_bucket_lifecycle_configuration,
+        Bucket=BUCKET,
+        LifecycleConfiguration={
+            "Rules": [
+                {
+                    **combined,
+                    "Filter": {
+                        "And": {"ObjectSizeGreaterThan": 10, "ObjectSizeLessThan": 10}
+                    },
+                }
+            ]
+        },
+    )
+    check(s3, [saved])
+    return before, saved
 
 
 def verify(s3, before):
@@ -141,8 +176,9 @@ def standalone():
         settings = {"KOOLER_SSE_KEY_FILE": str(key)}
         root = Path(tmp, "store")
         with server(str(root), **settings) as (s3, _):
-            before = prepare(s3)
+            before, saved = prepare(s3)
             maintain(root, settings, 1)
+            check(s3, [saved])
             verify(s3, before)
             maintain(root, settings, 0)
             s3.delete_bucket_lifecycle(Bucket=BUCKET)

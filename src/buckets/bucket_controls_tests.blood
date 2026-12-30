@@ -180,6 +180,8 @@ test "invalid lifecycle transitions cannot replace a working schedule" {
         std.sys.write_text("$dir/.created","")?
         let doc="<LifecycleConfiguration><Rule><Status>Enabled</Status><Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition></Rule></LifecycleConfiguration>"
         assert lifecycle(bucket_request("PUT","lifecycle",doc)?,dir)?.status==200
+        let saved=std.sys.Fs.read_text("$dir/.lifecycle")?
+        assert saved==doc.replace("<Rule>","<Rule><ID>kooler-1</ID>")
         for bad in [
             doc.replace("30","29"), doc.replace("STANDARD_IA","UNSUPPORTED"),
             doc.replace("<Days>30</Days>",""), doc.replace("<Days>30</Days>","<Date>2000-01-01T01:00:00Z</Date>"),
@@ -187,7 +189,7 @@ test "invalid lifecycle transitions cannot replace a working schedule" {
             doc.replace("</Rule>","<Transition><Days>15</Days><StorageClass>GLACIER_IR</StorageClass></Transition></Rule>")
         ] {
             control_error(lifecycle(bucket_request("PUT","lifecycle",bad)?,dir)?,"InvalidRequest")?
-            assert std.sys.Fs.read_text("$dir/.lifecycle")?==doc
+            assert std.sys.Fs.read_text("$dir/.lifecycle")?==saved
         }
     }
 }

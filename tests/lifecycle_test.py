@@ -89,6 +89,18 @@ with tempfile.TemporaryDirectory() as data:
                 "Filter": {"ObjectSizeGreaterThan": 10},
                 "Expiration": {"Date": "2020-01-01"},
             },
+            {
+                "Status": "Enabled",
+                "Filter": {
+                    "And": {
+                        "Prefix": "range/",
+                        "Tags": [{"Key": "job", "Value": "done"}],
+                        "ObjectSizeGreaterThan": 3,
+                        "ObjectSizeLessThan": 5,
+                    }
+                },
+                "Expiration": {"Date": "2020-01-01"},
+            },
         ]
         s3.put_bucket_lifecycle_configuration(
             Bucket=bucket, LifecycleConfiguration={"Rules": rules}
@@ -109,6 +121,16 @@ with tempfile.TemporaryDirectory() as data:
         s3.put_object(Bucket=bucket, Key="tagged", Tagging="expire=yes", Body=b"tiny")
         s3.put_object(Bucket=bucket, Key="kept", Tagging="expire=no", Body=b"0" * 10)
         s3.put_object(Bucket=bucket, Key="large", Body=b"0" * 11)
+        for name, size in [
+            ("range/low", 3),
+            ("range/match", 4),
+            ("range/high", 5),
+            ("other", 4),
+        ]:
+            s3.put_object(Bucket=bucket, Key=name, Tagging="job=done", Body=bytes(size))
+        s3.put_object(
+            Bucket=bucket, Key="range/live", Tagging="job=live", Body=bytes(4)
+        )
     # Make three archived versions old. Version 2 was superseded just now,
     # so it must survive even though its own LastModified predates the rule.
     for path in folder.glob("history-*/*.ver"):
@@ -131,6 +153,7 @@ with tempfile.TemporaryDirectory() as data:
             "hidden",
             "tagged",
             "large",
+            "range/match",
         }
         assert [
             v["VersionId"] for v in history["Versions"] if v["Key"] == "history/key"

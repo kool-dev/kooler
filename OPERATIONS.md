@@ -1008,8 +1008,28 @@ a delete marker. Noncurrent expiration counts days from the immediately newer
 version and can preserve the newest 1–100 noncurrent versions. Removing an
 intermediate version can delay expiration. Incomplete uploads support
 DaysAfterInitiation. Tag filters cannot abort uploads or target orphan markers.
-On `main`, `And` can combine multiple tags or a prefix and one or more tags.
-Every predicate must match. Size bounds still require a separate filter.
+On `main`, use `And` to combine at least two conditions. Every condition
+must match. For example, this filter selects completed jobs under `tmp/`
+from 1 byte through 1 MiB. Both bounds are exclusive.
+
+```json
+{
+  "Filter": {
+    "And": {
+      "Prefix": "tmp/",
+      "Tags": [{"Key": "job", "Value": "done"}],
+      "ObjectSizeGreaterThan": 0,
+      "ObjectSizeLessThan": 1048577
+    }
+  }
+}
+```
+
+On `main`, Kooler assigns an ID such as `kooler-1` when you omit `ID`
+on PUT. Read the configuration back to get the assigned IDs. The stored
+XML must fit in 64 KiB including generated IDs. Older rules keep their
+original IDs or lack of IDs until you resubmit them.
+
 `x-amz-expiration` reports the earliest matching current-object expiration
 in UTC. The date indicates eligibility for cleanup. Scheduled expiration
 skips protected versions.

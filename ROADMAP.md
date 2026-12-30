@@ -35,6 +35,16 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Review the 61 partial operations in the pinned model: 11 bucket
+  and listing operations, 12 object and multipart operations, 6 retention
+  and lifecycle operations and 32 other SDK calls. Prioritize lifecycle
+  filters because they determine which versions expire or change class.
+  On `main`, [standalone cleanup](tests/lifecycle_test.py) kept both size
+  boundaries and objects with a different tag or prefix. Encrypted KinD
+  preserved the generated rule ID and transition across leader loss.
+  `GetBucketLifecycleConfiguration` now meets the core criteria (59 core,
+  60 partial). The PUT operation still supports one transition size mode.
+
 - [x] Enable [bucket ABAC](OPERATIONS.md#bucket-tag-conditions) on `main`.
   [Signed requests](tests/abac_test.py) verified grants and explicit denies
   after standalone restart and encrypted HA leader loss. Both deployments

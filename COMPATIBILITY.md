@@ -96,8 +96,8 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutObjectRetention | Partial | GOVERNANCE and COMPLIANCE. Bypass requires a signed header and permission. No compliance certification. |
 | GetBucketLifecycle | Partial | Legacy view of the stored rule document. |
 | PutBucketLifecycle | Partial | Legacy prefix rules share the lifecycle parser. |
-| GetBucketLifecycleConfiguration | Partial | Returns the stored document. No generated rule IDs. |
-| PutBucketLifecycleConfiguration | Partial | Prefix, tag, size, or multiple tags with an optional prefix. Standalone maintenance and [opt-in HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) run expiration and [local class transitions](OPERATIONS.md#storage-class-transitions) for current and noncurrent versions. |
+| GetBucketLifecycleConfiguration | Core | Returns stored rules, including IDs assigned on PUT, and the default transition size mode. |
+| PutBucketLifecycleConfiguration | Partial | `And` combines prefix, tags and strict size bounds. Kooler assigns missing rule IDs. Only `all_storage_classes_128K` is supported. Standalone maintenance and [opt-in HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) run expiration and [local class transitions](OPERATIONS.md#storage-class-transitions) for current and noncurrent versions. |
 | DeleteBucketLifecycle | Core | Idempotent removal. |
 
 ## Other SDK operations

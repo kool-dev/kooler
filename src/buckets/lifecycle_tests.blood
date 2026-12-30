@@ -1,0 +1,50 @@
+namespace kooler
+
+fn filtered_expiry(filter: str) -> Vec<Expiry> fails { std.Malformed } {
+    let doc="<LifecycleConfiguration><Rule><Filter>$filter</Filter><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
+    expiry_rules(elements(doc,"LifecycleConfiguration")?)?
+}
+
+test "lifecycle And applies both strict bounds, prefix and every tag" {
+    let bounds="<ObjectSizeGreaterThan>3</ObjectSizeGreaterThan><ObjectSizeLessThan>5</ObjectSizeLessThan>"
+    let tags="<Tag><Key>x</Key><Value>yes</Value></Tag><Tag><Key>y</Key><Value>2</Value></Tag>"
+    let rules=filtered_expiry("<And><Prefix>tmp/</Prefix>$tags$bounds</And>")?
+    let meta=Metadata { key:"tmp/a",size:4,etag:"",media:"",modified:"",headers:Map.new<str,str>() }
+    meta.tags.insert("x","yes")
+    assert !expiry_matches(rules[0],meta)
+    meta.tags.insert("y","2")
+    assert expiry_matches(rules[0],meta)
+    for size in 0..8 {
+        meta.size=size
+        assert expiry_matches(rules[0],meta)==(size==4)
+    }
+    meta.size=4
+    meta.key="other"
+    assert !expiry_matches(rules[0],meta)
+    let sizes=filtered_expiry("<And>$bounds</And>")?
+    assert expiry_matches(sizes[0],meta)
+}
+
+test "lifecycle rejects ambiguous predicates before scheduling any cleanup" {
+    let low="<ObjectSizeGreaterThan>3</ObjectSizeGreaterThan>"
+    let high="<ObjectSizeLessThan>5</ObjectSizeLessThan>"
+    for bad in ["$low$high","<And>$low</And>","<And>$low$low$high</And>",
+        "<And>$low$high</And><Prefix>x</Prefix>","$low<And><Prefix>x</Prefix>$high</And>",
+        "<And>$low<ObjectSizeLessThan>3</ObjectSizeLessThan></And>",
+        "<And>$low<ObjectSizeLessThan>2</ObjectSizeLessThan></And>",
+        "<And><Prefix>x</Prefix><ObjectSizeLessThan>-1</ObjectSizeLessThan></And>"] {
+        assert (try filtered_expiry(bad)).is_err()
+    }
+}
+
+test "generated lifecycle IDs preserve namespace prefixes and skip explicit IDs" {
+    let rule="<s:Rule><s:Prefix><![CDATA[ü<Rule>]]></s:Prefix><s:Status>Enabled</s:Status><s:Expiration><s:Days>1</s:Days></s:Expiration></s:Rule>"
+    let named=rule.replace("<s:Rule>","<s:Rule><s:ID>kooler-1</s:ID>")
+    let doc="<s:LifecycleConfiguration xmlns:s=\"http://s3.amazonaws.com/doc/2006-03-01/\"><!--<Rule>-->$rule$named$rule</s:LifecycleConfiguration>"
+    let ids=Set.new<str>()
+    let _=ids.insert("kooler-1")
+    let saved=lifecycle_ids(doc,elements(doc,"LifecycleConfiguration")?,ids)?
+    let rules=expiry_rules(elements(saved,"LifecycleConfiguration")?)?
+    assert rules.len()==3 && rules[0].id=="kooler-2" && rules[1].id=="kooler-1" && rules[2].id=="kooler-3"
+    assert rules[2].prefix=="ü<Rule>" && saved.contains("<s:ID>kooler-3</s:ID>")
+}
