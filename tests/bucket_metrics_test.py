@@ -1,6 +1,7 @@
 """SigV4 bucket metrics rules and local Prometheus counters."""
 
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -69,6 +70,27 @@ def counts(client, bucket, token):
         for line in lines
         if line.startswith(prefix)
     }
+
+
+def traffic(client, bucket, token, rule, expected):
+    # Download counters publish after the final send, which can race a scrape.
+    labels = f'{{bucket="{bucket}",id="{rule}"}}'
+    deadline = time.monotonic() + 5
+    while True:
+        values = {
+            line.split("{")[0]: float(line.split()[-1])
+            for line in scrape(client, token)
+            if labels in line
+        }
+        actual = tuple(
+            values.get(f"kooler_bucket_{field}_total")
+            for field in ("requests", "received_bytes", "sent_object_bytes")
+        )
+        if actual == expected:
+            assert values["kooler_bucket_processing_seconds_total"] >= 0
+            return
+        assert time.monotonic() < deadline, (values, expected)
+        time.sleep(0.05)
 
 
 def storage():
@@ -178,9 +200,14 @@ def standalone():
             with ThreadPoolExecutor(8) as pool:
                 list(pool.map(lambda _: client.head_object(**obj), range(24)))
             assert counts(client, bucket, "scrape") == {"images": 25, "all": 26}
+            assert client.get_object(**obj, Range="bytes=1-3")["Body"].read() == b"hot"
+            assert client.get_object(**obj)["Body"].read() == b"photo"
+            traffic(client, bucket, "scrape", "images", (27, 5, 8))
+            traffic(client, bucket, "scrape", "all", (28, 10, 8))
             put(client, bucket, {"Id": "images", "Filter": {"Prefix": "other"}})
             client.head_object(**obj)
-            assert counts(client, bucket, "scrape") == {"images": 0, "all": 27}
+            traffic(client, bucket, "scrape", "images", (0, 0, 0))
+            traffic(client, bucket, "scrape", "all", (29, 10, 8))
             put(client, bucket)
             for n in range(99):
                 put(client, bucket, {"Id": f"rule-{n:03}"})

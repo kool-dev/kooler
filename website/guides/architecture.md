@@ -99,7 +99,10 @@ the S3 request handler, so writing an event never triggers another event.
 On `main`, [bucket request metrics](OPERATIONS.md#bucket-request-metrics)
 store rules in `.metrics` alongside other bucket settings. Raft and backups
 preserve the rules. Each worker replaces its own counter file under
-`.staging/metrics/` when a request matches. A scrape sums the workers'
+`.staging/metrics/` when a request matches. For downloads the worker
+keeps the rule generations selected under lock and records bytes after
+streaming ends. Replacing a rule during a download leaves the new
+rule's counters untouched. A scrape sums the workers'
 counts for the current rule generations. These files stay out of backups
 and Raft, so a new leader starts with fresh counters.
 

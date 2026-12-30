@@ -140,7 +140,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketIntelligentTieringConfiguration | No | Tiering |
 | PutBucketInventoryConfiguration | No | Inventory |
 | PutBucketLogging | Partial | [Access logs](OPERATIONS.md#bucket-access-logs) with simple or partitioned prefixes. No target ACL grants. |
-| PutBucketMetricsConfiguration | Partial | [Prometheus request counts](OPERATIONS.md#bucket-request-metrics) for a whole bucket or prefix. No CloudWatch, tag filters or access points. |
+| PutBucketMetricsConfiguration | Partial | [Prometheus request counts, transfer bytes and processing time](OPERATIONS.md#bucket-request-metrics) for a whole bucket or prefix. No CloudWatch, tag filters or access points. |
 | PutBucketNotification | Partial | Legacy queue configuration with a Kooler destination. |
 | PutBucketNotificationConfiguration | Partial | [Local event delivery](https://kool-dev.github.io/kooler/notifications/) for object creation and removal. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |

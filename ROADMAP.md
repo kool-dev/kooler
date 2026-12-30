@@ -60,6 +60,10 @@ tag identifies a build; production readiness requires the checks below.
 - [x] Add signed [bucket metrics configuration APIs](tests/bucket_metrics_test.py)
   on `main`. Verified pagination across restart, policy grants, rule
   replacement and filtered Prometheus counts across four workers.
+- [x] Export received bytes, object download bytes and processing seconds
+  per metrics rule on `main`. A range GET and full GET recorded eight
+  bytes across two overlapping rules (eight per rule). KinD verified a
+  five-byte PUT and GET after leader loss.
   [HA tests](tests/ha_test.py) verified failover, minority refusal, restart,
   deletion and rule restoration at commit 330.
 - [x] Add signed [bucket request payment APIs](tests/request_payment_test.py)

@@ -430,7 +430,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     } else { .None }
     defer { match move out { .Some(file) => close_file(move file), .None => () } }
     let profile = Native.member()!=0 && head.method==.Put && std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
-    let started = if profile { Native.millis() } else { 0u64 }
+    let started = Native.millis()
     // A presigned URL may specify checksums for the subsequent PUT. They
     // do not describe the empty OPTIONS request.
     let status = if preflight || website || anonymous {
@@ -509,9 +509,18 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.remove(journal)?
     }
     audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
-    if object_request && !anonymous && !website && !preflight && !browser_post(req) &&
-        !(record_metric(bucket,target[bucket.len()+2..target.len()],stage) ?? false) {
-        let _=Native.count(4,1)
+    let rules=Map.new<str,MetricRule>()
+    if object_request && !anonymous && !website && !preflight && !browser_post(req) {
+        rules=metric_rules("${root()}/$bucket/.metrics") ?? {
+            let _=Native.count(4,1)
+            Map.new<str,MetricRule>()
+        }
+    }
+    let sample=RequestUsage { requests:1, received:transfer.size, processing_ms:Native.millis()-started }
+    if !rules.is_empty() && transfer.download.is_empty() {
+        if !(record_metric(bucket,target[bucket.len()+2..target.len()],stage,rules,sample) ?? false) {
+            let _=Native.count(4,1)
+        }
     }
     let notify = reply.status<300 && !transfer.notices.is_empty()
     let id = if logging || notify { random_id() ?? "" } else { "" }
@@ -537,13 +546,21 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         return send_reply(peer, move reply, head_only, keep, id)?
     }
     // Pin this generation before allowing a rename or delete.
+    let sent = 0u64
+    defer {
+        if !rules.is_empty() {
+            sample.sent=sent
+            if !(record_metric(bucket,target[bucket.len()+2..target.len()],stage,rules,sample) ?? false) {
+                let _=Native.count(4,1)
+            }
+        }
+    }
     let file = std.sys.Fs.open(transfer.download, .ReadNonBlockNoFollow)?
     defer close_file(move file)
     std.sys.Fs.lock(key_lock, .Unlock)?
     std.sys.Fs.lock(bucket_lock, .Unlock)?
     std.sys.Fs.lock(lock, .Unlock)?
     send_reply(peer, move reply, true, keep, id)?
-    let sent = 0u64
     let buf = std.bytes.Bytes.new()
     while sent < transfer.length {
         let n = if Native.tls_active() != 0 || transfer.encrypted {

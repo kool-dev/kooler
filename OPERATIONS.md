@@ -615,12 +615,31 @@ aws s3api list-bucket-metrics-configurations --bucket example
 printf 'sample\n' | aws s3 cp - s3://example/photos/test.txt
 ```
 
-Look for `kooler_bucket_requests_total{bucket="example",id="images"}` on
-`/.kooler/metrics`. The first matching request creates the counter.
-It counts requests that reach the object handler, including errors there.
+Look for these counters on `/.kooler/metrics` with labels
+`{bucket="example",id="images"}`. The first matching request creates
+the worker snapshot. Rules expose bucket names even when
+`KOOLER_METRICS_BUCKETS` is off.
+
+| Counter | What it measures |
+| --- | --- |
+| `kooler_bucket_requests_total` | Signed object requests that reach the handler, including errors there |
+| `kooler_bucket_received_bytes_total` | Decoded request bodies, including uploaded parts and object control XML |
+| `kooler_bucket_sent_object_bytes_total` | Object payload bytes sent, including ranges. HEAD and server-side copies add zero |
+| `kooler_bucket_processing_seconds_total` | Time from the start of body handling through lock waits, object handling and HA publication, measured in milliseconds and exported in seconds |
+
+Processing time excludes authentication and response streaming.
+Download counters update when the transfer ends. If the connection breaks,
+Kooler counts completed sends and can miss part of the last buffer.
 Authentication failures, bucket operations, browser POST, CORS preflight
-and website traffic are excluded. A request can match multiple rules.
-Kooler sends no data to CloudWatch.
+and anonymous or website traffic are excluded. Kooler sends no data to CloudWatch.
+
+For bucket totals, create one rule with ID `all` and no `Filter`.
+Select that ID alone because each matching prefix also counts the request.
+For example, to get average download bytes per second over five minutes:
+
+```promql
+rate(kooler_bucket_sent_object_bytes_total{id="all"}[5m])
+```
 
 Use `s3:GetMetricsConfiguration` for GET and LIST, and
 `s3:PutMetricsConfiguration` for PUT and DELETE. Each bucket supports

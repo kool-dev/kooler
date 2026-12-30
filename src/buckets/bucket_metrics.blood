@@ -118,23 +118,37 @@ fn bucket_metrics(req: http.Request, dir: str, bucket: str, q: Map<str,str>) -> 
     http.Response.empty(200)
 }
 
-// Each worker replaces only its own snapshot. These counters are disposable;
-// the rule generations in Raft prevent reuse after replacement or recreation.
-fn record_metric(bucket: str, key: str, stage: str) -> bool needs { std.sys.Fs, std.sys.Env }
+@derive(std.Json, Copy)
+struct RequestUsage {
+    requests: u64 = 0
+    received: u64 = 0
+    sent: u64 = 0
+    processing_ms: u64 = 0
+}
+
+fn add_usage(mut total: RequestUsage, sample: RequestUsage) {
+    total.requests+=sample.requests
+    total.received+=sample.received
+    total.sent+=sample.sent
+    total.processing_ms+=sample.processing_ms
+}
+
+// Keep the rule generations selected under the request lock. If a rule
+// changes during a download its replacement cannot inherit the old bytes.
+fn record_metric(bucket: str, key: str, stage: str, rules: Map<str,MetricRule>, sample: RequestUsage) -> bool
+    needs { std.sys.Fs, std.sys.Env }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let base=root()
-    let rules=metric_rules("$base/$bucket/.metrics")?
     if rules.is_empty() { return true }
-    let dir="$base/.staging/metrics/$bucket"
+    let dir="${root()}/.staging/metrics/$bucket"
     let path="$dir/${leaf(stage)}"
-    let previous=Map.new<str,u64>()
-    if std.sys.Fs.exists(path)? { previous=std.json.decode<Map<str,u64>>(std.sys.Fs.read_text(path)?)? }
-    let counts=Map.new<str,u64>()
+    let previous=Map.new<str,RequestUsage>()
+    if std.sys.Fs.exists(path)? { previous=std.json.decode<Map<str,RequestUsage>>(std.sys.Fs.read_text(path)?)? }
+    let counts=Map.new<str,RequestUsage>()
     let matched=false
     for id in rules.keys_view() {
         let .Some(rule)=rules.lookup(id) else { continue }
-        let n=previous.get(rule.generation) ?? 0
-        if key.starts_with(rule.prefix) { n+=1; matched=true }
+        let n=previous.get(rule.generation) ?? RequestUsage {}
+        if key.starts_with(rule.prefix) { add_usage(mut n,sample); matched=true }
         counts.insert(rule.generation.clone(),n)
     }
     if matched {
@@ -151,25 +165,36 @@ fn request_counters() -> str needs { std.sys.Fs, std.sys.Env }
     let dir="$base/.staging/metrics"
     if !std.sys.Fs.exists(dir)? { return "" }
     let out="# TYPE kooler_bucket_requests_total counter\n"
+    let received="# TYPE kooler_bucket_received_bytes_total counter\n"
+    let sent="# TYPE kooler_bucket_sent_object_bytes_total counter\n"
+    let duration="# TYPE kooler_bucket_processing_seconds_total counter\n"
     for entry in std.sys.Fs.list(dir)? {
         if entry.kind!=.Dir || !valid_bucket(entry.name) { continue }
         let bucket=entry.name
         let rules=metric_rules("$base/$bucket/.metrics")?
         if rules.is_empty() { continue }
-        let totals=Map.new<str,u64>()
+        let totals=Map.new<str,RequestUsage>()
         for file in std.sys.Fs.list("$dir/$bucket")? {
             if file.kind!=.File || !file.name.ends_with(".partial") { continue }
-            let counts=std.json.decode<Map<str,u64>>(std.sys.Fs.read_text("$dir/$bucket/${file.name}")?)?
+            let counts=std.json.decode<Map<str,RequestUsage>>(std.sys.Fs.read_text("$dir/$bucket/${file.name}")?)?
             for generation in counts.keys_view() {
-                let n=(totals.get(generation) ?? 0)+(counts.get(generation) ?? 0)
+                let n=totals.get(generation) ?? RequestUsage {}
+                add_usage(mut n,counts.get(generation) ?? RequestUsage {})
                 totals.insert(generation.clone(),n)
             }
         }
         for id in rules.keys_view() {
             let .Some(rule)=rules.lookup(id) else { continue }
-            let count=totals.get(rule.generation) ?? 0
-            out.push("kooler_bucket_requests_total{bucket=\"$bucket\",id=\"$id\"} $count\n")
+            let count=totals.get(rule.generation) ?? RequestUsage {}
+            let labels="{bucket=\"$bucket\",id=\"$id\"}"
+            out.push("kooler_bucket_requests_total$labels ${count.requests}\n")
+            received.push("kooler_bucket_received_bytes_total$labels ${count.received}\n")
+            sent.push("kooler_bucket_sent_object_bytes_total$labels ${count.sent}\n")
+            duration.push("kooler_bucket_processing_seconds_total$labels ${count.processing_ms}e-3\n")
         }
     }
-    out
+    out.push(received)
+    out.push(sent)
+    out.push(duration)
+    move out
 }

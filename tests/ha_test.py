@@ -1412,6 +1412,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 assets.private(clients[b])
                 s3.put_object(Bucket=replicas.SOURCE, Key="photos/cover", Body=b"cover")
                 assert metrics.counts(s3, replicas.SOURCE, secret) == {"images": 1}
+                cover = s3.get_object(Bucket=replicas.SOURCE, Key="photos/cover")
+                assert cover["Body"].read() == b"cover"
+                metrics.traffic(s3, replicas.SOURCE, secret, "images", (2, 5, 5))
                 classes.verify(s3, replicas.SOURCE, "drafts/local")
                 versioned_target(remote, replicas.TARGET)
                 wait_for_copy(
