@@ -1,0 +1,16 @@
+namespace kooler
+
+test "archive SELECT validates the complete request and uses the Select SQL parser" {
+    let body="<RestoreRequest><Type>SELECT</Type><Tier>Expedited</Tier><SelectParameters><Expression>SELECT * FROM S3Object</Expression><ExpressionType>SQL</ExpressionType><InputSerialization><CSV/></InputSerialization><OutputSerialization><JSON/></OutputSerialization></SelectParameters><OutputLocation><S3><BucketName>results</BucketName><Prefix>daily/</Prefix></S3></OutputLocation></RestoreRequest>"
+    let fields=elements(body,"RestoreRequest")?
+    let target=query_target(fields,"id",false)?
+    assert target.key=="daily/id" && target.bucket=="results" && target.plan.json_out
+    assert target.speed=="Expedited" && !target.plan.json_in
+    assert (try query_target(fields,"id",true)).is_err()
+    for bad in [body.replace("SELECT *","DELETE *"),body.replace("results","../escaped"),
+        body.replace("<S3>","<S3><CannedACL>public-read</CannedACL>"),
+        body.replace("<Type>","<Days>1</Days><Type>"),body.replace("<Tier>","<Tier>Bulk</Tier><Tier>")] {
+        let invalid=elements(bad,"RestoreRequest")?
+        assert (try query_target(invalid,"id",false)).is_err()
+    }
+}

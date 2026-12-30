@@ -1336,6 +1336,49 @@ recorded retrieval speeds also return 409 and finish on their original
 schedule. Once a temporary grant is active, another restore renews it
 and returns 200.
 
+##### Query an archive
+
+On `main`, use `Type="SELECT"` to extract rows from `GLACIER` or
+`DEEP_ARCHIVE` without opening a read window. Omit `Days`. Each request
+queues a separate job, even with `KOOLER_RESTORE_SECONDS=0`. The response
+returns 202 and the S3 URI of the future result. Save that URI before
+waiting. Retrying the request creates another result.
+
+This example uses the archived CSV above and an existing `reports` bucket:
+
+```python
+from urllib.parse import unquote, urlsplit
+
+response = s3.restore_object(**item, RestoreRequest={
+    "Type": "SELECT", "Tier": "Standard",
+    "SelectParameters": {
+        "ExpressionType": "SQL",
+        "Expression": "SELECT s.year FROM S3Object s WHERE s.count = '42'",
+        "InputSerialization": {"CSV": {"FileHeaderInfo": "USE"}},
+        "OutputSerialization": {"CSV": {}},
+    },
+    "OutputLocation": {"S3": {"BucketName": "reports", "Prefix": "years/"}},
+})
+uri = urlsplit(response["RestoreOutputPath"])
+result = {"Bucket": uri.netloc, "Key": unquote(uri.path[1:])}
+s3.get_waiter("object_exists").wait(**result)
+print(s3.get_object(**result, ChecksumMode="ENABLED")["Body"].read())
+```
+
+Use the [S3 Select SQL and formats](#query-an-object). The caller needs
+`s3:RestoreObject` and `s3:GetObject` on the source (`s3:GetObjectVersion`
+for an explicit `VersionId`), plus `s3:PutObject` on the result prefix.
+Reading the result requires separate read permission. Results use Standard
+storage and the installation's encryption settings. They count toward
+quota and remain until deleted or expired by lifecycle rules.
+
+Check the output key for completion. SELECT leaves the source's restore
+status unchanged and sends no restore notifications. If the waiter times
+out, check the server logs. `SELECT restore deferred` means the worker
+will retry. Check free space, quota and quorum. A malformed input record,
+lost permissions, a deleted source version or a replaced destination bucket
+can cancel the job. Correct the cause and submit a new request.
+
 #### Standalone snapshots
 
 `kooler backup PATH` copies bucket files and history into a new directory

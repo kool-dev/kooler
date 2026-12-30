@@ -44,7 +44,7 @@ local queue filters matter to self-hosted clients even when AWS SQS is absent.
 | Access control | `GetBucketAcl`, `PutBucketAcl`, `PutBucketPolicy`, `PutPublicAccessBlock`, `GetObjectAcl`, `PutObjectAcl` | Policy conditions, XML grants and public access blocks. Preserve private defaults. |
 | Data protection | `PutObjectLockConfiguration`, `PutObjectRetention`, `GetBucketLifecycle`, `PutBucketLifecycle`, `PutBucketLifecycleConfiguration`, `PutBucketReplication` | Retention boundaries, legacy rules, tag filters and replication of version history. |
 | Reports and events | `GetBucketNotification`, `PutBucketNotification`, `PutBucketNotificationConfiguration`, `PutBucketAnalyticsConfiguration`, `PutBucketInventoryConfiguration`, `PutBucketLogging`, `PutBucketMetricsConfiguration` | Legacy queue responses, event coverage, report formats and tag filters. |
-| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, SELECT restores and scan ranges. |
+| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, SELECT output settings and scan ranges. |
 
 ### Local design or AWS service dependencies (22)
 
@@ -137,6 +137,12 @@ tag identifies a build; production readiness requires the checks below.
   disappeared. All 114 Blood tests passed in debug and release.
   `GetBucketNotificationConfiguration` now meets the core criteria
   (62 core, 57 partial).
+- [x] On `main`, [query archived versions](OPERATIONS.md#query-an-archive).
+  [Signed tests](tests/restore_test.py) verified one encrypted 131,072-byte
+  output version, its SHA-256 and ETag, and a locked source after standalone
+  SIGKILL and two HA leader losses in both replication modes. Revoking
+  destination access cancelled a queued job. All 124 Blood tests passed
+  in debug and release.
 - [x] On `main`, [upgrade pending restore speeds](OPERATIONS.md#speed-up-a-pending-restore).
   Bulk to Standard survived standalone SIGKILL and encrypted HA leader loss
   with both whole-file and chunk replication. Standalone accepted Expedited

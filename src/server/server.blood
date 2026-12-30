@@ -541,7 +541,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let selecting=head.method==.Post && params.contains("select")
     let cluster_write = ha && head.method!=.Get && !head_only && head.method!=.Options && !selecting
     let exclusive = cluster_write || callback || (head.method==.Post && params.contains("kooler-response")) ||
-        params.contains("renameObject") || req.header("x-amz-copy-source").is_some() ||
+        params.contains("renameObject") || params.contains("restore") || req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete ||
             (head.method==.Post && !table_control(params).is_empty())))
     let waiting = if profile { millis() } else { 0u64 }

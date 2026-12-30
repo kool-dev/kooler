@@ -42,8 +42,9 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                     if !file.name.ends_with(".tmp") { let _=journal_row(folder,file.name)? }
                 }
             }
-            if verify && (entry.name==".events" || entry.name==".intents") {
+            if verify && (entry.name==".events" || entry.name==".intents" || entry.name==".restore-jobs") {
                 for file in std.sys.Fs.list("$folder/${entry.name}")? {
+                    if entry.name==".restore-jobs" && !file.name.ends_with(".select") { continue }
                     let _=load_event("$folder/${entry.name}/${file.name}")?
                 }
             }

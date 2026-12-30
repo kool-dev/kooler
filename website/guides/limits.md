@@ -105,7 +105,10 @@ deletes in `0.9.0`.**
   access. [Speed upgrades](OPERATIONS.md#speed-up-a-pending-restore) preserve
   the requested days. Deep archives support Bulk and Standard only.
   [Local queues](/kooler/notifications/#wait-for-a-restore) support restore
-  initiation, completion and expiry. No offline retrieval or SELECT restore jobs.
+  initiation, completion and expiry for ordinary restores. On `main`,
+  [SELECT restores](OPERATIONS.md#query-an-archive) always run asynchronously
+  on `GLACIER` and `DEEP_ARCHIVE`. Specify only `BucketName` and `Prefix`
+  under `OutputLocation.S3`. No SELECT notifications or offline retrieval.
 - Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
   10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.
   HTTP `Transfer-Encoding: chunked` remains limited to 4 GiB minus one byte.

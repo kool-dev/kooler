@@ -73,6 +73,37 @@ fn select_inflate(mut decoder: std.compress.gzip.Decoder, buf: std.bytes.Bytes, 
 
 fn stream_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, size: u64, mut sent: u64)
     needs { std.sys.Env, Native, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let sink=SelectSink {}
+    let error=run_select(peer,file,plan,offset,size,mut sent,mut sink)?
+    if !error.is_empty() { select_event(peer,"error",error)? }
+}
+
+struct SelectSink {
+    archive: bool = false
+    reserve: u64 = 0
+    writer: PayloadWriter = PayloadWriter {}
+    digest: PayloadHash = PayloadHash { algorithm:"SHA256" }
+    input: std.crypto.Sha256 = std.crypto.Sha256.new()
+    expected: str = ""
+}
+
+// Archive jobs store raw Records bytes, never the event-stream envelope.
+fn select_records(output: std.os.Fd, data: str, mut sent: u64, mut sink: SelectSink)
+    needs { std.sys.Env, Native, std.sys.Net, std.sys.Fs } fails { std.sys.IoError } {
+    if sink.archive {
+        let free=Native.free(output.borrow().raw_fd())
+        if free<sink.reserve || free-sink.reserve<data.len()+131072 || sent+data.len()>5497558138880 {
+            fail std.sys.io(.Invalid,"restore output capacity")
+        }
+        write_payload(output,mut sink.writer,data)?
+        hash_block(mut sink.digest,data)
+        if Native.md5_update(data)!=1 { fail std.sys.io(.Invalid,"restore ETag") }
+    } else { select_event(output,"Records",data)? }
+    sent+=data.len()
+}
+
+fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, size: u64, mut sent: u64, mut sink: SelectSink)
+    -> str needs { std.sys.Env, Native, std.sys.Net, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let scan=SelectScan {}
     let buf=std.bytes.Bytes.new()
     let decoder=std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out:1073741824 })
@@ -84,13 +115,15 @@ fn stream_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64
         buf.clear()
         if !drain && scanned<size {
             let got=read_payload(file,offset+scanned,std.num.min(size-scanned,65536),mut buf) ?? 0
-            if got==0 { return select_event(peer,"error","InternalError")? }
+            if got==0 { return "InternalError" }
+            if sink.archive { sink.input.update(buf.view_of()) }
             scanned+=got
         }
         if plan.gzip {
             let data=try { select_inflate(mut decoder,buf,scanned==size)? } catch {
-                std.compress.gzip.Error.OutputTooLarge => return select_event(peer,"error","MaxDecompressedSizeExceeded")?,
-                _ => return select_event(peer,"error","TruncatedInput")?,
+                std.compress.gzip.Error.OutputTooLarge => return "MaxDecompressedSizeExceeded",
+                std.compress.gzip.Error.BadMagic | std.compress.gzip.Error.Corrupt |
+                std.compress.gzip.Error.Truncated | std.compress.gzip.Error.ChecksumMismatch => return "TruncatedInput",
             }
             drain=!data.is_empty()
             buf=std.bytes.Bytes.from_vec(move data)
@@ -103,28 +136,33 @@ fn stream_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64
             at+=used
             processed+=used
             if !scan.output.is_empty() {
-                select_event(peer,"Records",scan.output)?
-                sent+=scan.output.len()
+                select_records(peer,scan.output,mut sent,mut sink)?
                 scan.output=""
             }
-            if !scan.error.is_empty() { return select_event(peer,"error",scan.error)? }
+            if !scan.error.is_empty() { return scan.error.clone() }
             if plan.count.is_empty() && scan.matched>=plan.limit { break }
         }
-        if millis()>=next {
+        if !sink.archive && millis()>=next {
             if plan.progress { select_event(peer,"Progress",select_stats("Progress",scanned,processed,sent))? }
             else { select_event(peer,"Cont","")? }
             next=millis()+5000
         }
     }
     finish_select(plan,mut scan)
-    if !scan.error.is_empty() { return select_event(peer,"error",scan.error)? }
+    if !scan.error.is_empty() { return scan.error.clone() }
     if !scan.output.is_empty() {
-        select_event(peer,"Records",scan.output)?
-        sent+=scan.output.len()
+        select_records(peer,scan.output,mut sent,mut sink)?
+    }
+    if sink.archive {
+        if !sink.expected.is_empty() && scanned==size && std.enc.hex_32(sink.input.finish())!=sink.expected {
+            return "InternalError"
+        }
+        return ""
     }
     if plan.progress { select_event(peer,"Progress",select_stats("Progress",scanned,processed,sent))? }
     select_event(peer,"Stats",select_stats("Stats",scanned,processed,sent))?
     select_event(peer,"End","")?
+    ""
 }
 
 // Record boundaries can straddle encrypted blocks, UTF-8 code points and

@@ -297,6 +297,18 @@ notification together. Standalone uses the notification intent journal
 to recover an interrupted change. A new leader or a restarted server can
 resume from disk without the previous process's queue.
 
+On `main`, each [SELECT restore](OPERATIONS.md#query-an-archive) stores its
+request, caller, source generation and destination bucket creation time in
+`.restore-jobs/<id>.select`. The record uses the same encryption and checksum
+format as the notification queue. Worker zero opens the source under the
+publication lock, releases the lock and streams matching rows into a staging
+file. Long queries can delay other jobs on that worker.
+
+Before publication the worker checks the generation, permissions and
+destination again. HA commits the result and job removal together. After
+a standalone crash, the worker skips an existing result key. An interrupted
+scan restarts from the beginning. No partial result is visible to readers.
+
 On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses
 the S3 request handler, so writing an event never triggers another event.

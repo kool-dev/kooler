@@ -1,5 +1,7 @@
 """Signed archive access, version-specific restores and recovery."""
 
+import base64
+import hashlib
 import json
 import os
 import subprocess
@@ -463,6 +465,93 @@ def check_job(client, old):
     assert sorted(rows) == ["ObjectRestore:Completed", "ObjectRestore:Post"]
 
 
+def queue_query(client, revoke=False):
+    source = {"Bucket": bucket, "Key": "archived.csv"}
+    dest = "restore-results"
+    client.create_bucket(Bucket=dest)
+    client.put_bucket_versioning(
+        Bucket=dest, VersioningConfiguration={"Status": "Enabled"}
+    )
+    version = client.put_object(
+        **source, Body=DATA + b"skip,0\n", StorageClass="GLACIER"
+    )["VersionId"]
+    client.put_object(**source, Body=b"wrong,1\n", StorageClass="GLACIER")
+    source["VersionId"] = version
+    query = {
+        "Type": "SELECT",
+        "Tier": "Standard",
+        "SelectParameters": {
+            "Expression": "SELECT * FROM S3Object s WHERE s._2 = '1'",
+            "ExpressionType": "SQL",
+            "InputSerialization": {"CSV": {}},
+            "OutputSerialization": {"CSV": {}},
+        },
+        "OutputLocation": {"S3": {"BucketName": dest, "Prefix": "reports/"}},
+    }
+    expect(
+        400,
+        "InvalidRequest",
+        client.restore_object,
+        **source,
+        RestoreRequest={**query, "Days": 1},
+    )
+    if revoke:
+        reader = scoped(client, command(client, "user-add", "analyst", bucket, "read"))
+        for name, action in [
+            (bucket, ["s3:RestoreObject", "s3:GetObjectVersion"]),
+            (dest, "s3:PutObject"),
+        ]:
+            policy = {
+                "Version": "2012-10-17",
+                "Statement": {
+                    "Principal": "analyst",
+                    "Action": action,
+                    "Resource": f"arn:aws:s3:::{name}/*",
+                    "Effect": "Allow",
+                },
+            }
+            client.put_bucket_policy(Bucket=name, Policy=json.dumps(policy))
+            if name == bucket:
+                expect(
+                    403,
+                    "AccessDenied",
+                    reader.restore_object,
+                    **source,
+                    RestoreRequest=query,
+                )
+        reader.restore_object(**source, RestoreRequest=query)
+        client.delete_bucket_policy(Bucket=dest)
+    result = client.restore_object(**source, RestoreRequest=query)
+    assert result["ResponseMetadata"]["HTTPStatusCode"] == 202
+    path = result["RestoreOutputPath"]
+    assert path.startswith(f"s3://{dest}/reports/")
+    output = {"Bucket": dest, "Key": path.split("/", 3)[3]}
+    expect(404, "NoSuchKey", client.get_object, **output)
+    return source, output
+
+
+def check_query(client, source, output):
+    deadline = time.monotonic() + 30
+    while not client.list_objects_v2(Bucket=output["Bucket"])["KeyCount"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+    result = client.get_object(**output, ChecksumMode="ENABLED")
+    body = result["Body"].read()
+    assert body == DATA, (len(body), body[:80])
+    assert (
+        result["ChecksumSHA256"]
+        == base64.b64encode(hashlib.sha256(DATA).digest()).decode()
+    )
+    assert result["ETag"] == f'"{hashlib.md5(DATA).hexdigest()}"'
+    assert result["ServerSideEncryption"] == "AES256"
+    assert len(client.list_object_versions(Bucket=output["Bucket"])["Versions"]) == 1
+    assert "Restore" not in client.head_object(**source)
+    expect(403, "InvalidObjectState", client.get_object, **source)
+    print(
+        "SELECT restore: one encrypted result, 131072 bytes, SHA-256 and ETag verified; source locked"
+    )
+
+
 def jobs(root, cluster):
     key = root / "job-key"
     key.write_bytes(os.urandom(32))
@@ -474,18 +563,21 @@ def jobs(root, cluster):
             clients, _ = connect()
             leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
             old = queue_job(clients[leader], "DEEP_ARCHIVE")
+            query = queue_query(clients[leader])
             docker("kill", nodes[leader])
             client = clients[(leader + 1) % 3]
             successor = int(ready(client.meta.endpoint_url).split("-")[-1])
             assert successor != leader
             resumed_upgrade(client, old, deep=True)
             check_job(client, old)
+            check_query(client, *query)
             docker("start", nodes[leader])
             clients, _ = connect()
             ready(clients[leader].meta.endpoint_url)
             docker("kill", nodes[successor])
             ready(clients[leader].meta.endpoint_url)
             check_job(clients[leader], old)
+            check_query(clients[leader], *query)
         print(
             "Encrypted HA: Bulk to Standard survived failover; retained grant survived second leader loss"
         )
@@ -499,14 +591,17 @@ def jobs(root, cluster):
             KOOLER_RESTORE_SECONDS="10",
         ) as (client, _):
             old = queue_job(client, "GLACIER")
+            query = queue_query(client, revoke=True)
             procs[0].kill()
             procs[0].wait(timeout=5)
         with server(store, KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
             resumed_upgrade(client, old, deep=False)
             check_job(client, old)
+            check_query(client, *query)
             assert not list((Path(store) / bucket / ".restore-jobs").iterdir())
         with server(store, KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
             check_job(client, old)
+            check_query(client, *query)
         print(
             "Encrypted standalone: Bulk to Standard survived SIGKILL, Expedited completed after restart"
         )
