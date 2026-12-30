@@ -3,6 +3,8 @@ set -eu
 cp -a /libs/. root/app/
 cp /binary root/app/kooler
 mkdir -p root/app/peer root/app/proc root/app/dev root/app/single
+# Reuse the disposable key on each boot, outside all four storage volumes.
+openssl rand -out root/app/storage.key 32
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
     -subj /CN=kooler-peer -addext subjectAltName=DNS:kooler-peer \
     -keyout root/app/peer/tls.key -out root/app/peer/tls.crt

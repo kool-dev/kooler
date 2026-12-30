@@ -48,8 +48,8 @@ remain in the executable:
 | File | What it handles |
 | --- | --- |
 | [channel.c](src/native/channel.c) | Child processes, monotonic time, DNS and sockets, OpenSSL mutual TLS between voters, outbound TLS verification and the gateway relay |
-| [native.c](src/native/native.c) | Worker supervision, signals, socket timeouts, shared counters, hard links, free space, file permissions, random IDs and file MD5 |
-| [storage_crypto.c](src/native/storage_crypto.c) | Loading the storage key, deriving file keys, buffering encrypted blocks and authenticating headers and payloads with OpenSSL |
+| [native.c](src/native/native.c) | Worker supervision, signals, socket timeouts, shared counters, hard links, free space, file permissions, random IDs and incremental OpenSSL MD5 for ETags |
+| [storage_crypto.c](src/native/storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
 | [tls.c](src/native/tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
 
 ## Verify
@@ -85,8 +85,9 @@ On Linux amd64, `make power-test` builds a separate Debian test image
 with QEMU. It uses software emulation and needs no KVM device or
 privileged container. The test runs with Docker networking disabled.
 Each of the three voters and the standalone server gets its own 256 MiB
-ext4 disk. The disk images survive guest resets and disappear when the
-test container exits.
+ext4 disk. On `main`, the test generates a disposable 32-byte storage
+key outside those disks and uses it on every boot. The disks and key
+survive guest resets and disappear when the test container exits.
 
 The driver stops the leader while it links files into checkpoint 128 and
 kills QEMU before the checkpoint is published. On reboot it starts the
@@ -94,5 +95,5 @@ former leader alone and checks that it refuses GET, PUT and DELETE. Once
 the voters have quorum, it compares the version IDs and bytes with the
 client's records. It cuts guest power again after a successful overwrite
 and repeats the checks. SQLite's integrity check, current keys, version
-IDs, sizes, quota usage and pending writes must agree with the recovered
-objects on each volume.
+IDs, encryption flags, sizes, quota usage and pending writes must agree
+with the recovered objects on each volume.

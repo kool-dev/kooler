@@ -59,7 +59,7 @@ fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Fs, Native 
     while i < n && buf.view_of()[i] != 10 { i += 1 }
     if i == n { fail std.Malformed { at: i } }
     let encrypted = buf.view_of()[0] == 33
-    if encrypted && Native.check_header(buf.view_of()) != 1 { fail std.sys.io(.Invalid, path) }
+    if encrypted && !valid_header(buf.view_of()) { fail std.sys.io(.Invalid, path) }
     let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf.view_range(if encrypted { 1 } else { 0 }, i))?)?
     let length = std.sys.Fs.size(fd)?
     if meta.encrypted != encrypted || meta.size > 5497558138880 { fail std.sys.io(.Invalid, path) }
@@ -217,8 +217,10 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
     meta.sum_algorithm = if part { algorithm.clone() } else { req.header("x-amz-checksum-algorithm") ?? meta.sum_algorithm.clone() }
     if !meta.sum_algorithm.is_empty() && !checksum_algorithms().contains(meta.sum_algorithm) { return error_response(400,"InvalidArgument") }
     let whole = PayloadHash { algorithm:meta.sum_algorithm.clone() }
-    append_hashed(src, file, length-meta.size+start_at, end_at-start_at, expected,mut whole)?
-    finish_payload(file)?
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    append_hashed(src,file,mut writer,length-meta.size+start_at,end_at-start_at,expected,mut whole)?
+    emit_record(file,mut writer)?
     meta.size = end_at-start_at
     let (hash,value) = finish_hash(move whole)
     meta.sha256 = hash.clone()

@@ -206,6 +206,14 @@ tag identifies a build; production readiness requires the checks below.
   and converged at commit 7. Tests covered empty objects, a 128 KiB file
   boundary and a 5 MiB + 17 byte payload. KinD restored commit 359 and
   the power-loss test recovered all 125 versions and the delete marker.
+- [x] Move encrypted file layout, streaming, range reads and ETag input
+  into [Blood](src/storage/encryption.blood) on `main`. OpenSSL still handles key
+  derivation and AES-256-GCM. The previous build (`16ba9f8`) and this one
+  both verified 14 encrypted objects written across the two builds. The
+  [range test](tests/encryption_test.py) rejected a one-byte read from a
+  block with a damaged tag. HTTPS replication and repair verified
+  67,108,881 bytes. KinD restored encrypted history at commit 359. The
+  encrypted VM recovered 125 versions and a delete marker at commit 131.
 - [ ] Move remaining application logic in the C bindings into Blood with
   parity tests. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.

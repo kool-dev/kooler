@@ -169,9 +169,11 @@ fn replace_metadata(dir: str, path: str, stage: str, input: Metadata) -> http.Re
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
     let fd = new_stage(stage)?
     defer close_file(move fd)
-    append_range(path, fd, length-meta.size, meta.size, meta.sha256)?
-    preserve_index(path,fd,meta)?
-    finish_payload(fd)?
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    append_range(path,fd,mut writer,length-meta.size,meta.size,meta.sha256)?
+    preserve_index(path,fd,mut writer,meta)?
+    emit_record(fd,mut writer)?
     meta.encrypted = Native.encrypted() == 1
     let header = std.json.encode(meta)
     if header.len() >= 16335 { return error_response(400, "MetadataTooLarge") }

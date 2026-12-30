@@ -61,6 +61,7 @@ def boot(first=False):
     finally:
         if vm.isalive():
             vm.kill(signal.SIGKILL)
+            vm.wait()
         vm.close()
 
 
@@ -105,14 +106,14 @@ def state(vm, i, op="state"):
 
 def check_catalog(vm, i, current):
     rows = [
-        f"{key}|{version}|{len(body)}"
+        f"{key}|{version}|{len(body)}|1"
         for key, (version, body) in sorted(current.items())
     ]
     usage = sum(len(body) for _, body in current.values())
     result = command(vm, "sql", i).splitlines()
     assert result[-len(rows) - 3 :] == ["ok", str(usage), "0", *rows], result
     print(
-        f"Volume {i}: SQLite integrity ok, {len(rows)} current keys, {usage} bytes, no pending writes"
+        f"Volume {i}: SQLite integrity ok, {len(rows)} encrypted keys, {usage} bytes, no pending writes"
     )
 
 
@@ -124,7 +125,9 @@ def create(s3):
 
 
 def put(s3, key, body):
-    return s3.put_object(Bucket=BUCKET, Key=key, Body=body)["VersionId"], body
+    result = s3.put_object(Bucket=BUCKET, Key=key, Body=body)
+    assert result["ServerSideEncryption"] == "AES256"
+    return result["VersionId"], body
 
 
 def verify(vm, leader, versions, marker, current):

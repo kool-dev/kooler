@@ -14,12 +14,8 @@ shareable extern service Native {
     fn relay(fd: i32) = "ko_relay"
     fn crypto_init(mut id: [u8]) -> i32 = "ko_crypto_init"
     fn encrypted() -> i32 = "ko_encrypted"
-    fn stage_begin(fd: i32) -> i32 = "ko_stage_begin"
-    fn stage_write(fd: i32, bytes: [u8]) -> i32 = "ko_stage_write"
-    fn stage_flush(fd: i32) -> i32 = "ko_stage_flush"
-    fn seal(fd: i32, header: [u8]) -> i32 = "ko_seal"
-    fn check_header(header: [u8]) -> i32 = "ko_check_header"
-    fn payload_read(fd: i32, at: u64, mut out: [u8]) -> i64 = "ko_payload_read"
+    fn salt(mut bytes: [u8]) -> i32 = "ko_salt"
+    fn gcm(salt: [u8], iv: [u8], input: [u8], mut out: [u8], aad: i32, encrypt: i32) -> i32 = "ko_gcm"
     fn version(mut id: [u8]) -> i32 = "ko_version"
     fn link(src: [u8], dest: [u8]) -> i32 = "ko_link"
     fn out_open(host: [u8], port: i32, secure: i32) -> i32 = "ko_out_open"
@@ -36,7 +32,10 @@ shareable extern service Native {
     fn tls_send(bytes: [u8]) -> i32 = "ko_tls_send"
     fn free(fd: i32) -> u64 = "ko_free"
     fn private_files() = "ko_private_files"
-    fn md5(fd: i32, offset: u64, size: u64, mut result: [u8]) -> i32 = "ko_md5"
+    fn md5_begin() -> i32 = "ko_md5_begin"
+    fn md5_update(data: [u8]) -> i32 = "ko_md5_update"
+    fn md5_finish(mut result: [u8]) -> i32 = "ko_md5_finish"
+    fn md5_close() = "ko_md5_close"
     fn signals() = "ko_signals"
     fn workers(count: i32, listener: i32, grace: i32) -> i32 = "ko_workers"
     fn timeouts(fd: i32) = "ko_timeouts"
@@ -87,9 +86,19 @@ fn sync_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
     std.sys.Fs.sync(dir, .Stable)?
 }
 
-fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native } fails { std.sys.IoError } {
+fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    if Native.md5_begin()!=1 { fail std.sys.io(.Invalid,"start ETag") }
+    defer Native.md5_close()
+    let buf=std.bytes.Bytes.new()
+    let at=0u64
+    while at<size {
+        buf.clear()
+        let n=read_payload(fd,start+at,std.num.min(size-at,65536),mut buf)?
+        if n==0 || Native.md5_update(buf.view_of())!=1 { fail std.sys.io(.Invalid,"ETag") }
+        at+=n
+    }
     let digest: [u8; 16] = [0; 16]
-    if Native.md5(fd.borrow().raw_fd(), start, size, mut digest) != 1 {
+    if Native.md5_finish(mut digest) != 1 {
         fail std.sys.io(.Invalid, "digest")
     }
     std.enc.hex_str(digest)
@@ -217,12 +226,12 @@ fn rebuild_catalog(base: str) needs { Native, Catalog, std.sys.Fs, std.sys.Stdio
     std.sys.Stdio.eprintln("Kooler: catalog rebuilt")
 }
 
-fn append_range(src: str, dest: std.os.Fd, start: u64, length: u64, expected: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn append_range(src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64, length: u64, expected: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let unused = PayloadHash {}
-    append_hashed(src,dest,start,length,expected,mut unused,false)?
+    append_hashed(src,dest,mut writer,start,length,expected,mut unused,false)?
 }
 
-fn append_hashed(src: str, dest: std.os.Fd, start: u64, length: u64, expected: str, mut whole: PayloadHash, collect: bool = true)
+fn append_hashed(src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64, length: u64, expected: str, mut whole: PayloadHash, collect: bool = true)
     needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
     defer close_file(move input)
@@ -235,7 +244,7 @@ fn append_hashed(src: str, dest: std.os.Fd, start: u64, length: u64, expected: s
         if n == 0 { fail std.sys.io(.Invalid, src) }
         if !expected.is_empty() { digest.update(block.view_of()) }
         if collect { hash_block(mut whole,block.view_of()) }
-        write_payload(dest, block.view_of())?
+        write_payload(dest,mut writer,block.view_of())?
         sent += n
     }
     if !expected.is_empty() && std.enc.hex_32(digest.finish()) != expected { fail std.sys.io(.Invalid, src) }
@@ -245,6 +254,6 @@ fn new_stage(path: str) -> std.os.Fd from {} needs { std.sys.Fs, std.sys.Stdio, 
     let file = std.sys.Fs.open(path, .ReadWriteCreateNew)?
     errdefer close_file(move file)
     std.sys.Fs.write_all(file, std.text.repeat(" ", 16384))?
-    if Native.encrypted() == 1 && Native.stage_begin(file.borrow().raw_fd()) != 1 { fail std.sys.io(.Invalid, path) }
+    if Native.encrypted()==1 { initialize_encrypted(file)? }
     file
 }

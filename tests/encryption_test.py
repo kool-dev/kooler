@@ -109,6 +109,10 @@ with tempfile.TemporaryDirectory() as tmp:
             data = os.urandom(size)
             result = client.put_object(**obj, Body=data, ServerSideEncryption="AES256")
             assert result["ServerSideEncryption"] == "AES256"
+            assert (
+                result["ETag"]
+                == f'"{hashlib.md5(data, usedforsecurity=False).hexdigest()}"'
+            )
             assert client.get_object(**obj)["Body"].read() == data
             assert path.stat().st_size == 16384 + size + ((size + 65535) // 65536) * 16
         assert (
@@ -238,6 +242,19 @@ with tempfile.TemporaryDirectory() as tmp:
         except (ResponseStreamingError, ClientError):
             pass
     flip(path, 16400)
+    # Damage only the second record's tag. A one-byte read must still
+    # authenticate that entire record, even when the first one is valid.
+    second_tag = 16384 + 65536 + 16 + 65536
+    flip(path, second_tag)
+    with server(str(root), **settings) as (client, _):
+        first = client.get_object(**obj, Range="bytes=65535-65535")
+        assert first["Body"].read() == expected[65535:65536]
+        try:
+            client.get_object(**obj, Range="bytes=65536-65536")["Body"].read()
+            raise AssertionError("served a byte from an unauthenticated block")
+        except (ResponseStreamingError, ClientError):
+            pass
+    flip(path, second_tag)
     flip(path, 16383)
     command(root, "verify", success=False, **settings)
     flip(path, 16383)
