@@ -518,6 +518,7 @@ def lifecycle_failover():
     with connect(next(p for p in workers if p != leader)) as s3:
         s3.create_bucket(Bucket=plain)
         tier_before, tier_rule = tiers.prepare(s3)
+        tiers.prepare_mode(s3)
         s3.put_object(Bucket=plain, Key="due/erase", Body=b"erase")
         s3.create_bucket(Bucket=locked, ObjectLockEnabledForBucket=True)
         versions = {
@@ -542,6 +543,9 @@ def lifecycle_failover():
         before = wait_for_batch(s3, partial=True)
         with pause(leader):
             successor = ready(s3, leader)
+            tiers.check_mode(s3)
+            new_archive = {"Bucket": tiers.MODE_BUCKET, "Key": "cold/after-election"}
+            s3.put_object(**new_archive, Body=b"x")
             after = wait_for_batch(s3)
             tiers.check(s3, [tier_rule])
             for _ in range(100):
@@ -549,6 +553,17 @@ def lifecycle_failover():
                     break
                 time.sleep(0.2)
             tiers.verify(s3, tier_before)
+            for _ in range(100):
+                if s3.head_object(**new_archive).get("StorageClass") == "GLACIER":
+                    break
+                time.sleep(0.2)
+            else:
+                raise AssertionError("successor skipped small archive transition")
+            tiers.verify_mode(s3)
+            print(
+                "Encrypted varies_by_storage_class survived failover; successor archived one byte",
+                flush=True,
+            )
             assert s3.head_object(**tiers.OBJ)["Expiration"].endswith(
                 f'rule-id="{tier_rule["ID"]}"'
             )
@@ -588,6 +603,8 @@ def lifecycle_failover():
             preflight(s3, bucket, 403)
             assert markers(s3) == after
             tiers.verify(s3, tier_before)
+            tiers.verify_mode(s3)
+            assert s3.head_object(**new_archive)["StorageClass"] == "GLACIER"
             access_block.expect(
                 404,
                 "NoSuchLifecycleConfiguration",
@@ -1193,6 +1210,10 @@ def online_backup():
         s3.head_bucket(Bucket="empty-bucket")
         assert keys.command(s3) == []
         tiers.verify(s3, s3.head_object(**tiers.OBJ, ChecksumMode="ENABLED"))
+        tiers.verify_mode(s3)
+        print(
+            "Restored transition minimum mode and encrypted archives passed", flush=True
+        )
         website.check(s3)
         replicas.check(s3)
         print("Restored bucket replication rules passed", flush=True)

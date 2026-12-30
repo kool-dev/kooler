@@ -1122,8 +1122,19 @@ You can use UTC midnight `Date` values instead. For older versions, use
 next version's creation. Set `NewerNoncurrentVersions` to keep the newest
 1–100 noncurrent versions in their existing class.
 
-- The default minimum is 128 KiB (`all_storage_classes_128K`). An explicit
-  size filter overrides it. Other minimum-size modes are unsupported.
+- The default minimum is 128 KiB (131,072 bytes). A version exactly
+  that size is eligible. An explicit size filter overrides the minimum
+  for its rule.
+- On `main`, set `TransitionDefaultMinimumObjectSize` to
+  `varies_by_storage_class` in `put_bucket_lifecycle_configuration` to
+  let smaller versions move to `GLACIER` or `DEEP_ARCHIVE`. `GLACIER_IR`,
+  `STANDARD_IA` and `ONEZONE_IA` keep the 128 KiB minimum. A small version
+  can skip an IA transition and move directly to an archive class when
+  that step comes due. This applies to current and noncurrent versions.
+- Each PUT replaces the mode along with the rules. Omitting the setting
+  restores `all_storage_classes_128K`. The PUT and GET responses report
+  the mode in `x-amz-transition-default-minimum-object-size`. Upgrade all
+  voters and maintenance processes before using the new mode.
 - Rules advance from `STANDARD` or `INTELLIGENT_TIERING` through `STANDARD_IA`,
   `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and `DEEP_ARCHIVE`. You can skip classes.
   Both IA classes require at least

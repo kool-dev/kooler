@@ -70,9 +70,12 @@ fn transition_target(meta: Metadata, rules: Vec<Expiry>, today: i64, since: i64,
     let target=current.clone()
     for rule in rules {
         if rule.transitions.is_empty() || !expiry_matches(rule,meta) { continue }
-        if meta.size<131072 && rule.above.is_none() && rule.below.is_none() { continue }
+        let small=meta.size<131072 && rule.above.is_none() && rule.below.is_none()
         for step in rule.transitions {
             if step.archived!=archived || newer<step.keep || class_rank(step.target)<=class_rank(target) { continue }
+            // Glacier Instant Retrieval still has the minimum. A later
+            // archive step can qualify even when an earlier IA step did not.
+            if small && !(rule.varies_by_class && (step.target=="GLACIER" || step.target=="DEEP_ARCHIVE")) { continue }
             let due=step.date ?? (since+(step.days ?? 0).to_i64()+1)
             if today>=due { target=step.target.clone() }
         }

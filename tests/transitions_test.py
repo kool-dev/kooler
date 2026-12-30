@@ -21,6 +21,75 @@ RULE = {
     "Transitions": [{"Date": PAST, "StorageClass": "STANDARD_IA"}],
 }
 
+MODE_BUCKET = "transition-minimum"
+VARIES = "varies_by_storage_class"
+DEFAULT = "all_storage_classes_128K"
+TARGETS = {"cold/": "GLACIER", "deep/": "DEEP_ARCHIVE", "instant/": "GLACIER_IR"}
+MODE_RULES = [
+    {
+        **RULE,
+        "ID": tier,
+        "Filter": {"Prefix": prefix},
+        "Transitions": [{"Date": PAST, "StorageClass": tier}],
+    }
+    for prefix, tier in TARGETS.items()
+]
+SMALL = {
+    "cold/small": "GLACIER",
+    "deep/empty": "DEEP_ARCHIVE",
+    "instant/small": "STANDARD",
+    "instant/exact": "GLACIER_IR",
+}
+
+
+def check_mode(s3, mode=VARIES):
+    config = s3.get_bucket_lifecycle_configuration(Bucket=MODE_BUCKET)
+    assert config["TransitionDefaultMinimumObjectSize"] == mode
+    assert config["Rules"] == MODE_RULES
+
+
+def set_mode(s3, mode=None):
+    args = {"TransitionDefaultMinimumObjectSize": mode} if mode else {}
+    result = s3.put_bucket_lifecycle_configuration(
+        Bucket=MODE_BUCKET, LifecycleConfiguration={"Rules": MODE_RULES}, **args
+    )
+    assert result["TransitionDefaultMinimumObjectSize"] == (mode or DEFAULT)
+    check_mode(s3, mode or DEFAULT)
+
+
+def prepare_mode(s3):
+    s3.create_bucket(Bucket=MODE_BUCKET)
+    for name in SMALL:
+        body = (
+            b""
+            if name.endswith("empty")
+            else DATA
+            if name.endswith("exact")
+            else DATA[:-1]
+        )
+        s3.put_object(Bucket=MODE_BUCKET, Key=name, Body=body)
+    set_mode(s3, VARIES)
+    expect(
+        400,
+        "InvalidArgument",
+        s3.put_bucket_lifecycle_configuration,
+        Bucket=MODE_BUCKET,
+        LifecycleConfiguration={"Rules": [RULE]},
+        TransitionDefaultMinimumObjectSize="unknown",
+    )
+    check_mode(s3)
+
+
+def verify_mode(s3):
+    check_mode(s3)
+    for name, expected in SMALL.items():
+        head = s3.head_object(Bucket=MODE_BUCKET, Key=name)
+        assert head["ServerSideEncryption"] == "AES256"
+        assert head.get("StorageClass", "STANDARD") == expected, (name, head)
+    expect(
+        403, "InvalidObjectState", s3.get_object, Bucket=MODE_BUCKET, Key="cold/small"
+    )
+
 
 def configure(s3, rules):
     result = s3.put_bucket_lifecycle_configuration(
@@ -182,7 +251,30 @@ def standalone():
             verify(s3, before)
             maintain(root, settings, 0)
             s3.delete_bucket_lifecycle(Bucket=BUCKET)
+            prepare_mode(s3)
+            set_mode(s3, DEFAULT)
+            maintain(root, settings, 1)
+            for name in ("cold/small", "deep/empty", "instant/small"):
+                assert "StorageClass" not in s3.head_object(
+                    Bucket=MODE_BUCKET, Key=name
+                )
+            set_mode(s3, VARIES)
         with server(str(root), **settings) as (s3, _):
+            check_mode(s3)
+            maintain(root, settings, 2)
+            verify_mode(s3)
+            maintain(root, settings, 0)
+            set_mode(s3)
+            s3.delete_bucket_lifecycle(Bucket=MODE_BUCKET)
+            expect(
+                404,
+                "NoSuchLifecycleConfiguration",
+                s3.get_bucket_lifecycle_configuration,
+                Bucket=MODE_BUCKET,
+            )
+            print(
+                "Encrypted transition modes: restart, 0/131071/131072 bytes, reset and deletion passed"
+            )
             verify(s3, before)
             s3.copy_object(Bucket=BUCKET, Key="new", CopySource=OBJ)
             assert "StorageClass" not in s3.head_object(Bucket=BUCKET, Key="new")

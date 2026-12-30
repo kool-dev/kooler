@@ -245,6 +245,12 @@ completed scans. The default `0` disables cleanup. The chart accepts 1–86400
 seconds and sets `KOOLER_HA_EXPIRY_SECONDS` on each voter. Leave `maintenance`
 off. Keep cleanup disabled during restore until you verify the restored data.
 
+On `main`, upgrade all voters before saving a lifecycle configuration
+with `varies_by_storage_class`. The leader applies the [transition size
+mode](../../OPERATIONS.md#storage-class-transitions) stored with the bucket
+rules. No Helm setting is required. Check the mode after restoring a
+backup before enabling scans.
+
 The leader starts a fresh scan after election. It checks up to 16 object or
 upload names per batch under the write lock, rereads rules and retention,
 and commits changes through Raft. An interrupted scan starts over on the

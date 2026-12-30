@@ -1,5 +1,36 @@
 namespace kooler
 
+test "transition minimum depends on destination, version and explicit bounds" {
+    let meta=Metadata { key:"a",size:0,etag:"",media:"",modified:"",headers:Map.new<str,str>() }
+    for tier in ["STANDARD_IA","ONEZONE_IA","GLACIER_IR","GLACIER","DEEP_ARCHIVE"] {
+        for archived in [false,true] {
+            let step=Transition { target:tier.clone(),days:.Some(30),archived }
+            let rule=Expiry { enabled:true,transitions:[step] }
+            for size in [0u64,131071u64,131072u64,131073u64] {
+                meta.size=size
+                rule.varies_by_class=false
+                assert (transition_target(meta,[rule.clone()],31,0,archived,0)==tier)==(size>=131072)
+                rule.varies_by_class=true
+                let eligible=size>=131072 || tier=="GLACIER" || tier=="DEEP_ARCHIVE"
+                assert (transition_target(meta,[rule.clone()],31,0,archived,0)==tier)==eligible
+            }
+            rule.below=.Some(16)
+            meta.size=15
+            assert transition_target(meta,[rule.clone()],31,0,archived,0)==tier
+            meta.size=16
+            assert transition_target(meta,[rule],31,0,archived,0)==""
+        }
+    }
+}
+
+test "a small version can skip an earlier stage and archive when due" {
+    let doc="<LifecycleConfiguration><Rule><Status>Enabled</Status><Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition><Transition><Days>90</Days><StorageClass>GLACIER</StorageClass></Transition></Rule></LifecycleConfiguration>"
+    let rules=expiry_rules(elements(doc,"LifecycleConfiguration")?,true)?
+    let meta=Metadata { key:"a",size:1,etag:"",media:"",modified:"",headers:Map.new<str,str>() }
+    assert transition_target(meta,rules,90,0,false,0)==""
+    assert transition_target(meta,rules,91,0,false,0)=="GLACIER"
+}
+
 fn filtered_expiry(filter: str) -> Vec<Expiry> fails { std.Malformed } {
     let doc="<LifecycleConfiguration><Rule><Filter>$filter</Filter><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"
     expiry_rules(elements(doc,"LifecycleConfiguration")?)?

@@ -43,7 +43,13 @@ tag identifies a build; production readiness requires the checks below.
   boundaries and objects with a different tag or prefix. Encrypted KinD
   preserved the generated rule ID and transition across leader loss.
   `GetBucketLifecycleConfiguration` now meets the core criteria (59 core,
-  60 partial). The PUT operation still supports one transition size mode.
+  60 partial).
+- [x] Support both lifecycle transition size modes on `main`. Blood tests
+  cover current and noncurrent versions across five destinations. Encrypted
+  [standalone maintenance](tests/transitions_test.py) checked empty objects
+  and the 131,071/131,072-byte boundary. In [KinD](tests/ha_test.py), the
+  successor archived a one-byte upload. A full restart and encrypted restore
+  at commit 371 preserved the mode and storage classes.
 
 - [x] Enable [bucket ABAC](OPERATIONS.md#bucket-tag-conditions) on `main`.
   [Signed requests](tests/abac_test.py) verified grants and explicit denies

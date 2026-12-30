@@ -186,6 +186,15 @@ On `main`, the [default storage class](OPERATIONS.md#bucket-default-storage-clas
 lives in the bucket's `.storage-class` file. Raft commits changes to this
 file and includes it in backups. Changing the default leaves existing
 objects in place. `INTELLIGENT_TIERING` uses the same volume as `STANDARD`.
+
+On `main`, the [transition size mode](OPERATIONS.md#storage-class-transitions)
+and the lifecycle rules share one `.lifecycle` file. Plain XML keeps the
+128 KiB default. For `varies_by_storage_class`, the file starts with the
+mode name and a newline before the XML. A single rename publishes both
+settings. Raft and backups preserve them together. Older builds cannot
+read the prefixed format. Before downgrading, resubmit those rules with
+`all_storage_classes_128K` and verify the saved mode.
+
 On `main`, `.inventory` stores [inventory schedules](OPERATIONS.md#bucket-inventory),
 the installing key ID, destination creation time and last completed period.
 Worker zero scans up to 256 entries between requests. Current reports page

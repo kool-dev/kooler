@@ -2,6 +2,7 @@ namespace kooler
 
 struct Expiry {
     transitions: Vec<Transition> = []
+    varies_by_class: bool = false
     id: str = ""
     prefix: str = ""
     days: u64 = 0
@@ -17,7 +18,7 @@ struct Expiry {
 }
 
 // Reject unknown predicates: dropping one could expire more data than intended.
-fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
+fn expiry_rules(fields: Vec<Element>, varies_by_class: bool = false) -> Vec<Expiry> fails { std.Malformed } {
     let rules = Vec.new<Expiry>()
     let rule = Expiry {}
     let step = Transition {}
@@ -58,6 +59,7 @@ fn expiry_rules(fields: Vec<Element>) -> Vec<Expiry> fails { std.Malformed } {
                 (seen.contains("Expiration/ExpiredObjectDeleteMarker") && (rule.days>0 || rule.date.is_some())) {
                 fail std.Malformed { at: 0 }
             }
+            rule.varies_by_class=varies_by_class
             rules.push(move rule)
             rule = Expiry {}
             seen = Set.new<str>()
@@ -163,16 +165,34 @@ fn lifecycle_ids(doc: str, fields: Vec<Element>, ids: Set<str>) -> str fails { s
     out
 }
 
+// Keep the header and XML in one atomic file. Plain XML is the original
+// 128 KiB default. A valid XML request cannot start with the mode line.
+fn lifecycle_document(path: str) -> (str,str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let stored=std.sys.Fs.read_text(path)?
+    let marker="varies_by_storage_class\n"
+    if stored.starts_with(marker) {
+        return (stored[marker.len()..stored.len()].clone(),"varies_by_storage_class")
+    }
+    (move stored,"all_storage_classes_128K")
+}
+
+fn stored_expiry_rules(path: str) -> Vec<Expiry> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let (doc,mode)=lifecycle_document(path)?
+    expiry_rules(elements(doc,"LifecycleConfiguration")?,mode=="varies_by_storage_class")?
+}
+
 fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed } {
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404, "NoSuchBucket") }
     let path = "$dir/.lifecycle"
     if req.method() == .Get {
         if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchLifecycleConfiguration") }
-        return xml(std.sys.Fs.read_text(path)?).with_header("x-amz-transition-default-minimum-object-size","all_storage_classes_128K")
+        let (doc,mode)=lifecycle_document(path)?
+        return xml(doc).with_header("x-amz-transition-default-minimum-object-size",mode)
     }
     if req.method() == .Put {
-        if (req.header("x-amz-transition-default-minimum-object-size") ?? "all_storage_classes_128K")!="all_storage_classes_128K" {
+        let mode=req.header("x-amz-transition-default-minimum-object-size") ?? "all_storage_classes_128K"
+        if mode!="all_storage_classes_128K" && mode!="varies_by_storage_class" {
             return error_response(400,"InvalidArgument")
         }
         let .Some(fields) = (try elements(req.body_bytes(),"LifecycleConfiguration")).ok()
@@ -192,9 +212,10 @@ fn lifecycle(req: http.Request, dir: str) -> http.Response needs { std.sys.Env, 
         if (try expiry_rules(fields)).is_err() { return error_response(400, "InvalidRequest") }
         let doc=lifecycle_ids(std.text.from_utf8_slice(req.body_bytes())?,fields,ids)?
         if doc.len()>65536 { return error_response(400,"InvalidRequest") }
+        if mode=="varies_by_storage_class" { doc="$mode\n$doc" }
         raft_write(dir,".lifecycle",doc)?
         changed(path)?
-        return http.Response.empty(200).with_header("x-amz-transition-default-minimum-object-size","all_storage_classes_128K")
+        return http.Response.empty(200).with_header("x-amz-transition-default-minimum-object-size",mode)
     } else if req.method() == .Delete {
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
     } else { return error_response(405, "MethodNotAllowed") }
@@ -224,7 +245,7 @@ fn expiration_header(dir: str, meta: Metadata) -> str needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed } {
     let path = "$dir/.lifecycle"
     if meta.deleted || !std.sys.Fs.exists(path)? { return "" }
-    let rules = expiry_rules(elements(std.sys.Fs.read_text(path)?,"LifecycleConfiguration")?)?
+    let rules = stored_expiry_rules(path)?
     let created = std.time.parse_rfc3339(meta.modified)?.ns / 86400000000000
     let first = std.i64.MAX
     let id = ""
@@ -345,7 +366,7 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleS
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let today = std.sys.Clock.wall().ns / 86400000000000
-    let rules = expiry_rules(elements(std.sys.Fs.read_text("$dir/.lifecycle")?,"LifecycleConfiguration")?)?
+    let rules = stored_expiry_rules("$dir/.lifecycle")?
     let prune = false
     for rule in rules {
         if !rule.enabled { continue }
