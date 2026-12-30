@@ -162,8 +162,10 @@ fn post_upload(req: http.Request, dir: str, bucket: str, mut transfer: Transfer)
     if !assign_storage_class(dir,form.fields.lookup("x-amz-storage-class"),mut meta)? { return error_response(400,"InvalidStorageClass") }
     let out = new_stage(transfer.stage)?
     defer close_file(move out)
-    write_payload(out, data)?
-    finish_payload(out)?
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    write_payload(out,mut writer,data)?
+    emit_record(out,mut writer)?
     let result = publish(transfer.stage, object_path(dir, key), meta)?
     if result.status != 200 { return result }
     created_notice(mut transfer,"Post",meta,result)

@@ -42,25 +42,24 @@ int ko_link(const char *src, size_t sn, const char *dst, size_t dn) {
 
 void ko_private_files(void) { umask(0077); }
 
-ssize_t ko_payload_read(int, uint64_t, unsigned char *, size_t);
-// OpenSSL supplies incremental MD5 for S3 ETags. Blood's MD5 is one-shot.
-int ko_md5(int fd, uint64_t offset, uint64_t length, unsigned char *out, size_t capacity) {
-    if (capacity != 16) return 0;
-    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
-    if (!ctx) return 0;
-    unsigned char buf[32768];
-    int ok = EVP_DigestInit_ex(ctx, EVP_md5(), NULL);
-    while (ok && length) {
-        ssize_t n = ko_payload_read(fd, offset, buf, length < sizeof buf ? length : sizeof buf);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) { ok = 0; break; }
-        ok = EVP_DigestUpdate(ctx, buf, n);
-        offset += n;
-        length -= n;
-    }
-    if (ok) ok = EVP_DigestFinal_ex(ctx, out, NULL);
-    EVP_MD_CTX_free(ctx);
-    return ok;
+// One incremental ETag digest per synchronous worker.
+static _Thread_local EVP_MD_CTX *md5;
+void ko_md5_close(void) {
+    EVP_MD_CTX_free(md5);
+    md5 = NULL;
+}
+int ko_md5_begin(void) {
+    if (md5) return 0;
+    md5 = EVP_MD_CTX_new();
+    if (md5 && EVP_DigestInit_ex(md5, EVP_md5(), NULL)) return 1;
+    ko_md5_close();
+    return 0;
+}
+int ko_md5_update(const unsigned char *data, size_t len) {
+    return md5 && EVP_DigestUpdate(md5, data, len);
+}
+int ko_md5_finish(unsigned char *out, size_t len) {
+    return md5 && len == 16 && EVP_DigestFinal_ex(md5, out, NULL);
 }
 
 static volatile sig_atomic_t stopping;
