@@ -172,38 +172,11 @@ static int exact(SSL *s, void *buf, size_t n, int writing) {
     }
     return 1;
 }
-int ko_frame(int slot, const void *data, size_t n) {
-    uint32_t length = htonl(n);
-    return n <= UINT32_MAX && exact(channels[slot], &length, 4, 1) &&
-           exact(channels[slot], (void *)data, n, 1);
+int ko_peer_write(int slot, const void *data, size_t n) {
+    return slot >= 0 && slot < 3 && channels[slot] && exact(channels[slot], (void *)data, n, 1);
 }
-int ko_unframe(int slot, void *data, size_t cap) {
-    uint32_t n;
-    if (!exact(channels[slot], &n, 4, 0))
-        return -1;
-    n = ntohl(n);
-    return n && n <= cap && exact(channels[slot], data, n, 0) ? (int)n : -1;
-}
-int ko_pipe_file(int slot, int fd, uint64_t len, int sending) {
-    unsigned char data[131072];
-    while (len) {
-        size_t n = len < sizeof data ? len : sizeof data;
-        if (!sending && !exact(channels[slot], data, n, 0))
-            return 0;
-        size_t pos = 0;
-        while (pos < n) {
-            ssize_t done = sending ? read(fd, data + pos, n - pos) : write(fd, data + pos, n - pos);
-            if (done < 0 && errno == EINTR)
-                continue;
-            if (done <= 0)
-                return 0;
-            pos += done;
-        }
-        if (sending && !exact(channels[slot], data, n, 1))
-            return 0;
-        len -= n;
-    }
-    return 1;
+int ko_peer_read(int slot, void *data, size_t n) {
+    return slot >= 0 && slot < 3 && channels[slot] && exact(channels[slot], data, n, 0);
 }
 
 // Transparent TCP/TLS relay. Never parse or re-encode signed S3 requests.

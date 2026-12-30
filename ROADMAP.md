@@ -194,9 +194,14 @@ tag identifies a build; production readiness requires the checks below.
   1,000-key HA test recovered interrupted replay and publication. The VM
   test recovered 125 versions and a delete marker. KinD restored commit
   359 on fresh volumes. The executable no longer links `libsqlite3`.
-- [ ] Inventory the five C files (`channel`, `native`, `storage_crypto`,
-  `tls`, `transport`). Move application logic into Blood with parity tests.
-  Document remaining OS and library calls; use maintained crypto libraries.
+- [x] [Inventory the five C files](website/guides/development.md#native-dependencies-on-main)
+  and move [Raft framing and file streaming](peer_stream.blood) to Blood on
+  `main`. Mixed quorums with `0802350` accepted writes in both directions
+  and converged at commit 7. Tests covered empty objects, a 128 KiB file
+  boundary and a 5 MiB + 17 byte payload. KinD restored commit 359 and
+  the power-loss test recovered all 125 versions and the delete marker.
+- [ ] Move remaining application logic in the C bindings into Blood with
+  parity tests. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.
   Publish the largest verified sizes and measured resource usage.
 

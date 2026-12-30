@@ -24,7 +24,7 @@ fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.S
     let reply = {
         defer Native.hangup(1)
         let request = Rpc { op:"backup",term:state.term }
-        if Native.frame(1,std.json.encode(request))!=1 { fail std.sys.io(.Invalid,"backup barrier") }
+        if !send_message(1,std.json.encode(request)) { fail std.sys.io(.Invalid,"backup barrier") }
         std.json.decode<Answer>(message(1))?
     }
     if !reply.ok || reply.term!=state.term || reply.commit==0 || reply.base>reply.commit {

@@ -1,0 +1,60 @@
+namespace kooler
+
+// RPCs and file descriptors use a four-byte network-order length.
+// File bytes follow the descriptor directly, without another frame.
+fn frame_length(header: [u8;4]) -> u64 {
+    let n=0u64
+    for byte in header { n=n*256+byte.to_u64() }
+    if n>4096 { return 0 }
+    n
+}
+
+fn send_message(slot: i32, body: str) -> bool needs { Native } {
+    if body.is_empty() || body.len()>4096 { return false }
+    let header=std.bytes.Bytes.new()
+    header.push_u32_be(body.len().to_u32())
+    Native.peer_write(slot,header.view_of())==1 && Native.peer_write(slot,body)==1
+}
+
+fn message(slot: i32) -> str needs { Native } {
+    let header: [u8;4]=[0;4]
+    if Native.peer_read(slot,mut header)!=1 { return "" }
+    let n=frame_length(header)
+    let buf: [u8;4096]=[0;4096]
+    if n==0 || Native.peer_read(slot,mut buf[0..n])!=1 { return "" }
+    std.text.from_utf8_slice(buf[0..n]) ?? ""
+}
+
+// Copy raw on-disk bytes, including encrypted headers and authentication tags.
+fn send_log_file(slot: i32, fd: std.os.Fd, size: u64) -> bool needs { Native, std.sys.Fs } {
+    let buf=std.bytes.Bytes.with_capacity(std.num.min(size,131072))
+    let at=0u64
+    while at<size {
+        buf.clear()
+        let n=std.sys.Fs.read_at(fd,at,std.num.min(size-at,131072),mut buf) ?? 0
+        if n==0 || Native.peer_write(slot,buf.view_of())!=1 { return false }
+        at+=n
+    }
+    true
+}
+
+fn receive_log_file(fd: std.os.Fd, size: u64) -> bool needs { Native, std.sys.Fs } {
+    let buf: [u8;131072]=[0;131072]
+    let left=size
+    while left>0 {
+        let n=std.num.min(left,131072)
+        if Native.peer_read(0,mut buf[0..n])!=1 { return false }
+        if (try std.sys.Fs.write_all(fd,buf[0..n])) is .Err(_) { return false }
+        left-=n
+    }
+    true
+}
+
+test "Raft frames accept network-order lengths up to 4096 bytes" {
+    assert frame_length([0,0,0,1])==1
+    assert frame_length([0,0,1,2])==258
+    assert frame_length([0,0,16,0])==4096
+    assert frame_length([0,0,0,0])==0
+    assert frame_length([0,0,16,1])==0
+    assert frame_length([255,255,255,255])==0
+}

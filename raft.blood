@@ -40,13 +40,6 @@ struct Answer {
     checkpoint: bool = false
 }
 
-fn message(slot: i32) -> str needs { Native } {
-    let buf: [u8;4096] = [0;4096]
-    let n = Native.unframe(slot,mut buf)
-    if n < 1 { return "" }
-    std.text.from_utf8_slice(buf[0..n.to_u64()]) ?? ""
-}
-
 fn reset_timer(mut voter: Voter) needs { Native } fails { std.sys.IoError } {
     let bytes: [u8;16] = [0;16]
     if Native.version(mut bytes) != 1 { fail std.sys.io(.Invalid,"election jitter") }
@@ -113,7 +106,7 @@ fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native,
             let fd = std.sys.Fs.open("/data/.raft/tmp/$i",.ReadWriteCreateNew)?
             defer close_file(move fd)
             let start = if profile { Native.millis() } else { 0u64 }
-            if Native.pipe_file(0,fd.borrow().raw_fd(),file.size,0)!=1 { return false }
+            if !receive_log_file(fd,file.size) { return false }
             let received = if profile { Native.millis() } else { 0u64 }
             std.sys.Fs.sync(fd,.Stable)?
             if profile {
@@ -189,7 +182,7 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
             let ready = Answer { term: voter.disk.term, want: req.index }
             // The preceding term was checked against local disk above.
             let previous = term_source(voter.disk,req)
-            if Native.frame(0,std.json.encode(ready))!=1 || !receive_entry(req,voter.profile,previous)? { return no }
+            if !send_message(0,std.json.encode(ready)) || !receive_entry(req,voter.profile,previous)? { return no }
             voter.disk.last = req.index
             if snapshot {
                 voter.disk.base = req.index
@@ -217,16 +210,16 @@ fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Ans
     let no = Answer { term: 0 }
     if Native.dial(host,9001,600,slot)!=1 { return no }
     defer Native.hangup(slot)
-    if Native.frame(slot,std.json.encode(req))!=1 { return no }
+    if !send_message(slot,std.json.encode(req)) { return no }
     let first = std.json.decode<Answer>(message(slot)) ?? no
     if first.term!=req.term || first.ok || first.want!=req.index || dir.is_empty() { return first }
     for i in 0..entry.files.len() {
         let file = entry.files[i]
-        if Native.frame(slot,std.json.encode(file))!=1 { return no }
+        if !send_message(slot,std.json.encode(file)) { return no }
         if !file.removed {
             let fd = std.sys.Fs.open("$dir/$i",.ReadNonBlockNoFollow)?
             defer close_file(move fd)
-            if Native.pipe_file(slot,fd.borrow().raw_fd(),file.size,1)!=1 { return no }
+            if !send_log_file(slot,fd,file.size) { return no }
         }
     }
     std.json.decode<Answer>(message(slot)) ?? no

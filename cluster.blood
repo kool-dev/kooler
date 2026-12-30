@@ -8,7 +8,7 @@ fn barrier(op: str) -> bool needs { Native, std.sys.Env } {
     let term = epoch()
     if term == 0 || Native.dial("127.0.0.1",9001,120000,1)!=1 { return false }
     defer Native.hangup(1)
-    if Native.frame(1,std.json.encode(Rpc { op: op.clone(),term }))!=1 { return false }
+    if !send_message(1,std.json.encode(Rpc { op: op.clone(),term })) { return false }
     let reply = std.json.decode<Answer>(message(1)) ?? Answer { term:0 }
     reply.ok && reply.term == term
 }
@@ -231,7 +231,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         defer Native.hangup(0)
         let .Some(req) = (try std.json.decode<Rpc>(message(0))).ok() else { continue }
         let reply = serve_command(mut voter,req)?
-        let _ = Native.frame(0,std.json.encode(reply))
+        let _ = send_message(0,std.json.encode(reply))
     }
     Native.reap(voter.backend)
 }

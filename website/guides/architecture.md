@@ -125,6 +125,13 @@ voters over mutual TLS. A successful write requires a majority: the leader
 and at least one follower. Reads also require quorum confirmation, so an
 isolated former leader can't serve a stale copy of the photo.
 
+On `main`, [Blood](peer_stream.blood) reads and writes the Raft wire
+format. A four-byte big-endian length precedes each JSON message, which
+can contain up to 4,096 bytes. A file descriptor message gives the exact
+number of file bytes that follow. Voters transfer those bytes in chunks
+of up to 128 KiB, preserving encrypted headers and authentication tags.
+The receiver syncs each file before accepting the entry.
+
 On `main`, a candidate asks the voter that granted its pre-vote for the
 first binding vote. This avoids a second wait on a paused leader while the
 other voter is ready to answer. If the ballot times out, the candidate
