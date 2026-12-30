@@ -19,7 +19,7 @@ and failure testing continues throughout.
 | --- | --- | --- |
 | 1. Practical S3 compatibility | v0.11.0 | Exercise versioned reads, copies and multipart retries with signed clients after standalone restart and encrypted HA failover. Verify all three native archives. |
 | 2. Storage and replication efficiency | v0.12.0 | Start chunk transfer before upload completion. Compare lock time, p95 latency and transferred bytes with the [baseline](benchmarks/README.md). Beat the 514.6 MiB cold recovery peak across three voters on the same million-key workload. |
-| 2. [Physical storage tiering](#physical-storage-tiering) | Future, unscheduled | Move inactive versions from SSD to HDD and restore them safely. Qualify local tiers in standalone and HA before adding a remote S3 archive. |
+| 2. [Physical storage tiering](#physical-storage-tiering) | Future, unscheduled | Move inactive versions from SSD to HDD and restore them safely. Qualify local tiers and [separate Helm PVCs](#helm-deployment-for-local-tiers) in standalone and HA before adding a remote S3 archive. |
 | 3. Move remaining application logic into Blood | Each release | Review the four native files (378 lines at the macOS port) against each Blood upgrade. Require process crash, shutdown, TLS and encrypted recovery tests for replacements. Keep maintained cryptographic libraries. |
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
@@ -579,7 +579,25 @@ HDD automatically and restore them without changing the application's S3 keys.
   repair, backup, restore and voter replacement across leader loss mid-move.
   Preserve quorum durability even when voters finish moving at different times.
 
-**Remote archive after local tiers.**
+#### Helm deployment for local tiers
+
+The [current chart](deploy/kooler/README.md) creates one data PVC per pod.
+Keep existing single-volume installs working without a values change.
+
+- [ ] Add opt-in hot and cold `volumeClaimTemplates` to the StatefulSet.
+  Give each tier its own size and `storageClassName`. Document an example
+  with `1Ti` of SSD and `8Ti` of HDD **per pod**. Keep the backup claim
+  separate. Reject shared writable data claims across voters.
+- [ ] Test `helm template` and live installs for standalone (two data PVCs)
+  and three-voter HA (six data PVCs). Verify both volumes can attach on the
+  same node, including topology-aware provisioning and pod rescheduling.
+  Refuse writes if a configured mount is missing. Alert on free space per PVC.
+- [ ] Rehearse migration from one PVC using a verified backup. Account for
+  immutable StatefulSet claim templates. Document claim retention, expansion,
+  rollback and replacement of either disk. Verify object versions and usage
+  after a Helm upgrade, pod restart and HA leader loss.
+
+#### Remote archive after local tiers
 
 - [ ] Add an optional S3-compatible archive destination. Verify encrypted
   transfers and checksums before reclaiming local bytes. Persist asynchronous
