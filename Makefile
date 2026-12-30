@@ -11,6 +11,7 @@ test: build
 	blood test
 	blood lint
 	uv run --with boto3 python tests/http_security_test.py
+	uv run --with boto3 python tests/storage_tamper_test.py
 	uv run --with botocore==1.45.9 python tests/compatibility_test.py
 	uv run --with boto3 python tests/s3.py
 	uv run --with boto3 python tests/buckets_test.py
