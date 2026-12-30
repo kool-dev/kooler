@@ -56,7 +56,7 @@ def state(pod):
 def gateway_continue(s3):
     item = {"Bucket": "empty-bucket", "Key": "gateway/a + b"}
     url = urllib.parse.urlsplit(s3.generate_presigned_url("put_object", Params=item))
-    body = os.urandom(2 * 1024 * 1024 + 17)
+    body = os.urandom(4 * 1024 * 1024 + 17)
     with (
         socket.create_connection((url.hostname, url.port), timeout=10) as conn,
         conn.makefile("rb") as reply,
@@ -69,9 +69,15 @@ def gateway_continue(s3):
         assert reply.readline() == b"\r\n"
         conn.sendall(body)
         assert reply.readline().startswith(b"HTTP/1.1 200 ")
+    # A fully flushed stage must still pass the conditional write check.
+    try:
+        s3.put_object(**item, Body=body[:-17], IfNoneMatch="*")
+        raise AssertionError("conditional overwrite replaced the original")
+    except ClientError as error:
+        assert error.response["Error"]["Code"] == "PreconditionFailed", error
     assert s3.get_object(**item)["Body"].read() == body
     s3.delete_object(**item)
-    print("Follower forwarded 100 Continue and a signed 2 MiB + 17 byte round trip")
+    print("Signed 4 MiB + 17 byte PUT, 100 Continue and conditional refusal passed")
 
 
 @contextmanager

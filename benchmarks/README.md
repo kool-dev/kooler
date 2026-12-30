@@ -36,14 +36,18 @@ at commit 44. Each result below is the median of six trials at 16 MiB.
 | --- | ---: | ---: | ---: | ---: |
 | C gateway (`06397ea`) | 52.66 | 504.76 | 141.15 | 1,270.38 |
 | Blood gateway (`21005b4`) | 70.32 | 483.73 | 144.72 | 1,270.34 |
-| Blood gateway with shared TLS configuration and smaller pages (`main`) | 49.98 | 546.53 | 133.25 | 1,204.55 |
+| Blood gateway with shared TLS configuration and smaller pages (`9f7e13e`) | 49.98 | 546.53 | 133.25 | 1,204.55 |
 
 Peak anonymous memory includes all three voters. The host's transparent
 huge page policy was `always`. During PUTs, median peak `anon_thp` across
-the cluster fell from 30 MiB on `21005b4` to 14 MiB on `main`. This is
+the cluster fell from 30 MiB on `21005b4` to 14 MiB on `9f7e13e`. This is
 part of the anonymous memory total. Savings will vary with kernel policy
 and page availability. The new build used less memory and uploaded more
 slowly than `21005b4` in every round.
+
+The [follow-up upload trials](ha-writes.md#large-uploads-and-follower-replay)
+compare both Blood builds with the staging and follower replay changes
+on `main`.
 
 ## HA recovery with one million keys
 

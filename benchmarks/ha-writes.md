@@ -117,3 +117,41 @@ the leader during a 128 MiB overwrite. The two followers had staged
 75,235,328 and 65,929,216 bytes. The new leader returned the previous
 committed version, accepted a replacement and served the same two versions
 through all three routes. The interrupted writer received no success.
+
+## Large uploads and follower replay
+
+On `main`, HA workers flush verified uploads of at least 4 MiB before
+they take the publication lock. Followers group committed changes for
+local replay and update up to 256 object rows per SQLite transaction.
+Raft acknowledgements still require durable data on a majority.
+
+Both diagnostic runs included bucket creation and warm-up:
+
+```sh
+uv run --with boto3 python tests/benchmark.py --mode ha --requests 20 --trials 1 --sizes 16 --profile
+```
+
+Compared with `9f7e13e`,
+mean lock wait fell from 232.8 to 164.3 ms and local request handling
+under lock fell from 26.5 to 9.7 ms. Mean staging time rose from 56.3 to
+91.4 ms, including 18.6 ms in `put.preflush`. The early flush alone
+shortened lock waits but didn't improve median throughput in six rounds.
+
+For the [throughput comparison](ha-replay-interleaved.jsonl), we disabled
+profiling and rotated the order of three builds over six rounds. Each
+trial used fresh volumes, four workers per pool, four concurrent clients
+and 20 requests per operation at each size. All 18 clusters converged at
+commit 44. The table gives medians for 16 MiB objects. `local` in the
+results identifies the new build.
+
+| Build | PUT MiB/s | PUT p95 ms | GET MiB/s | PUT peak anonymous MiB | PUT peak total MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `21005b4` | 141.08 | 483.77 | 1,115.59 | 67.56 | 1,145.53 |
+| `9f7e13e` | 137.13 | 498.59 | 971.11 | 48.18 | 1,123.48 |
+| `main` | 155.91 | 432.51 | 1,163.77 | 49.38 | 1,124.51 |
+
+The new build uploaded faster than both earlier builds in all six rounds.
+Median peak anonymous memory across three voters rose 1.20 MiB from
+`9f7e13e`, including a 1 MiB increase in median peak anonymous huge pages.
+These local Docker trials share one disk. Measure again on your own
+volumes, especially for workloads with one writer or slow syncs.

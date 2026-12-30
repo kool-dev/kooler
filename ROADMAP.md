@@ -223,9 +223,13 @@ tag identifies a build; production readiness requires the checks below.
   PUTs fell from 70.32 MiB on `21005b4` to 49.98 MiB. KinD verified leader
   failover, 23 acknowledged versions after a 30-second partition and
   encrypted restore at commit 360.
-- [ ] Recover HA throughput without losing the memory savings. On the same
-  host, median 16 MiB PUT throughput fell from 144.72 to 133.25 MiB/s
-  and GET throughput fell from 1,270.34 to 1,204.55 MiB/s.
+- [x] Recover HA upload throughput on `main`. In six [interleaved rounds](benchmarks/ha-writes.md#large-uploads-and-follower-replay),
+  16 MiB PUT throughput rose from 137.13 MiB/s on `9f7e13e` to 155.91 MiB/s.
+  Median peak anonymous memory across three voters was 49.38 MiB, up
+  1.20 MiB from `9f7e13e` and down 18.18 MiB from `21005b4`. KinD verified
+  conditional refusal after staging, interrupted 128 MiB replication and
+  encrypted restore at commit 362. Interrupted replay rebuilt the catalog
+  and quota. The encrypted VM recovered 125 versions and a delete marker.
 - [ ] Move remaining application logic in the C bindings into Blood with
   parity tests. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.
