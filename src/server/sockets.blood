@@ -70,13 +70,57 @@ fn channel_exact(slot: i32, mut data: [u8]) -> bool needs { Native } {
 @derive(Copy)
 enum RelayExit { Closed, Unavailable }
 
-// Never replay a request across terms. Demotion can kill the backend
-// while it is checking quorum. Only an untouched response can become a
-// gateway 503: even a partial header or 100 Continue belongs to the backend.
+fn continue_response() -> str { "HTTP/1.1 100 Continue\r\n\r\n" }
+
+// The backend emits at most one interim response. TLS may split it or
+// deliver the start of the final response in the same read. Only an exact,
+// complete interim response leaves room for a gateway-generated status.
+@derive(Copy)
+struct RelayReply {
+    matched: u64 = 0
+    final: bool = false
+}
+
+fn forwarded(mut reply: RelayReply, data: [u8]) {
+    if reply.final { return }
+    let marker=continue_response()
+    let bytes: [u8]=marker
+    if data.len>bytes.len-reply.matched { reply.final=true; return }
+    for i in 0..data.len {
+        if data[i]!=bytes[reply.matched] { reply.final=true; return }
+        reply.matched+=1
+    }
+}
+
+fn backend_loss(reply: RelayReply) -> RelayExit {
+    if !reply.final && (reply.matched==0 || reply.matched==continue_response().len()) { return .Unavailable }
+    .Closed
+}
+
+// Send FIN before closing a rejected upload. Closing with unread input
+// can reset TCP and discard the error in a forwarding proxy. Bound both
+// time and bytes, even if the client keeps writing after the 503.
+fn finish_rejection(client: std.os.Fd) needs { Native, std.sys.Net } {
+    std.sys.Net.shutdown_write(client) ?? { return }
+    std.sys.Net.set_nonblocking(client,true) ?? { return }
+    let deadline=Native.millis()+50
+    let remaining=1048576u64
+    let buf=std.bytes.Bytes.new()
+    while remaining>0 {
+        let now=Native.millis()
+        if now>=deadline || Native.readable(client.borrow().raw_fd(),(deadline-now).to_i32())<=0 { return }
+        buf.clear()
+        let n=std.sys.Net.recv_upto(client,mut buf,std.num.min(remaining,16384)) ?? 0
+        if n==0 { return }
+        remaining-=n
+    }
+}
+
+// Never replay a request across terms, even after an interim response.
 fn relay(client: std.os.Fd, leader: std.os.Fd, move request: std.bytes.Bytes) -> RelayExit
     needs { Native, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     if !channel_send(1,request.view_of()) { return .Unavailable }
-    let on_loss=RelayExit.Unavailable
+    let reply=RelayReply {}
     let poll=std.sys.Poll.open()?
     defer { let _=try std.sys.Poll.close(mut poll) }
     std.sys.Poll.register_fd(mut poll,client.borrow(),std.sys.Token { raw:1 },std.sys.Interest.of(.Readable))?
@@ -90,7 +134,7 @@ fn relay(client: std.os.Fd, leader: std.os.Fd, move request: std.bytes.Bytes) ->
         let wait=if download { 0u64 } else { 120000000000u64 }
         events.clear()
         let count=std.sys.Poll.wait(mut poll,mut events,.Some(wait))?
-        if count==0 && !download { return on_loss }
+        if count==0 && !download { return backend_loss(reply) }
         for ev in events {
             if ev.token.raw==1 { upload=true }
             if ev.token.raw==2 { download=true }
@@ -98,14 +142,14 @@ fn relay(client: std.os.Fd, leader: std.os.Fd, move request: std.bytes.Bytes) ->
         // Give early rejections and 100 Continue priority over more input.
         if download {
             let n=Native.channel_read(1,mut response)
-            if n<=0 { return on_loss }
+            if n<=0 { return backend_loss(reply) }
             std.sys.Net.send(client,response[0..n.to_u64()])?
-            on_loss=.Closed
+            forwarded(mut reply,response[0..n.to_u64()])
         }
         if upload {
             request.clear()
             if std.sys.Net.recv_upto(client,mut request,65536)?==0 { return .Closed }
-            if !channel_send(1,request.view_of()) { return on_loss }
+            if !channel_send(1,request.view_of()) { return backend_loss(reply) }
         }
     }
 }

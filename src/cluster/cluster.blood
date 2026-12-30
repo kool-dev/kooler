@@ -282,6 +282,8 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env
                 if result is .Closed { continue }
             }
         }
-        send_reply(peer,error_response(503,"ServiceUnavailable"),false) ?? ()
+        if (try send_reply(peer,error_response(503,"ServiceUnavailable"),false)).is_ok() {
+            finish_rejection(peer)
+        }
     }
 }

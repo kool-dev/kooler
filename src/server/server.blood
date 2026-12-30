@@ -283,7 +283,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
         if remaining > limit*2+65536 { return 413 }
         conn.at = end
     } else if conn.begin_body_stream(config, req.head, end, 0) is .Refused { status } { return status }
-    if req.head.expect_continue { send_bytes(peer, "HTTP/1.1 100 Continue\r\n\r\n")? }
+    if req.head.expect_continue { send_bytes(peer, continue_response())? }
     let sha = std.crypto.Sha256.new()
     let decoder = Decoder {}
     let decoded = std.bytes.Bytes.new()

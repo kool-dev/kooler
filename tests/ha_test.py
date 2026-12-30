@@ -738,8 +738,42 @@ def pending_scrape(client):
         yield conn
 
 
-def sustained_partition():
-    item = {"Bucket": bucket, "Key": "partition-history"}
+@contextmanager
+def minority_upload(client, item, *, expect_continue):
+    url = urllib.parse.urlsplit(
+        client.generate_presigned_url("put_object", Params=item)
+    )
+    size = 128 * 1024
+    with socket.create_connection((url.hostname, url.port), timeout=20) as conn:
+        head = (
+            f"PUT {url.path}?{url.query} HTTP/1.1\r\nHost: {url.netloc}\r\n"
+            f"Content-Length: {size}\r\n"
+        )
+        if expect_continue:
+            # Hold a real upload across demotion. Reading the interim reply
+            # proves the old leader accepted the headers before isolation.
+            conn.sendall((head + "Expect: 100-continue\r\n\r\n").encode())
+            with conn.makefile("rb", buffering=0) as reply:
+                assert reply.readline() == b"HTTP/1.1 100 Continue\r\n"
+                assert reply.readline() == b"\r\n"
+            conn.sendall(b"partial")
+        else:
+            # More than one gateway buffer. A reset can also kill kubectl's
+            # port-forward process and break subsequent requests.
+            conn.sendall((head + "\r\n").encode() + bytes(size))
+        yield conn
+
+
+def check_unavailable(conn):
+    with http.client.HTTPResponse(conn) as response:
+        response.begin()
+        assert response.status == 503, response.status
+        assert b"<Code>ServiceUnavailable</Code>" in response.read()
+    assert conn.recv(1) == b""
+
+
+def sustained_partition(round_id):
+    item = {"Bucket": bucket, "Key": f"partition-history-{round_id:03}"}
     acknowledged = {}
 
     def write(client):
@@ -756,6 +790,7 @@ def sustained_partition():
         connect(isolated) as minority,
         connect(other) as majority,
         pending_scrape(minority) as pending,
+        minority_upload(minority, item, expect_continue=True) as upload,
         partition(isolated),
     ):
         cut = state(isolated)["commit"]
@@ -765,6 +800,9 @@ def sustained_partition():
             response.begin()
             assert response.status == 503, response.status
             assert b"kooler_storage_" not in response.read()
+        check_unavailable(upload)
+        with minority_upload(minority, item, expect_continue=False) as eager:
+            check_unavailable(eager)
         try:
             metrics.scrape(minority, secret)
         except urllib.error.HTTPError as exc:
@@ -772,6 +810,7 @@ def sustained_partition():
         else:
             raise AssertionError("isolated voter exported storage usage")
         end = time.monotonic() + 30
+        rejected = 0
         while time.monotonic() < end:
             access_block.expect(
                 503,
@@ -783,6 +822,7 @@ def sustained_partition():
             access_block.expect(
                 503, "ServiceUnavailable", minority.delete_object, **item
             )
+            rejected += 1
             write(majority)
             time.sleep(1)
         assert len(acknowledged) >= 10
@@ -802,7 +842,8 @@ def sustained_partition():
         # The last overwrite has the same size, so both routes must agree.
         assert partition_usage(healed) == usage
     print(
-        f"30s partition {isolated} -> {successor}: pending and fresh minority scrapes returned 503, "
+        f"30s partition {isolated} -> {successor}: pending and eager PUTs, {rejected} SDK PUTs, "
+        f"{rejected} DELETEs and both minority scrapes returned 503; "
         f"minority stayed at commit {cut}; {len(acknowledged)} acknowledged versions and metrics verified after healing",
         flush=True,
     )
@@ -894,13 +935,16 @@ def replace_voter():
         "Fresh PVC elected leader; acknowledged writes before, during and after voter loss survived",
         flush=True,
     )
-    history = sustained_partition()
+    rounds = int(os.environ.get("KOOLER_PARTITION_ROUNDS", "1"))
+    assert 1 <= rounds <= 10
+    histories = [sustained_partition(i) for i in range(rounds)]
     scale(0)
     scale(3)
     kube("rollout", "status", "statefulset/storage", "--timeout=180s")
     with connect(target) as s3:
         ready(s3)
-        check_history(s3, *history)
+        for history in histories:
+            check_history(s3, *history)
         assert s3.get_object(**key_args)["Body"].read() == acknowledged
         assert (
             s3.get_object(Bucket=bucket, Key="after-replacement")["Body"].read()

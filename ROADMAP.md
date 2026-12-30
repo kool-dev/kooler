@@ -374,10 +374,16 @@ tag identifies a build; production readiness requires the checks below.
   `43d950c`. PUT p95 fell from 73.85 to 35.81 ms and p50 rose from
   23.00 to 26.07 ms. All 99 Blood tests passed. Four encrypted HA
   benchmark clusters converged at commit 28.
-- [ ] Investigate an intermittent connection close during the KinD
-  minority PUT check. The first run closed before the expected 503.
-  An isolated rerun held the minority at commit 303, verified 23
-  acknowledged versions after healing and restored encrypted commit 361.
+- [x] Return a final 503 after `100 Continue` on leader loss and drain
+  rejected uploads on `main`. On `1b4d523` a pending PUT ended at EOF
+  and 36 of 40 direct 128 KiB PUTs reset after the error. With the fix,
+  all 40 closed cleanly. Three [KinD partitions](tests/ha_test.py) held
+  minority commits at 304, 328 and 351. All 68 minority PUTs and 62
+  DELETEs returned 503. All 68 acknowledged versions survived healing
+  and a full cluster restart. Encrypted restore reached commit 409.
+- [ ] Investigate intermittent QEMU setup writes. One run returned 503
+  before the checkpoint disk limit was applied. An unchanged rerun
+  verified 250 versions and a delete marker at commit 258.
 - [ ] Review the remaining Linux process and shared-counter bindings as
   Blood adds OS support. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.

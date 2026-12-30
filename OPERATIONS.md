@@ -1345,6 +1345,16 @@ counts stall. To stop counting:
 aws s3api delete-bucket-metrics-configuration --bucket example --id images
 ```
 
+## Interrupted HA uploads
+
+On `main`, if the gateway loses the leader after `100 Continue` and
+before the final response, it returns `503 ServiceUnavailable`. The
+interim response only tells the client to send the body. A 503 or
+broken connection can leave the outcome uncertain. Once quorum returns,
+check the key and, for versioned buckets, list its versions before
+retrying. Compare the expected checksum and metadata. Repeating a
+successful PUT can create another version.
+
 ## Resumable HA transfers
 
 On `main`, upgrade all three voters before setting `KOOLER_HA_CHUNKS=1`

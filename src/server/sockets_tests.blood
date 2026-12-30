@@ -1,0 +1,27 @@
+namespace kooler
+
+test "gateway can send a final 503 after a complete 100 Continue at every TLS split" {
+    let marker="HTTP/1.1 100 Continue\r\n\r\n"
+    assert marker==continue_response()
+    for split in 0..marker.len()+1 {
+        let reply=RelayReply {}
+        assert backend_loss(reply) is .Unavailable
+        forwarded(mut reply,marker[0..split])
+        if split>0 && split<marker.len() { assert backend_loss(reply) is .Closed }
+        forwarded(mut reply,marker[split..marker.len()])
+        assert backend_loss(reply) is .Unavailable
+        forwarded(mut reply,"H")
+        assert backend_loss(reply) is .Closed
+    }
+}
+
+test "gateway never appends a 503 to partial or final backend output" {
+    let marker=continue_response()
+    for data in ["H","HTTP/1.1 200 OK\r\n\r\n","HTTP/1.1 101","${marker}H","$marker$marker","${marker}HTTP/1.1 403 Forbidden\r\n\r\n"] {
+        let reply=RelayReply {}
+        forwarded(mut reply,data)
+        assert backend_loss(reply) is .Closed
+        forwarded(mut reply,marker)
+        assert backend_loss(reply) is .Closed
+    }
+}

@@ -167,6 +167,9 @@ bindings handle process supervision, sockets, TLS and bounded file transfers.
 The same executable runs the gateway workers and the elected storage engine.
 The gateway resolves the leader for each new S3 request; HA closes client
 connections after each response. Standalone connections support keep-alive.
+On `main`, a gateway that loses the leader after a complete `100 Continue`
+can still send a final `503 ServiceUnavailable`. It never resubmits the
+upload. Once the final response starts, a disconnect ends the stream.
 
 The leader verifies a majority for reads. It serializes mutations, journals
 changed paths and streams their stored bytes directly to peers after local
@@ -412,6 +415,10 @@ the upload, checks minority read and write refusal, then verifies version
 history, metadata and tags after a rolling Helm upgrade. It also deletes a
 PVC, checks fencing and interrupted checkpoint recovery, forces the new
 voter to lead and checks acknowledged data after a full restart.
+On `main`, `KOOLER_PARTITION_ROUNDS` sets the number of 30-second
+partitions in `make ha-test` (1–10, default 1). Each round isolates
+the current leader during an upload, checks minority responses for
+HTTP 503 and verifies every acknowledged version after the network heals.
 
 `make chart-test` requires Helm, kubeconform and uv. `make kubernetes-test`
 also requires Docker, kind, kubectl and the build toolchain. It creates a

@@ -86,6 +86,7 @@ make js-test       # AWS SDK v3; needs Node 24+ and npm
 make console-test  # Playwright; needs Chromium on PATH or installed by Playwright
 make image
 make ha-test       # same image, disposable four-node kind cluster
+KOOLER_PARTITION_ROUNDS=3 make ha-test  # repeat the 30-second partition three times
 make power-test    # power loss and full disks in a disposable Linux guest
 python3 tests/docker_test.py
 uv run --with boto3 python tests/load.py --objects 10000

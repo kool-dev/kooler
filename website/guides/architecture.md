@@ -284,10 +284,16 @@ through the Service. Followers forward requests to the elected leader,
 which runs the same S3 handler as a standalone server.
 
 On `main`, the gateway looks up the leader when the first request bytes
-arrive. If the leader disconnects before replying, the gateway returns
-`503 ServiceUnavailable`. Once it has forwarded any response bytes,
-including `100 Continue`, it closes the interrupted connection. The
-gateway never replays a request on a new leader.
+arrive. If the leader disconnects before replying or after a complete
+`100 Continue`, the gateway returns `503 ServiceUnavailable`. A partial
+interim header or any part of a final response leaves no safe place for
+another status line. In those cases the gateway closes the connection.
+It never replays a request on a new leader.
+
+After sending its own 503, the gateway shuts down the write side of
+the socket and discards up to 1 MiB of incoming data for at most 50 ms.
+This lets the client or a forwarding proxy read the error before unread
+upload bytes can trigger a TCP reset.
 
 The [Blood gateway](src/server/sockets.blood) forwards signed bytes
 unchanged over mutual TLS. It watches both sockets so the client can
