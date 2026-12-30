@@ -1,13 +1,15 @@
 # Kooler development checklist
 
-Goal: one lightweight Blood server that works on a single Linux machine or
-as a highly available Kubernetes cluster. Keep standalone setup independent
-of cluster services. Protect acknowledged writes in both modes.
+Goal: a simple, lightweight S3 replacement with full S3 compatibility,
+written in Blood. Run one server on Linux or a highly available cluster
+on Kubernetes. Keep standalone setup independent of cluster services.
+Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
 requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
-**Next:** reduce the time large writes hold the publication lock, test
-prolonged partitions and qualify recovery on deployment storage.
+**Next:** close remaining gaps in [partial S3 operations](COMPATIBILITY.md),
+move more native bindings into Blood, reduce the time large writes hold
+the publication lock and qualify recovery on deployment storage.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -35,6 +37,12 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Add `INTELLIGENT_TIERING` as a lifecycle destination on `main`.
+  [Standalone maintenance](tests/transitions_test.py) verified current
+  and noncurrent versions, size limits and repeated scans. The [KinD
+  successor](tests/ha_test.py) moved an encrypted `STANDARD_IA` version
+  without changing its ID, checksum, tags or legal hold. The class
+  survived a full restart and encrypted restore at commit 375.
 - [x] Review the 61 partial operations in the pinned model: 11 bucket
   and listing operations, 12 object and multipart operations, 6 retention
   and lifecycle operations and 32 other SDK calls. Prioritize lifecycle

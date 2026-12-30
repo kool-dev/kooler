@@ -5,10 +5,11 @@ namespace kooler
 fn class_rank(name: str) -> u64 {
     match name {
         "STANDARD_IA" => 1,
-        "ONEZONE_IA" => 2,
-        "GLACIER_IR" => 3,
-        "GLACIER" => 4,
-        "DEEP_ARCHIVE" => 5,
+        "INTELLIGENT_TIERING" => 2,
+        "ONEZONE_IA" => 3,
+        "GLACIER_IR" => 4,
+        "GLACIER" => 5,
+        "DEEP_ARCHIVE" => 6,
         _ => 0,
     }
 }
@@ -51,7 +52,7 @@ fn transition_field(mut step: Transition, mut rule: Expiry, name: str, value: st
     } else if name=="Transition" || name=="NoncurrentVersionTransition" {
         step.archived=name=="NoncurrentVersionTransition"
         if !value.trim().is_empty() || step.target.is_empty() || step.date.is_some()==step.days.is_some() ||
-            (class_rank(step.target)<3 && (step.days ?? 30)<30) { fail std.Malformed { at:0 } }
+            ((step.target=="STANDARD_IA" || step.target=="ONEZONE_IA") && (step.days ?? 30)<30) { fail std.Malformed { at:0 } }
         for prior in rule.transitions {
             if prior.archived!=step.archived { continue }
             if prior.target==step.target || prior.date.is_some()!=step.date.is_some() { fail std.Malformed { at:0 } }
@@ -67,6 +68,7 @@ fn transition_field(mut step: Transition, mut rule: Expiry, name: str, value: st
 fn transition_target(meta: Metadata, rules: Vec<Expiry>, today: i64, since: i64, archived: bool, newer: u64) -> str {
     if meta.deleted { return "" }
     let current=storage_class(meta)
+    if current!="STANDARD" && class_rank(current)==0 { return "" }
     let target=current.clone()
     for rule in rules {
         if rule.transitions.is_empty() || !expiry_matches(rule,meta) { continue }

@@ -22,9 +22,16 @@ RULE = {
 }
 
 MODE_BUCKET = "transition-minimum"
+INTELLIGENT = "INTELLIGENT_TIERING"
+AUTO_RULE = {**RULE, "Transitions": [{"Date": PAST, "StorageClass": INTELLIGENT}]}
 VARIES = "varies_by_storage_class"
 DEFAULT = "all_storage_classes_128K"
-TARGETS = {"cold/": "GLACIER", "deep/": "DEEP_ARCHIVE", "instant/": "GLACIER_IR"}
+TARGETS = {
+    "cold/": "GLACIER",
+    "deep/": "DEEP_ARCHIVE",
+    "instant/": "GLACIER_IR",
+    "auto/": INTELLIGENT,
+}
 MODE_RULES = [
     {
         **RULE,
@@ -39,6 +46,8 @@ SMALL = {
     "deep/empty": "DEEP_ARCHIVE",
     "instant/small": "STANDARD",
     "instant/exact": "GLACIER_IR",
+    "auto/small": "STANDARD",
+    "auto/exact": INTELLIGENT,
 }
 
 
@@ -157,9 +166,9 @@ def prepare(s3):
     return before, saved
 
 
-def verify(s3, before):
+def verify(s3, before, tier="STANDARD_IA"):
     result = s3.get_object(**OBJ, ChecksumMode="ENABLED")
-    assert result["StorageClass"] == "STANDARD_IA"
+    assert result["StorageClass"] == tier
     for field in (
         "VersionId",
         "ETag",
@@ -176,7 +185,7 @@ def verify(s3, before):
         s3.get_object_attributes(**OBJ, ObjectAttributes=["StorageClass"])[
             "StorageClass"
         ]
-        == "STANDARD_IA"
+        == tier
     )
     for rows in (
         s3.list_objects(Bucket=BUCKET)["Contents"],
@@ -185,7 +194,7 @@ def verify(s3, before):
     ):
         assert len(rows) == 3
         assert {row["Key"]: row["StorageClass"] for row in rows} == {
-            OBJ["Key"]: "STANDARD_IA",
+            OBJ["Key"]: tier,
             "photos/small": "STANDARD",
             "outside": "STANDARD",
         }
@@ -249,12 +258,15 @@ def standalone():
             maintain(root, settings, 1)
             check(s3, [saved])
             verify(s3, before)
+            configure(s3, [AUTO_RULE])
+            maintain(root, settings, 1)
+            verify(s3, before, INTELLIGENT)
             maintain(root, settings, 0)
             s3.delete_bucket_lifecycle(Bucket=BUCKET)
             prepare_mode(s3)
             set_mode(s3, DEFAULT)
-            maintain(root, settings, 1)
-            for name in ("cold/small", "deep/empty", "instant/small"):
+            maintain(root, settings, 2)
+            for name in ("cold/small", "deep/empty", "instant/small", "auto/small"):
                 assert "StorageClass" not in s3.head_object(
                     Bucket=MODE_BUCKET, Key=name
                 )
@@ -275,7 +287,7 @@ def standalone():
             print(
                 "Encrypted transition modes: restart, 0/131071/131072 bytes, reset and deletion passed"
             )
-            verify(s3, before)
+            verify(s3, before, INTELLIGENT)
             s3.copy_object(Bucket=BUCKET, Key="new", CopySource=OBJ)
             assert "StorageClass" not in s3.head_object(Bucket=BUCKET, Key="new")
             configure(
@@ -366,6 +378,30 @@ def standalone():
                     obj.get("StorageClass", "STANDARD") == tier
                     and obj["Body"].read() == DATA[:5]
                 )
+            configure(
+                s3,
+                [
+                    {
+                        "ID": "noncurrent",
+                        "Filter": RULE["Filter"],
+                        "Status": "Enabled",
+                        "NoncurrentVersionTransitions": [
+                            {"NoncurrentDays": 1, "StorageClass": INTELLIGENT}
+                        ],
+                    }
+                ],
+            )
+            maintain(root, {}, 1)
+            maintain(root, {}, 0)
+            classes[2] = INTELLIGENT
+            rows = s3.list_object_versions(Bucket=BUCKET)["Versions"]
+            assert {row["VersionId"]: row["StorageClass"] for row in rows} == dict(
+                zip(versions, classes, strict=True)
+            )
+            assert s3.get_object(**OBJ, VersionId=versions[2])["Body"].read() == DATA
+    print(
+        "INTELLIGENT_TIERING: encrypted metadata, restart, noncurrent version and repeated scans passed"
+    )
     print(
         "Signed current and noncurrent transitions, size threshold, encryption, legal hold and restart passed"
     )

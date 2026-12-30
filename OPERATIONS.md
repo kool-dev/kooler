@@ -1128,17 +1128,24 @@ next version's creation. Set `NewerNoncurrentVersions` to keep the newest
 - On `main`, set `TransitionDefaultMinimumObjectSize` to
   `varies_by_storage_class` in `put_bucket_lifecycle_configuration` to
   let smaller versions move to `GLACIER` or `DEEP_ARCHIVE`. `GLACIER_IR`,
-  `STANDARD_IA` and `ONEZONE_IA` keep the 128 KiB minimum. A small version
-  can skip an IA transition and move directly to an archive class when
-  that step comes due. This applies to current and noncurrent versions.
+  `STANDARD_IA`, `INTELLIGENT_TIERING` and `ONEZONE_IA` keep the 128 KiB
+  minimum. A small version can skip an IA transition and move directly
+  to an archive class when that step comes due. This applies to current
+  and noncurrent versions.
 - Each PUT replaces the mode along with the rules. Omitting the setting
   restores `all_storage_classes_128K`. The PUT and GET responses report
   the mode in `x-amz-transition-default-minimum-object-size`. Upgrade all
   voters and maintenance processes before using the new mode.
-- Rules advance from `STANDARD` or `INTELLIGENT_TIERING` through `STANDARD_IA`,
-  `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and `DEEP_ARCHIVE`. You can skip classes.
-  Both IA classes require at least
-  30 days for day-based rules. The furthest eligible class wins.
+- On `main`, rules advance from `STANDARD` through `STANDARD_IA`,
+  `INTELLIGENT_TIERING`, `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and
+  `DEEP_ARCHIVE`. You can skip classes. A rule targeting `STANDARD_IA`
+  now leaves `INTELLIGENT_TIERING` versions in place.
+  Use `INTELLIGENT_TIERING` for current or noncurrent versions. This
+  changes the local class and preserves the payload, tags and lock settings.
+  Kooler does not monitor access frequency or automatically move objects
+  between access tiers.
+- Both IA classes require at least 30 days for day-based rules. The
+  furthest eligible class wins.
 - Removing a rule leaves existing classes in place. To change one manually,
   copy the object with the desired storage class. Copies use the destination
   bucket's default when you omit the class.

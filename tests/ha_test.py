@@ -571,6 +571,16 @@ def lifecycle_failover():
                 "Encrypted lifecycle And transition and generated ID survived failover",
                 flush=True,
             )
+            tiers.configure(s3, [tiers.AUTO_RULE])
+            for _ in range(100):
+                if s3.head_object(**tiers.OBJ).get("StorageClass") == tiers.INTELLIGENT:
+                    break
+                time.sleep(0.2)
+            tiers.verify(s3, tier_before, tiers.INTELLIGENT)
+            print(
+                "Successor moved encrypted STANDARD_IA to INTELLIGENT_TIERING with version, checksum, tags and legal hold intact",
+                flush=True,
+            )
             s3.delete_bucket_lifecycle(Bucket=tiers.BUCKET)
             assert before.items() <= after.items()
             # Disable further cleanup so a lost deletion cannot be repaired
@@ -602,7 +612,7 @@ def lifecycle_failover():
             defaults.check(s3, bucket, defaults.DEFAULT)
             preflight(s3, bucket, 403)
             assert markers(s3) == after
-            tiers.verify(s3, tier_before)
+            tiers.verify(s3, tier_before, tiers.INTELLIGENT)
             tiers.verify_mode(s3)
             assert s3.head_object(**new_archive)["StorageClass"] == "GLACIER"
             access_block.expect(
@@ -1209,7 +1219,9 @@ def online_backup():
         ready(s3)
         s3.head_bucket(Bucket="empty-bucket")
         assert keys.command(s3) == []
-        tiers.verify(s3, s3.head_object(**tiers.OBJ, ChecksumMode="ENABLED"))
+        tiers.verify(
+            s3, s3.head_object(**tiers.OBJ, ChecksumMode="ENABLED"), tiers.INTELLIGENT
+        )
         tiers.verify_mode(s3)
         print(
             "Restored transition minimum mode and encrypted archives passed", flush=True

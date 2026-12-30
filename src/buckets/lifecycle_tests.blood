@@ -2,7 +2,7 @@ namespace kooler
 
 test "transition minimum depends on destination, version and explicit bounds" {
     let meta=Metadata { key:"a",size:0,etag:"",media:"",modified:"",headers:Map.new<str,str>() }
-    for tier in ["STANDARD_IA","ONEZONE_IA","GLACIER_IR","GLACIER","DEEP_ARCHIVE"] {
+    for tier in ["STANDARD_IA","INTELLIGENT_TIERING","ONEZONE_IA","GLACIER_IR","GLACIER","DEEP_ARCHIVE"] {
         for archived in [false,true] {
             let step=Transition { target:tier.clone(),days:.Some(30),archived }
             let rule=Expiry { enabled:true,transitions:[step] }
@@ -20,6 +20,41 @@ test "transition minimum depends on destination, version and explicit bounds" {
             meta.size=16
             assert transition_target(meta,[rule],31,0,archived,0)==""
         }
+    }
+}
+
+test "intelligent tiering accepts standard and standard IA once, including noncurrent versions" {
+    let stages="<Transition><Days>0</Days><StorageClass>INTELLIGENT_TIERING</StorageClass></Transition><NoncurrentVersionTransition><NoncurrentDays>1</NoncurrentDays><StorageClass>INTELLIGENT_TIERING</StorageClass></NoncurrentVersionTransition>"
+    let doc="<LifecycleConfiguration><Rule><Status>Enabled</Status>$stages</Rule></LifecycleConfiguration>"
+    let rules=expiry_rules(elements(doc,"LifecycleConfiguration")?)?
+    let meta=Metadata { key:"k",size:131072,etag:"",media:"",modified:"",headers:Map.new<str,str>() }
+    for source in ["STANDARD","STANDARD_IA","INTELLIGENT_TIERING","ONEZONE_IA","GLACIER_IR","GLACIER","DEEP_ARCHIVE","EXPRESS_ONEZONE"] {
+        meta.headers.insert("x-amz-storage-class",source.clone())
+        let expected=if source=="STANDARD" || source=="STANDARD_IA" { "INTELLIGENT_TIERING" } else { "" }
+        assert transition_target(meta,rules,10,10,false,0)==""
+        assert transition_target(meta,rules,11,10,false,0)==expected
+        assert transition_target(meta,rules,11,10,true,0)==""
+        assert transition_target(meta,rules,12,10,true,0)==expected
+    }
+    for ia in ["STANDARD_IA","ONEZONE_IA"] {
+        let early=doc.replace("INTELLIGENT_TIERING",ia)
+        assert (try expiry_rules(elements(early,"LifecycleConfiguration")?)).is_err()
+    }
+}
+
+test "intelligent tiering is ordered between standard IA and one zone IA" {
+    let first="<Transition><Days>30</Days><StorageClass>STANDARD_IA</StorageClass></Transition>"
+    let middle="<Transition><Days>60</Days><StorageClass>INTELLIGENT_TIERING</StorageClass></Transition>"
+    let last="<Transition><Days>90</Days><StorageClass>ONEZONE_IA</StorageClass></Transition>"
+    let doc="<LifecycleConfiguration><Rule><Status>Enabled</Status>$first$middle$last</Rule></LifecycleConfiguration>"
+    let rules=expiry_rules(elements(doc,"LifecycleConfiguration")?)?
+    let meta=Metadata { key:"k",size:131072,etag:"",media:"",modified:"",headers:Map.new<str,str>() }
+    assert transition_target(meta,rules,61,0,false,0)=="INTELLIGENT_TIERING"
+    meta.headers.insert("x-amz-storage-class","INTELLIGENT_TIERING")
+    assert transition_target(meta,rules,31,0,false,0)==""
+    assert transition_target(meta,rules,91,0,false,0)=="ONEZONE_IA"
+    for days in ["20","30","90","100"] {
+        assert (try expiry_rules(elements(doc.replace("60",days),"LifecycleConfiguration")?)).is_err()
     }
 }
 
