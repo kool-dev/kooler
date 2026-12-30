@@ -14,7 +14,7 @@ fn file_sha256(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Fs, 
     std.enc.hex_32(hash.finish())
 }
 
-fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = if source.is_empty() { root() } else { source.clone() }
     let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
@@ -114,7 +114,7 @@ fn metrics() -> http.Response needs { Catalog, Native, std.sys.Fs, std.sys.Env }
 }
 
 fn admin(req: http.Request, path: str, stage: str) -> http.Response
-    needs { Catalog, Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    needs { Catalog, Native, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     if path == "/.kooler/health" { return http.Response.ok("ok\n") }
     if path == "/.kooler/ready" {
         if Native.stopping() != 0 || (try std.sys.write_text(stage, "ready")).is_err() {

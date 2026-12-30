@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
@@ -50,6 +51,27 @@ def kube(*args):
 
 def state(pod):
     return json.loads(kube("exec", pod, "--", "/kooler", "cluster-status"))
+
+
+def gateway_continue(s3):
+    item = {"Bucket": "empty-bucket", "Key": "gateway/a + b"}
+    url = urllib.parse.urlsplit(s3.generate_presigned_url("put_object", Params=item))
+    body = os.urandom(2 * 1024 * 1024 + 17)
+    with (
+        socket.create_connection((url.hostname, url.port), timeout=10) as conn,
+        conn.makefile("rb") as reply,
+    ):
+        conn.sendall(
+            f"PUT {url.path}?{url.query} HTTP/1.1\r\nHost: {url.netloc}\r\n"
+            f"Expect: 100-continue\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+        )
+        assert reply.readline() == b"HTTP/1.1 100 Continue\r\n"
+        assert reply.readline() == b"\r\n"
+        conn.sendall(body)
+        assert reply.readline().startswith(b"HTTP/1.1 200 ")
+    assert s3.get_object(**item)["Body"].read() == body
+    s3.delete_object(**item)
+    print("Follower forwarded 100 Continue and a signed 2 MiB + 17 byte round trip")
 
 
 @contextmanager
@@ -892,6 +914,7 @@ def online_backup():
     with connect(follower) as s3:
         ready(s3)
         s3.create_bucket(Bucket="empty-bucket", ObjectOwnership=ownership.WRITER)
+        gateway_continue(s3)
         logs.configure(s3)
         keys.command(s3, "user-add", "backup-excluded", "*", "read")
         events.configure(s3)
