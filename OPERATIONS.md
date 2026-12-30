@@ -319,54 +319,21 @@ listings and bucket policies. Versioning, Object Lock, public ACLs,
 archive classes and most bucket configuration APIs are unavailable.
 Upgrade all voters and recovery tools before creating a directory bucket.
 
-### Bucket acceleration
+### Retired S3 operations
 
-On `main`, clients can save and read the S3 Transfer Acceleration setting.
-**Keep using your normal Kooler endpoint even when the status is `Enabled`.**
-The setting has no effect on routing or transfer speed. Kooler provides
-no edge network or `s3-accelerate` endpoint. Leave the SDK option
-`use_accelerate_endpoint` off.
+On `main`, the BitTorrent, Object Lambda, Transfer Acceleration and
+Requester Pays APIs return `501 NotImplemented`. Disable acceleration in
+your client and use `GetObject` for downloads. Finish any pending local
+Object Lambda requests before upgrading. Older response files are no
+longer served or automatically pruned.
 
-For an existing bucket and a signed boto3 client:
-
-```python
-s3.put_bucket_accelerate_configuration(
-    Bucket="example", AccelerateConfiguration={"Status": "Enabled"}
-)
-print(s3.get_bucket_accelerate_configuration(Bucket="example")["Status"])
-s3.put_bucket_accelerate_configuration(
-    Bucket="example", AccelerateConfiguration={"Status": "Suspended"}
-)
-```
-
-GET omits `Status` until the first successful PUT. Use `Suspended` to
-turn off a saved setting. Bucket names containing a period cannot use
-`Enabled`. Deleting and recreating the bucket resets the setting.
-
-Grant `s3:GetAccelerateConfiguration` to read the setting and
-`s3:PutAccelerateConfiguration` to change it on the bucket ARN.
-Ordinary read/write credentials include neither permission.
-
-### Bucket request payment
-
-On `main`, use the administrator key to read or change the payer. New
-buckets use `BucketOwner`. Setting `Requester` makes every anonymous
-website and public object GET and HEAD return 403, including redirects and error pages.
-The website configuration and public policy stay in place.
-
-```sh
-aws s3api put-bucket-request-payment --bucket example \
-  --request-payment-configuration Payer=Requester
-aws s3api get-bucket-request-payment --bucket example
-aws s3api put-bucket-request-payment --bucket example \
-  --request-payment-configuration Payer=BucketOwner
-```
-
-Check the website policy before resetting to `BucketOwner`: the reset
-can make the site public again immediately. Kooler has one account, so
-authorized signed requests and presigned URLs still work without a payer
-header. Kooler does not charge requesters or emit `x-amz-request-charged`.
-Scoped keys cannot manage the setting, even with a bucket policy grant.
+Buckets that used Requester Pays still block anonymous S3 and website
+access. Signed reads continue to work. If you plan to make one of these
+buckets public, review its ACLs and website policy **before upgrading**.
+Use the previous version to set the payer to `BucketOwner` only when
+you're ready to allow public reads. That change can expose objects
+immediately. After upgrading, use a new bucket for public content if the
+old bucket still blocks anonymous reads.
 
 ### Bucket website configuration
 
@@ -699,8 +666,9 @@ does not accept `public-read`.
 
 Anyone with the bare object URL can GET or HEAD the current version,
 including byte ranges. Query parameters, listing, older versions and ACL
-operations require authentication. A matching wildcard policy deny or
-Requester Pays blocks anonymous reads. The website hostname has its own
+operations require authentication. A matching wildcard policy deny or a
+[legacy Requester Pays setting](#retired-s3-operations) blocks anonymous
+reads. The website hostname has its own
 policy rules. A private ACL cannot override a website policy grant.
 
 To revoke a URL, set the object's ACL to `private`. For an emergency
@@ -719,125 +687,6 @@ header. Removing the directory or running a binary that ignores it can
 restore access to a previously public file whose grant you revoked.
 For rollback, restore a complete pre-upgrade backup to fresh storage and
 review public access before serving traffic.
-
-### Return a transformed object
-
-On `main`, an application can ask a worker to return a transformed
-response for the current object. For example, a worker could redact
-columns from a report. Kooler accepts the SDK's `WriteGetObjectResponse`
-call. Your application starts the job and delivers the route and token
-to the worker. Kooler has no AWS Lambda runtime or access points.
-
-Use HTTPS and separate credentials for the reader and worker. Grant the
-following actions on the source object ARN, such as
-`arn:aws:s3:::example/reports/item`:
-
-- The reader needs `s3:GetObject` and the local `s3:CreateObjectResponse`
-  grant. Ordinary read keys lack the second grant.
-- The worker needs `s3-object-lambda:WriteGetObjectResponse`. This grant
-  alone gives no access to the source bytes. If the worker must read the
-  source directly, grant `s3:GetObject` separately.
-
-The reader signs two local requests with the `s3` service scope. This
-example uses boto3 1.45.9, the usual AWS credential environment variables
-and an existing `example/reports/item` object:
-
-```python
-import base64, hashlib, json
-from urllib.request import Request, urlopen
-import boto3
-from botocore.auth import S3SigV4Auth
-from botocore.awsrequest import AWSRequest
-from botocore.config import Config
-
-endpoint = "http://localhost:9000"
-reader = boto3.Session()
-
-def handoff(method, route=""):
-    url = endpoint + "/example/reports/item?kooler-response=" + route
-    request = AWSRequest(method, url, data=b"")
-    creds = reader.get_credentials().get_frozen_credentials()
-    S3SigV4Auth(creds, "s3", "us-east-1").add_auth(request)
-    return urlopen(Request(url, headers=dict(request.headers), method=method),
-                   timeout=30)
-
-with handoff("POST") as response:
-    job = json.load(response)
-
-# Send job privately to the worker. In this local example the same
-# administrator credentials perform both roles.
-worker = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1",
-                      config=Config(inject_host_prefix=False))
-data = b"redacted report\n"
-worker.write_get_object_response(
-    RequestRoute=job["RequestRoute"], RequestToken=job["RequestToken"],
-    Body=data, StatusCode=200, ContentType="text/plain",
-    ChecksumSHA256=base64.b64encode(hashlib.sha256(data).digest()).decode(),
-)
-with handoff("GET", job["RequestRoute"]) as response:
-    assert response.status == 200
-    print(response.read().decode())
-```
-
-Keep the token out of logs and URLs. `inject_host_prefix=False` sends
-the signed `POST /WriteGetObjectResponse` to your existing host. The
-SDK signs it with the `s3-object-lambda` service scope. Provide a signed
-SHA-256 payload digest or the `ChecksumSHA256` argument above. Kooler
-also checks any supplied CRC32, CRC32C, CRC64NVME or SHA-1 checksum.
-
-The initiating credential can read the result until `Expires` (Unix
-seconds), five minutes after creation. A pending GET returns 202 with
-`Retry-After: 1`. To wait up to ten seconds, append `&wait=10` before
-signing the GET. Each waiting GET occupies a worker. Leave capacity for
-callbacks or use the default immediate GET. Replacing or deleting the
-source invalidates access. Restore archives before use. Directory
-buckets, byte ranges and historical versions are unavailable.
-
-For status 200 the worker can forward content type, disposition, encoding,
-language, ETag, last-modified time, user metadata and the checksums above.
-For 400, 403, 404, 500 or 503, send `ErrorCode`, an optional `ErrorMessage`
-and an empty body. Unsupported forwarded headers return 400.
-
-**Recovery:** An interrupted upload or failed checksum leaves the token
-available until expiry. After a lost acknowledgement, GET the route first.
-A successful callback consumes the token even when forwarding an error.
-Concurrent or repeated submissions return 403. Standalone restarts and
-HA failover preserve both pending and completed requests. Backups exclude
-them. After restoring a backup, open a new request.
-
-Each bucket allows 32 pending or completed requests, up to 64 MiB each.
-A full bucket returns `429 SlowDown` on new requests. Allow up to 2 GiB
-per bucket plus staging, headers and HA log space. These temporary files
-are outside the live object quota. Expiry blocks reads immediately.
-New requests, standalone maintenance and HA expiry scans remove expired
-files. The original object and its listing stay unchanged.
-
-### Download a torrent file
-
-On `main`, `GetObjectTorrent` returns a trackerless BitTorrent v1 file.
-Use a signed boto3 client with `s3:GetObject` on the current key:
-
-```python
-from pathlib import Path
-
-result = s3.get_object_torrent(Bucket="example", Key="releases/kooler.tar.gz")
-with result["Body"] as body:
-    Path("kooler.tar.gz.torrent").write_bytes(body.read())
-```
-
-To distribute the object, load the torrent in a BitTorrent client with
-a matching local copy of `kooler.tar.gz` and start seeding. Kooler
-provides no tracker, peer service or HTTP web seed. The torrent contains
-the filename, size and piece hashes. It contains no S3 credentials or
-signed URLs. **Only seed data you intend to share.** Peers can redistribute
-the bytes independently of S3 permissions and restore windows.
-
-The object must be nonempty and smaller than 5 GiB. Restore archived
-objects first. Directory buckets, version IDs and byte ranges are
-unsupported. Kooler reads and verifies the entire object on each request,
-so allow time for a full local read before the first response byte.
-The torrent stays tied to those bytes after a replacement. Generate a new
-one when the contents change.
 
 ### Object annotations
 
@@ -1242,7 +1091,7 @@ together when recovering a store.
 Check `HeadObject` for `StorageClass` and the `Restore` header, or pass
 `OptionalObjectAttributes=["RestoreStatus"]` when listing objects or
 versions. After expiry, the restore field disappears. GET, range and
-completed part reads, copies from the archive and `GetObjectTorrent` return
+completed part reads, and copies from the archive return
 `403 InvalidObjectState` until you restore again. A transition to
 `DEEP_ARCHIVE` also closes the previous window. Object expiration and
 retention schedules continue independently.

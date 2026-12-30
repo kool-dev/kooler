@@ -59,11 +59,6 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     let rules = effective_rules(principal, bucket) ?? []
     let arn = if has_key { "arn:aws:s3:::${path[1..path.len()]}" } else { "arn:aws:s3:::$bucket" }
-    if q.contains("kooler-response") {
-        return has_key && permits(rules,"s3:GetObject",arn) &&
-            (req.method()==.Get || (req.method()==.Post && permits(rules,"s3:CreateObjectResponse",arn)))
-    }
-    if q.contains("torrent") { return has_key && req.method()==.Get && permits(rules,"s3:GetObject",arn) }
     if directory_access(access) || q.contains("session") || q.contains("renameObject") {
         if !permits(rules,"s3express:CreateSession","arn:aws:s3:::$bucket") { return false }
         if q.contains("session") { return !has_key && req.method()==.Get && !directory_access(access) }
@@ -107,13 +102,6 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     if q.contains("abac") {
         return !has_key && permits(rules,if get { "s3:GetBucketAbac" } else { "s3:PutBucketAbac" },arn)
     }
-    if q.contains("accelerate") {
-        return !has_key && (get || req.method()==.Put) &&
-            permits(rules,if get { "s3:GetAccelerateConfiguration" } else { "s3:PutAccelerateConfiguration" },arn)
-    }
-    if q.contains("select") {
-        return has_key && req.method()==.Post && permits(rules,"s3:GetObject",arn)
-    }
     if q.contains("annotation") {
         let action=match req.method() {
             .Get => if q.contains("annotationName") { "s3:GetObjectAnnotation" } else { "s3:ListObjectAnnotations" },
@@ -134,10 +122,6 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if q.contains("metrics") {
         return !has_key && permits(rules,if get { "s3:GetMetricsConfiguration" } else { "s3:PutMetricsConfiguration" },arn)
-    }
-    if q.contains("requestPayment") {
-        let action=if get { "s3:GetBucketRequestPayment" } else { "s3:PutBucketRequestPayment" }
-        return access==access_key() && !has_key && permits(rules,action,arn)
     }
     if q.contains("default-storage-class") {
         let action=if get { "s3:GetBucketDefaultStorageClass" } else { "s3:PutBucketDefaultStorageClass" }

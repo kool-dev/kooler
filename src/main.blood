@@ -89,42 +89,8 @@ fn parse_query(raw: str) -> Map<str, str> fails { std.Malformed } {
 
 fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, str>, mut transfer: Transfer) -> http.Response
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if transfer.callback {
-        if std.sys.Fs.exists("$base/.fenced")? { return error_response(503,"ServiceUnavailable") }
-        return write_object_response(req,transfer)?
-    }
     let path = request_path(req)?
     let method = req.method()
-    if params.lookup("kooler-response") is .Some(route) {
-        let wait=params.contains("wait")
-        if (wait && (method!=.Get || (std.num.parse_u64(params.get("wait") ?? "") ?? 11)>10)) ||
-            params.len()!=(if wait { 2 } else { 1 }) || !req.body_bytes().is_empty() || req.header("authorization").is_none() ||
-            req.header("range").is_some() || req.header("x-amz-copy-source").is_some() ||
-            (method!=.Post && method!=.Get) || (method==.Post && !route.is_empty()) ||
-            (method==.Get && !response_route(route)) { return error_response(400,"InvalidRequest") }
-        let end=path.find_from("/",1) ?? path.len()
-        if !path.starts_with("/") || end+1>=path.len() { return error_response(400,"InvalidRequest") }
-        if !allowed_request(transfer.access,req,params) { return error_response(403,"AccessDenied") }
-        let dir="$base/${path[1..end]}"
-        if std.sys.Fs.exists("$dir/.directory")? { return error_response(400,"InvalidRequest") }
-        if method==.Post && std.sys.Fs.exists("$base/.fenced")? { return error_response(503,"ServiceUnavailable") }
-        let secret=request_secret(transfer.access,req,params)
-        if secret.is_empty() { return error_response(403,"AccessDenied") }
-        let reader=std.enc.hex_32(std.crypto.hmac_sha256(secret,"KoolerResponse:1\n${transfer.access}"))
-        return object_response(dir,path[end+1..path.len()].clone(),route,mut transfer,reader)?
-    }
-    let torrent=params.contains("torrent")
-    if torrent {
-        if method!=.Get || path=="/" || params.lookup("torrent")!=.Some("") ||
-            req.header("range").is_some() || req.header("x-amz-copy-source").is_some() ||
-            !req.body_bytes().is_empty() { return error_response(400,"InvalidRequest") }
-        for name in params.keys_view() {
-            if name!="torrent" && name!="x-id" && !name.starts_with("X-Amz-") &&
-                name!="x-amz-expected-bucket-owner" && name!="x-amz-request-payer" {
-                return error_response(400,"InvalidRequest")
-            }
-        }
-    }
     let session=params.contains("session")
     let rename=params.contains("renameObject")
     if session || rename {
@@ -137,19 +103,6 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             if name!=op && name!="x-id" && !name.starts_with("X-Amz-") { return error_response(400,"InvalidRequest") }
         }
     }
-    if params.lookup("accelerate") is .Some(value) {
-        if path=="/" || !value.is_empty() || req.header("x-amz-copy-source").is_some() {
-            return error_response(400,"InvalidRequest")
-        }
-        if method!=.Get && method!=.Put { return error_response(405,"MethodNotAllowed") }
-        for name in params.keys_view() {
-            if name!="accelerate" && name!="x-id" && !name.starts_with("X-Amz-") &&
-                name!="x-amz-expected-bucket-owner" && name!="x-amz-request-payer" {
-                return error_response(400,"InvalidRequest")
-            }
-        }
-    }
-    if params.contains("select") { return error_response(501,"NotImplemented") }
     let tables=table_control(params)
     if !tables.is_empty() && (path=="/" || browser_post(req) || req.header("x-amz-copy-source").is_some() ||
         table_action(tables,method).is_empty()) { return error_response(400,"InvalidRequest") }
@@ -166,8 +119,8 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     let controls = if annotation { 1u64 } else { 0u64 }
     if restoring { controls+=1 }
     if !tables.is_empty() { controls+=1 }
-    for name in ["policy", "policyStatus", "abac", "accelerate", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
-        "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "metrics", "inventory", "analytics", "intelligent-tiering", "uploads", "uploadId", "location", "acl", "attributes"] {
+    for name in ["policy", "policyStatus", "abac", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
+        "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "metrics", "inventory", "analytics", "intelligent-tiering", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
     if params.contains("part") && (method!=.Get || path=="/" || !params.contains("uploadId") ||
@@ -180,7 +133,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             (controls>0 || (method!=.Get && method!=.Head) || req.header("range").is_some())) ||
         (params.contains("attributes") && method!=.Get) { return error_response(400, "InvalidRequest") }
     if path == "/" && method == .Get {
-        if params.contains("policyStatus") || params.contains("website") || params.contains("replication") || params.contains("default-storage-class") || params.contains("requestPayment") || params.contains("metrics") || params.contains("intelligent-tiering") { return error_response(400,"InvalidRequest") }
+        if params.contains("policyStatus") || params.contains("website") || params.contains("replication") || params.contains("default-storage-class") || params.contains("metrics") || params.contains("intelligent-tiering") { return error_response(400,"InvalidRequest") }
         let directory=transfer.express || params.contains("max-directory-buckets")
         let action=if directory { "s3express:ListAllMyDirectoryBuckets" } else { "s3:ListAllMyBuckets" }
         if !permits(effective_rules(transfer.access,"") ?? [],action,"*") { return error_response(403,"AccessDenied") }
@@ -195,14 +148,12 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
     let directory=bucket.ends_with("--x-s3") && std.sys.Fs.exists("$dir/.directory")?
-    if torrent && (!has_key || directory) { return error_response(400,"InvalidRequest") }
     if (session && has_key) || (rename && !has_key) { return error_response(400,"InvalidRequest") }
     if directory && ((controls>0 && !params.contains("policy") && !params.contains("uploads") &&
         !params.contains("uploadId") && !params.contains("delete") && !params.contains("location")) ||
         params.contains("versionId") || browser_post(req) || req.header("x-amz-tagging").is_some() ||
         req.header("x-amz-object-lock-mode").is_some() || req.header("x-amz-object-lock-legal-hold").is_some() ||
         req.header("x-amz-acl").is_some()) { return error_response(400,"InvalidRequest") }
-    if has_key && params.contains("accelerate") { return error_response(400,"InvalidRequest") }
     if params.lookup("encryption") is .Some(value) {
         if !has_key && params.contains("versionId") { return error_response(400,"InvalidRequest") }
         if has_key && (method!=.Put || !value.is_empty() ||
@@ -262,7 +213,6 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         return bucket_tables(req,dir,tables)?
     }
     if params.contains("abac") { return bucket_abac(req,dir)? }
-    if params.contains("accelerate") { return bucket_acceleration(req,dir)? }
     if params.contains("inventory") || params.contains("analytics") {
         if has_key { return error_response(400,"InvalidRequest") }
         return bucket_inventory(req,bucket,params,transfer.access,params.contains("analytics"))?
@@ -274,10 +224,6 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if params.contains("metrics") {
         if has_key { return error_response(400,"InvalidRequest") }
         return bucket_metrics(req,dir,bucket,params)?
-    }
-    if params.contains("requestPayment") {
-        if has_key { return error_response(400,"InvalidRequest") }
-        return request_payment(req,dir)?
     }
     if params.contains("default-storage-class") {
         if has_key { return error_response(400,"InvalidRequest") }
@@ -375,7 +321,6 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         if name == "x-id" || name.starts_with("X-Amz-") { continue }
         if restoring && name=="restore" { continue }
         if rename && name=="renameObject" { continue }
-        if torrent && (name=="torrent" || name=="x-amz-request-payer") { continue }
         if params.contains("X-Amz-Signature") && (name=="x-amz-expected-bucket-owner" || name=="x-amz-source-expected-bucket-owner" ||
             name == "x-amz-checksum-mode" || name=="x-amz-checksum-crc64nvme" ||
             name == "x-amz-sdk-checksum-algorithm" || name == "x-amz-checksum-crc32" ||

@@ -286,7 +286,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
     let writer=PayloadWriter {}
     defer clear_pending(mut writer)
     let remaining = req.head.content_length
-    let limit = if transfer.callback { RESPONSE_LIMIT } else if params.contains("annotation") { 1048576u64 }
+    let limit = if params.contains("annotation") { 1048576u64 }
         else if params.contains("uploadId") { 5368709120u64 } else { 5497558138880u64 }
     if fixed {
         if remaining > limit && !ctx.enabled { return 413 }
@@ -310,9 +310,9 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
             if req.header(name).is_some() || params.contains(name) { unspecified = false }
         }
     }
-    let want_sha1 = unspecified || (transfer.callback && req.header("x-amz-fwd-header-x-amz-checksum-sha1").is_some()) ||
+    let want_sha1 = unspecified ||
         req.header("x-amz-checksum-sha1").is_some() || params.contains("x-amz-checksum-sha1") || transfer.trailer == "x-amz-checksum-sha1"
-    let want_crc64 = unspecified || (transfer.callback && req.header("x-amz-fwd-header-x-amz-checksum-crc64nvme").is_some()) ||
+    let want_crc64 = unspecified ||
         req.header("x-amz-checksum-crc64nvme").is_some() || params.contains("x-amz-checksum-crc64nvme") || transfer.trailer == "x-amz-checksum-crc64nvme"
     let sha1 = std.crypto.Sha1.new()
     let crc64 = Crc64 {}
@@ -359,8 +359,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
     if want_sha1 { transfer.sha1 = std.enc.base64_str(sha1.finish(), .Standard) }
     if out is .Some(file) {
         emit_record(file,mut writer)?
-        if transfer.callback && file_sha256(file,16384,transfer.size)?!=transfer.sha256 { return 500 }
-        if !transfer.callback || req.header("content-md5").is_some() { transfer.md5 = file_md5(file, 16384, transfer.size)? }
+        transfer.md5 = file_md5(file, 16384, transfer.size)?
     } else {
         req.body_span.len = transfer.size.to_u32()
         transfer.md5 = std.enc.hex_str(std.crypto.md5(req.body_bytes()))
@@ -432,6 +431,12 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         target.len()>bucket.len()+2 && query.is_empty() && !headers.contains("authorization") &&
         !head.chunked && head.content_length==0
     for name in headers { if name.starts_with("x-amz-") { anonymous=false } }
+    // The retired Lambda endpoint used its own signing service. Reject it
+    // before requesting a body or trying to authenticate it as S3.
+    if !website && head.method==.Post && path=="/WriteGetObjectResponse" {
+        audit_request(req,bucket,target,"",501,0,0)
+        return send_reply(peer,error_response(501,"NotImplemented"),false)?
+    }
     if !website && !preflight && !anonymous && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
         let presigned=params.contains("X-Amz-Signature")
         let code=match ctx.time_error {
@@ -450,17 +455,13 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         audit_request(req,bucket,target,ctx.access,403,0,0)
         return send_reply(peer,error_response(403,"AccessDenied"),head_only)?
     }
-    let callback=!website && head.method==.Post && path=="/WriteGetObjectResponse"
-    let transfer = Transfer { stage: stage.clone(), access: ctx.access.clone(), express:ctx.express,callback }
-    if callback {
-        let .Some((dir,meta,_))=(try pending_response(req,ctx.access)).ok() else {
-            audit_request(req,bucket,target,ctx.access,403,0,0)
-            return send_reply(peer,error_response(403,"AccessDenied"),false)?
-        }
-        // Charge ingress and log the object that authorized the callback.
-        bucket=leaf(dir)
-        target="/$bucket/${meta.key}"
+    // Never let a retired subresource fall through to a normal GET or PUT.
+    if !preflight && (params.contains("torrent") || params.contains("kooler-response") ||
+        params.contains("accelerate") || params.contains("requestPayment") || params.contains("select")) {
+        audit_request(req,bucket,target,ctx.access,501,0,0)
+        return send_reply(peer,error_response(501,"NotImplemented"),head_only)?
     }
+    let transfer = Transfer { stage: stage.clone(), access: ctx.access.clone(), express:ctx.express }
     let object_request = valid_bucket(bucket) && target.len() > bucket.len()+2
     let stream = head.method == .Put && object_request && req.header("x-amz-copy-source").is_none() &&
         !params.contains("tagging") && !params.contains("acl") && !params.contains("retention") && !params.contains("legal-hold") &&
@@ -480,7 +481,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         }
     }
     // Never stage plaintext for a request that explicitly requires SSE.
-    if (stream || callback) && Native.encrypted()!=1 {
+    if stream && Native.encrypted()!=1 {
         for name in headers {
             if name.starts_with("x-amz-server-side-encryption") {
                 audit_request(req,bucket,target,ctx.access,501,0,0)
@@ -494,7 +495,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             }
         }
     }
-    let out: Option<std.os.Fd> = if stream || callback {
+    let out: Option<std.os.Fd> = if stream {
         let .Some(file) = (try new_stage(stage)).ok() else {
             return send_reply(peer, error_response(500, "InternalError"), head_only)?
         }
@@ -531,15 +532,12 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     // for each request so a paused former leader cannot pin a client's pool.
     keep = head.keep_alive && !last && Native.stopping() == 0 && !ha
     if keep && conn.rx.len() > conn.at { pending.push_bytes(conn.rx.view_range(conn.at, conn.rx.len())) }
-    if head.method==.Get && params.contains("kooler-response") && params.contains("wait") {
-        await_response(req,params,bucket,transfer)
-    }
     let lock = std.sys.Fs.open("${root()}/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     // Global, bucket, object in that order. Cross-bucket copies and namespace
     // changes take the global lock alone to avoid inverted lock ordering.
     let cluster_write = ha && head.method!=.Get && !head_only && head.method!=.Options
-    let exclusive = cluster_write || callback || (head.method==.Post && params.contains("kooler-response")) ||
+    let exclusive = cluster_write ||
         params.contains("renameObject") || params.contains("restore") || req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete ||
             (head.method==.Post && !table_control(params).is_empty())))
@@ -626,23 +624,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.remove(journal)?
         if profile && replay { std.sys.Stdio.eprintln("ha_us replay") }
     }
-    if transfer.torrent is .Some(meta) {
-        // Pin before unlocking. Even the last piece must verify before a 200.
-        let file=std.sys.Fs.open(transfer.download,.ReadNonBlockNoFollow)?
-        defer close_file(move file)
-        transfer.download=""
-        std.sys.Fs.lock(key_lock,.Unlock)?
-        std.sys.Fs.lock(bucket_lock,.Unlock)?
-        std.sys.Fs.lock(lock,.Unlock)?
-        if (try torrent_bytes(file,meta,transfer.offset)).ok() is .Some(data) {
-            transfer.length=data.len()
-            reply.body=.Bytes(move data)
-        } else { reply=error_response(500,"InternalError") }
-        // Configuration and log delivery use the global lock again.
-        std.sys.Fs.lock(lock,if logging { .Exclusive } else { .Shared })?
-    }
-    let response_body=params.contains("kooler-response") && !transfer.download.is_empty()
-    if !response_body { audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length) }
+    audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
     let rules=Map.new<str,MetricRule>()
     if object_request && !anonymous && !website && !preflight && !browser_post(req) {
         rules=metric_rules("${root()}/$bucket/.metrics") ?? {
@@ -652,7 +634,6 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     }
     let sample=RequestUsage { requests:1, received:transfer.size, processing_ms:millis()-started }
     if !rules.is_empty() && transfer.download.is_empty() {
-        if transfer.torrent.is_some() { sample.sent=transfer.length }
         if !(record_metric(bucket,target[bucket.len()+2..target.len()],stage,rules,sample) ?? false) {
             let _=Native.count(4,1)
         }
@@ -676,7 +657,6 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             std.sys.Stdio.eprintln("ha_ms $section bytes=${transfer.size} stage=${waiting-started} preflush=${flushed-staged} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${millis()-handled}")
         }
         send_reply(peer, move reply, head_only, keep, id)?
-        if transfer.torrent.is_some() { let _=Native.count(6,transfer.length) }
         return
     }
     // Pin this generation before allowing a rename or delete.
@@ -702,12 +682,6 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             return send_reply(peer,error_response(503,"ServiceUnavailable"),false,false,id)?
         }
         std.sys.Fs.lock(lock,.Unlock)?
-    }
-    if response_body {
-        let valid=(file_sha256(file,transfer.offset,transfer.length) ?? "")==transfer.sha256
-        sample.processing_ms=millis()-started
-        audit_request(req,bucket,target,ctx.access,if valid { 200 } else { 500 },transfer.size,if valid { transfer.length } else { 0 })
-        if !valid { return send_reply(peer,error_response(500,"InternalError"),false,false,id)? }
     }
     send_reply(peer, move reply, true, keep, id)?
     let buf = std.bytes.Bytes.new()

@@ -91,6 +91,8 @@ fn bucket_rules(data: str, bucket: str, access: str, tags: Map<str,str> = Map.ne
             if resource != arn && !resource.starts_with("$arn/") { fail std.Malformed { at: 0 } }
         }
         let actions = policy_strings(row.get("Action") ?? .Null)?
+        // Accept the retired Lambda action in stored policies so unrelated
+        // grants and explicit denies in the same document still apply.
         for action in actions {
             if !std.text.ascii_lower_str(action).starts_with("s3:") && action != "*" &&
                 action!="s3express:CreateSession" && action!="s3-object-lambda:WriteGetObjectResponse" { fail std.Malformed { at: 0 } }
@@ -196,7 +198,7 @@ fn effective_policy(access: str, bucket: str) -> EffectivePolicy
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let rules = Vec.new<Statement>()
     if access == access_key() {
-        rules.push(Statement { Effect: "Allow", Action: ["s3:*","s3express:*","s3-object-lambda:WriteGetObjectResponse"], Resource: ["*"] })
+        rules.push(Statement { Effect: "Allow", Action: ["s3:*","s3express:*"], Resource: ["*"] })
     } else {
         let found = false
         for user in identities()? {

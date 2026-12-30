@@ -1,6 +1,6 @@
 # Kooler roadmap
 
-Goal: a simple, lightweight S3 replacement with full S3 compatibility,
+Goal: a simple, lightweight S3 replacement with practical S3 compatibility,
 written in Blood. Run one server on Linux or Apple Silicon, or a highly available cluster
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
@@ -24,19 +24,21 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
-on three independent persistent volumes. Measure how much of the initial
-check goes to syncing the empty journal.
+**Next:** investigate the intermittent checkpoint setup `503`, then
+measure upload latency and cold recovery memory against the v0.12 targets.
+Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
+when three independent persistent volumes are available.
 
 ## Partial operation audit
 
 The [botocore 1.45.9 matrix](COMPATIBILITY.md) covers 119 operations on
-`main`: 62 Core, 56 Partial and one unsupported (`SelectObjectContent`).
+`main`: 61 Core, 51 Partial and seven unsupported. The exclusions are
+S3 Select, BitTorrent, Object Lambda, Transfer Acceleration and Requester Pays.
 The groups below assign each Partial operation
 one primary reason for follow-up. Some span both categories. For example,
 local queue filters matter to self-hosted clients even when AWS SQS is absent.
 
-### Client behavior to verify or extend (34)
+### Client behavior to verify or extend (33)
 
 | Priority | Operations | What to check |
 | --- | --- | --- |
@@ -45,15 +47,14 @@ local queue filters matter to self-hosted clients even when AWS SQS is absent.
 | Access control | `GetBucketAcl`, `PutBucketAcl`, `PutBucketPolicy`, `PutPublicAccessBlock`, `GetObjectAcl`, `PutObjectAcl` | Policy conditions, XML grants and public access blocks. Preserve private defaults. |
 | Data protection | `PutObjectLockConfiguration`, `PutObjectRetention`, `GetBucketLifecycle`, `PutBucketLifecycle`, `PutBucketLifecycleConfiguration`, `PutBucketReplication` | Retention boundaries, legacy rules, tag filters and replication of version history. |
 | Reports and events | `GetBucketNotification`, `PutBucketNotification`, `PutBucketNotificationConfiguration`, `PutBucketAnalyticsConfiguration`, `PutBucketInventoryConfiguration`, `PutBucketLogging`, `PutBucketMetricsConfiguration` | Legacy queue responses, event coverage, report formats and tag filters. |
-| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject` | Session scope, size limits, pagination, redirects, token replay and archive retrieval. |
+| Specialized clients | `CreateSession`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject` | Session scope, pagination, redirects, token replay and archive retrieval. |
 
-### Local design or AWS service dependencies (22)
+### Local design or AWS service dependencies (18)
 
 | Boundary | Operations | Decision |
 | --- | --- | --- |
-| Accounts and placement | `CreateBucket`, `PutBucketVersioning`, `PutBucketAbac`, `PutBucketOwnershipControls`, `GetBucketPolicy`, `DeleteBucketPolicy`, `PutBucketRequestPayment` | Keep one local account and administrator controls. Document differences in regions, MFA Delete, S3 Control and billing. |
+| Accounts and placement | `CreateBucket`, `PutBucketVersioning`, `PutBucketAbac`, `PutBucketOwnershipControls`, `GetBucketPolicy`, `DeleteBucketPolicy` | Keep one local account and administrator controls. Document differences in regions, MFA Delete and S3 Control. |
 | Encryption | `PutBucketEncryption`, `PutObjectAnnotation`, `UpdateObjectEncryption` | Keep local encryption usable without AWS KMS. Review SSE-C separately for key handling and recovery risks. |
-| Infrastructure | `GetBucketAccelerateConfiguration`, `PutBucketAccelerateConfiguration`, `WriteGetObjectResponse` | Explain the saved acceleration setting and external worker handoff. No AWS edge network or managed Lambda runtime. |
 | Metadata tables | `CreateBucketMetadataConfiguration`, `CreateBucketMetadataTableConfiguration`, `DeleteBucketMetadataConfiguration`, `DeleteBucketMetadataTableConfiguration`, `GetBucketMetadataConfiguration`, `GetBucketMetadataTableConfiguration`, `UpdateBucketMetadataAnnotationTableConfiguration`, `UpdateBucketMetadataInventoryTableConfiguration`, `UpdateBucketMetadataJournalTableConfiguration` | Keep local reports and journals. Document differences from S3 Tables and Iceberg. |
 
 ## Verification checklist
@@ -115,12 +116,18 @@ tag identifies a build; production readiness requires the checks below.
   The newer three-byte object counted once, a marker counted zero and the
   consumed completion notification stayed deleted. All 119 Blood tests passed
   in debug and release.
+- [x] Retire [BitTorrent, Object Lambda, Transfer Acceleration and Requester Pays](OPERATIONS.md#retired-s3-operations)
+  on `main`. All six SDK operations returned `501` before and after
+  encrypted HA leader loss. The original object remained readable.
+  [Website](tests/site_test.py) and [public object](tests/visibility_test.py)
+  tests verified that existing Requester Pays buckets still block anonymous
+  reads. All 109 remaining Blood tests passed in debug and release.
 - [x] Remove S3 Select and SELECT restore jobs on `main`.
   [Signed requests](tests/restore_test.py) returned `501 NotImplemented`
   for both APIs. Ordinary encrypted restores survived standalone restart
   and two HA leader losses in both replication modes. All 117 remaining
   Blood tests passed in debug and release.
-- [x] Audit all 56 Partial operations. [The matrix test](tests/compatibility_test.py)
+- [x] Audit all 51 Partial operations. [The matrix test](tests/compatibility_test.py)
   checks that each appears once in the audit.
 - [x] On `main`, [signed marker tests](tests/delete_marker_test.py) verified
   GET, HEAD, CopyObject and UploadPartCopy after standalone restart and
@@ -233,34 +240,16 @@ tag identifies a build; production readiness requires the checks below.
   snapshot recovery. Damaged headers, payloads and final tags blocked
   publication. Whole-file and chunked HA each survived two leader failures
   and produced a verified encrypted backup.
-- [x] Store [bucket acceleration settings](OPERATIONS.md#bucket-acceleration)
-  on `main`. [Signed clients](tests/acceleration_test.py) verified unset
-  status, grants and explicit denies, standalone restart, snapshot recovery,
-  two encrypted HA leader failures and reset on bucket recreation.
-  The setting does not change transfer speed or routing.
 - [x] Add [directory buckets](OPERATIONS.md#directory-buckets) on `main`.
   [Signed tests](tests/directory_test.py) covered scoped sessions, pagination,
   conflicting renames of a multipart object, standalone snapshot recovery,
   two encrypted HA leader failures and backup verification.
   [Blood tests](src/objects/rename_tests.blood) reconstructed three interrupted
   rename states and checked the surviving key, usage and pending rows.
-- [x] Generate [trackerless BitTorrent files](OPERATIONS.md#download-a-torrent-file)
-  on `main`. [Signed tests](tests/torrent_test.py) verified piece hashes,
-  scoped reads, corruption rejection, encrypted snapshot recovery and two
-  leader failures in each HA transfer mode. libtorrent 2.1.3 verified
-  eight sizes from 1 to 524,305 bytes. A concurrent overwrite finished
-  while a 64 MiB + 15 byte torrent request still read the original file.
-- [x] Add [local Object Lambda responses](OPERATIONS.md#return-a-transformed-object)
-  on `main`. [Signed tests](tests/object_response_test.py) covered wrong
-  signing scope, interrupted uploads, bad checksums, two concurrent writers,
-  credential isolation, restart and two encrypted HA leader losses with
-  both replication modes. A 64 MiB encrypted round trip matched SHA-256
-  with 12,412 KiB peak worker RSS.
-
 - [x] Move bucket permissions, scoped keys, policy validation, storage
   defaults and lifecycle validation into [direct Blood tests](src/buckets/bucket_controls_tests.blood).
   The permission tests check GET, PUT and supported DELETE actions across
-  18 bucket settings. Signed integration tests cover
+  16 bucket settings. Signed integration tests cover
   policy persistence, presigned POST, multipart completion and maintenance.
 - [x] Exercise ACL storage and all 12 combinations of ownership mode and
   ACL blocks in [direct Blood tests](src/auth/visibility_tests.blood). Run
@@ -276,7 +265,7 @@ tag identifies a build; production readiness requires the checks below.
   public uploads, `url()`, `getVisibility`, `setVisibility`, copy and a
   17 MiB multipart round trip. [Standalone tests](tests/visibility_test.py)
   cover scoped grants, ownership, Public Access Block, policy denies,
-  Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
+  and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
 - [x] Add the four [bucket inventory APIs](OPERATIONS.md#bucket-inventory)
@@ -304,11 +293,6 @@ tag identifies a build; production readiness requires the checks below.
   five-byte PUT and GET after leader loss.
   [HA tests](tests/ha_test.py) verified failover, minority refusal, restart,
   deletion and rule restoration at commit 330.
-- [x] Add signed [bucket request payment APIs](tests/request_payment_test.py)
-  on `main`. Verified administrator access, anonymous website denial,
-  presigned reads, reset and bucket recreation. [HA tests](tests/ha_test.py)
-  verified leader loss, minority refusal, restart and restoration at commit
-  326. Kooler has one account and does not bill requesters.
 - [x] Add signed [bucket storage class defaults](tests/default_class_test.py)
   on `main`. Verified COPY, PUT, browser POST, multipart initiation,
   explicit overrides and reset. [HA tests](tests/ha_test.py) covered leader

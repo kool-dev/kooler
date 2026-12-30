@@ -15,20 +15,10 @@ deletes in `0.9.0`.**
   On `main`, new buckets use [BucketOwnerEnforced](OPERATIONS.md#bucket-ownership)
   and enable all four [Public Access Block settings](OPERATIONS.md#bucket-public-access-block).
   Omit upload ACLs or use `bucket-owner-full-control`.
-- On `main`, [WriteGetObjectResponse](OPERATIONS.md#return-a-transformed-object)
-  accepts one signed callback per local request. Each bucket can hold 32
-  requests for five minutes, up to 64 MiB each outside the object quota.
-  Run your own worker. AWS Lambda access points are unavailable.
-- On `main`, [GetObjectTorrent](OPERATIONS.md#download-a-torrent-file)
-  accepts the current object in a general purpose bucket, from 1 byte
-  to less than 5 GiB. Use a separate client to seed the torrent.
 - On `main`, [directory buckets](OPERATIONS.md#directory-buckets) use
   local storage and five-minute sessions. The zone label has no placement
   effect. Atomic rename rewrites the full object and retains 256 retry
   tokens per bucket. Versioning and Object Lock are unavailable.
-- On `main`, [bucket acceleration](OPERATIONS.md#bucket-acceleration)
-  stores the S3 configuration only. Keep SDK acceleration off. Kooler
-  has no accelerated endpoint or edge network.
 - On `main`, [website configuration](OPERATIONS.md#bucket-website-configuration)
   stores index and error document names and redirect rules. [Serving the
   site](/kooler/hosting/) requires a separate hostname and public read grant.

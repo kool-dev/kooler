@@ -11,7 +11,6 @@ from urllib.parse import quote
 
 import keys_test as keys
 import ownership_test as ownership
-import request_payment_test as payment
 from public_access_test import DEFAULTS, configure, expect
 from s3 import server
 
@@ -175,9 +174,10 @@ def standalone():
                 read(client, 403)
                 configure(client, BUCKET, FLAGS)
                 visible(client)
-            payment.configure(client, BUCKET)
+            marker = Path(data) / BUCKET / ".request-payment"
+            marker.write_text("Requester")
             read(client, 403)
-            payment.configure(client, BUCKET, payment.OWNER)
+            marker.unlink()
             ownership.configure(client, BUCKET, ownership.ENFORCED)
             read(client, 403)
             ownership.configure(client, BUCKET, ownership.WRITER)

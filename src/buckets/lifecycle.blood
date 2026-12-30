@@ -393,7 +393,6 @@ fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys
             deliver_expiries(seal_intents(dir)?)
         }
         let rows=due_rows(dir)?
-        let _=prune_responses(dir)?
         let total=rows.len()
         let _=expire_rows(dir,mut rows,total)?
         if !has_transitions(dir)? { continue }
@@ -531,7 +530,7 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
         if has_transitions(dir)? { scan.names = expiry_names(dir)? }
     }
     if !has_transitions(scan.dir)? { scan.names=[] }
-    if scan.names.is_empty() && scan.rows.is_empty() && scan.grants.is_empty() && !std.sys.Fs.exists("${scan.dir}/.responses")? {
+    if scan.names.is_empty() && scan.rows.is_empty() && scan.grants.is_empty() {
         return scan.dirs.is_empty()
     }
     let journal = "$base/.changes"
@@ -550,8 +549,7 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
         for path in enqueue_events(scan.dir,stats.id,stats.notices)? { paths.push(path.clone()) }
     }
     let pruned=expire_rows(scan.dir,mut scan.rows,16)?
-    let responses=prune_responses(scan.dir)?
-    let modified=responses || pruned || count>0 || stats.transitioned>0 || !notices.is_empty()
+    let modified=pruned || count>0 || stats.transitioned>0 || !notices.is_empty()
     if modified && !publish_changes() { fail std.sys.io(.Invalid,"expiry commit") }
     std.sys.Fs.remove(journal)?
     finished = true

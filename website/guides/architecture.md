@@ -50,34 +50,6 @@ sync. An interrupted publication still leaves a durable intent for
 restart recovery. HA already serializes publication under its global
 lock and skips this extra step.
 
-On `main`, [transformed responses](OPERATIONS.md#return-a-transformed-object)
-use `.responses/<route>` inside a bucket. The initial record binds a
-random route and the hash of a 256-bit token to the reader credential,
-source generation and expiry. A signed callback must match the record
-and have permission on the source key. The worker checks these conditions
-before accepting a body and again under the publication lock.
-
-The server streams the body into a private stage using the store's
-encryption settings. It checks the supplied digests and reads the stage
-back before publication. One atomic rename replaces the pending record
-with the response and removes the token hash. The first successful
-writer wins. HA commits that replacement through Raft. A GET pins the
-file, releases the locks, verifies its SHA-256 and streams the body.
-Clients receive no partial callback data while the writer is uploading.
-The response never enters the listing index, external mirror queue or
-backups. As with objects, encryption leaves header metadata readable.
-
-On `main`, [GetObjectTorrent](OPERATIONS.md#download-a-torrent-file)
-pins the current generation under the same locks as GET. The worker
-releases the locks before reading up to 64 KiB at a time. It checks the
-multipart index and computes the stored payload digest and BitTorrent
-piece hashes in one pass over the plaintext. SHA-1 identifies 256 KiB
-pieces in the torrent. Kooler checks storage integrity separately with
-SHA-256 or a legacy MD5 ETag. A mismatch returns 500 before any metainfo
-leaves the server. At the size limit, the piece hashes occupy 400 KiB.
-Each request generates its own response without writing files or Raft
-entries. Download counters measure the metainfo bytes.
-
 On `main`, the [Blood encryption code](src/storage/encryption.blood) buffers up to
 64 KiB of plaintext per staged write. Multipart completion uses the same
 buffer across part boundaries and the part index. OpenSSL authenticates
@@ -151,11 +123,6 @@ finishes a durable intent before serving. HA commits the destination,
 source removal and receipts in one Raft entry. External S3 mirrors apply
 the two key changes separately.
 
-On `main`, `.accelerate` holds the bucket's [acceleration setting](OPERATIONS.md#bucket-acceleration).
-An absent file means the setting is unset. PUT atomically replaces the
-file with `Enabled` or `Suspended`. Raft and backups preserve the value.
-The gateway and transfer workers use the same routes in either state.
-
 On `main`, [website settings](OPERATIONS.md#bucket-website-configuration)
 live alongside the bucket's other configuration files. HA replicates updates
 and deletions through Raft. A backup includes the settings as they stood
@@ -163,9 +130,9 @@ at the backup point.
 
 The optional [website hostname](/kooler/hosting/) shares the same listener.
 Kooler selects the host before console or S3 dispatch. Each website request
-checks quorum in HA, then checks the [request payment setting](OPERATIONS.md#bucket-request-payment)
-and public access rules under the bucket lock. Raft and backups preserve
-the `.request-payment` marker that blocks anonymous requests.
+checks quorum in HA, then checks public access rules under the bucket lock.
+Raft and backups preserve the legacy `.request-payment` marker that blocks
+anonymous requests on older buckets.
 The worker opens the file before releasing the lock and
 streams it through the same download path as S3. The hostname mapping comes
 from the environment and stays outside backups.

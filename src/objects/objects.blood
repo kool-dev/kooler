@@ -382,16 +382,6 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     if meta.key != key || length < meta.size { return error_response(500, "InternalError") }
     if params.contains("attributes") { return attributes(req,path,meta,date[6..35].clone())? }
     let offset = length - meta.size
-    if params.contains("torrent") {
-        if meta.size==0 { return error_response(400,"InvalidRequest") }
-        if !torrent_size(meta.size) { return error_response(400,"EntityTooLarge") }
-        transfer.download=path.clone()
-        transfer.offset=offset
-        transfer.torrent=.Some(move meta)
-        return http.Response.empty(200).with_content_type("application/x-bittorrent")
-            .with_header("Content-Disposition","attachment; filename=\"object.torrent\"")
-            .with_header("Cache-Control","private, no-store")
-    }
     let range = req.header("range")
     let part_count = 0u64
     let part_algorithm = ""

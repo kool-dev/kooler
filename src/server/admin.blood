@@ -31,7 +31,6 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
         buckets += 1
         for entry in std.sys.Fs.list(folder)? {
             if verify && entry.name==".metadata" { let _=read_tables(folder)? }
-            if verify && entry.name==".accelerate" { let _=acceleration_status(folder)? }
             if verify && entry.name==".directory" {
                 if !dir.name.ends_with("--x-s3") || std.sys.Fs.read_text("$folder/.directory")?.len()!=32 {
                     fail std.sys.io(.Invalid,folder)
@@ -46,12 +45,6 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                 for file in std.sys.Fs.list("$folder/${entry.name}")? {
                     if entry.name==".restore-jobs" && !file.name.ends_with(".select") { continue }
                     let _=load_event("$folder/${entry.name}/${file.name}")?
-                }
-            }
-            if verify && entry.name==".responses" {
-                for file in std.sys.Fs.list("$folder/.responses")? {
-                    let (meta,_)=read_response(folder,file.name)?
-                    verify_payload("$folder/.responses/${file.name}",meta)?
                 }
             }
             if verify && entry.name==".annotations" {

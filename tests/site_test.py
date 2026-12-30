@@ -3,9 +3,9 @@
 import http.client
 import json
 import tempfile
+from pathlib import Path
 from urllib.parse import urlsplit
 
-import request_payment_test as payment
 import website_test as settings
 from public_access_test import DEFAULTS, expect
 from s3 import server
@@ -75,7 +75,40 @@ def publish(client):
     verify(client)
 
 
+def retired_operations(client):
+    body, _ = request(
+        client, "/WriteGetObjectResponse", 501, method="POST", host="s3.example.test"
+    )
+    assert b"<Code>NotImplemented</Code>" in body
+    expect(
+        501,
+        "NotImplemented",
+        client.get_object_torrent,
+        Bucket=BUCKET,
+        Key="index.html",
+    )
+    expect(501, "NotImplemented", client.get_bucket_request_payment, Bucket=BUCKET)
+    expect(
+        501, "NotImplemented", client.get_bucket_accelerate_configuration, Bucket=BUCKET
+    )
+    expect(
+        501,
+        "NotImplemented",
+        client.put_bucket_request_payment,
+        Bucket=BUCKET,
+        RequestPaymentConfiguration={"Payer": "Requester"},
+    )
+    expect(
+        501,
+        "NotImplemented",
+        client.put_bucket_accelerate_configuration,
+        Bucket=BUCKET,
+        AccelerateConfiguration={"Status": "Enabled"},
+    )
+
+
 def verify(client):
+    retired_operations(client)
     body, headers = request(client, "/?versionId=ignored&website&tagging")
     assert body == HOME and headers["Content-Type"] == "text/html"
     assert (
@@ -273,7 +306,8 @@ def standalone():
             block(client, DEFAULTS)
         with server(data, KOOLER_WEBSITE=ENDPOINT) as (client, _):
             publish(client)
-            payment.configure(client, BUCKET)
+            marker = Path(data) / BUCKET / ".request-payment"
+            marker.write_text("Requester")
             request(client, status=403)
             request(client, "/index.html", 403, method="HEAD")
             request(client, "/docs", 403, **{"x-amz-request-payer": "requester"})
@@ -281,7 +315,7 @@ def standalone():
                 client.get_object(Bucket=BUCKET, Key="index.html")["Body"].read()
                 == HOME
             )
-            payment.configure(client, BUCKET, payment.OWNER)
+            marker.unlink()
             verify(client)
             standalone_redirects(client)
             for method in ["PUT", "POST", "DELETE", "OPTIONS"]:

@@ -40,8 +40,6 @@ shareable extern service Native {
 struct Transfer {
     receipt_read: bool = false
     accessed: Option<Metadata> = .None
-    callback: bool = false
-    torrent: Option<Metadata> = .None
     express: bool = false
     tail: UploadTail = UploadTail {}
     assembly: str = ""

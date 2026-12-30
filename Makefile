@@ -23,10 +23,7 @@ s3-test: build
 	uv run --with boto3==1.45.9 python tests/metadata_test.py
 	uv run --with boto3==1.45.9 python tests/update_encryption_test.py
 	uv run --with boto3==1.45.9 python tests/abac_test.py
-	uv run --with boto3==1.45.9 python tests/acceleration_test.py
 	uv run --with boto3==1.45.9 python tests/directory_test.py
-	uv run --with boto3==1.45.9 python tests/torrent_test.py
-	uv run --with boto3==1.45.9 python tests/object_response_test.py
 	uv run --with boto3 python tests/buckets_test.py
 	uv run --with boto3 python tests/get_part_test.py
 	uv run --with boto3 --with awscrt python tests/checksum_test.py
@@ -45,7 +42,6 @@ s3-test: build
 	uv run --with boto3 python tests/lifecycle_test.py
 	uv run --with boto3 python tests/transitions_test.py
 	uv run --with boto3 python tests/default_class_test.py
-	uv run --with boto3 python tests/request_payment_test.py
 	uv run --with boto3 python tests/bucket_metrics_test.py
 	uv run --with boto3 python tests/headers_test.py
 	uv run --with boto3 python tests/cors_test.py

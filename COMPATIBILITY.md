@@ -10,8 +10,8 @@ HA deployments.
 The [roadmap](https://github.com/kool-dev/kooler/blob/main/ROADMAP.md#partial-operation-audit)
 groups partial operations by client impact and AWS service dependencies.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates local Object Lambda responses, BitTorrent metainfo, directory buckets, bucket acceleration settings, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, scheduled bucket inventories,
-object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates directory buckets, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, scheduled bucket inventories,
+object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
 in 0.9.0. Check the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
@@ -125,7 +125,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | DeleteBucketMetricsConfiguration | Core | Idempotent removal by ID. |
 | DeleteBucketReplication | Core | Idempotent removal. Leaves previously delivered objects in place. |
 | DeleteBucketWebsite | Core | Idempotent removal. Leaves objects and access settings intact. |
-| GetBucketAccelerateConfiguration | Partial | Returns the [saved setting](OPERATIONS.md#bucket-acceleration) or omits `Status` when unset. `Enabled` does not indicate an accelerated network path. |
+| GetBucketAccelerateConfiguration | No | Transfer acceleration is unavailable. |
 | GetBucketAnalyticsConfiguration | Core | Returns the saved filter and storage class analysis settings or `404 NoSuchConfiguration`. |
 | GetBucketDefaultStorageClass | Core | Returns the configured class or `STANDARD` for a bucket without a setting. |
 | GetBucketIntelligentTieringConfiguration | Core | Returns the saved configuration or `404 NoSuchConfiguration`. |
@@ -137,15 +137,15 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketNotification | Partial | The legacy SDK model represents one queue. Use `GetBucketNotificationConfiguration` for multiple rules. |
 | GetBucketNotificationConfiguration | Core | Returns all saved queue configurations in order, including IDs, events and encoded prefix and suffix filters. An unconfigured bucket returns an empty configuration. |
 | GetBucketReplication | Core | Returns the saved role and rules or `404 ReplicationConfigurationNotFoundError`. |
-| GetBucketRequestPayment | Core | The administrator can read the saved payer. Defaults to `BucketOwner`. |
+| GetBucketRequestPayment | No | See [upgrading older buckets](OPERATIONS.md#retired-s3-operations). |
 | GetBucketWebsite | Core | Returns the saved configuration or `404 NoSuchWebsiteConfiguration`. |
-| GetObjectTorrent | Partial | [Trackerless BitTorrent v1 metainfo](OPERATIONS.md#download-a-torrent-file) for the current object, 1 byte to less than 5 GiB. Requires `s3:GetObject`. No directory buckets or built-in seeding. |
+| GetObjectTorrent | No | Download objects with `GetObject`. |
 | ListBucketAnalyticsConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the bucket and operation. |
 | ListBucketIntelligentTieringConfigurations | Core | Sorted by ID, 100 per page. Continuation tokens are specific to the bucket and operation. |
 | ListBucketInventoryConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the source bucket and operation. |
 | ListBucketMetricsConfigurations | Core | Up to 100 configurations per page, ordered by ID with a bucket-specific continuation token. |
 | ListDirectoryBuckets | Partial | Scoped, sorted pages with signed cursors. Use `s3express` signing or specify `MaxDirectoryBuckets` (0–1,000) with `s3v4`. |
-| PutBucketAccelerateConfiguration | Partial | Stores `Enabled` or `Suspended`. Dotted bucket names cannot enable acceleration. No edge network or alternate endpoint. |
+| PutBucketAccelerateConfiguration | No | Transfer acceleration is unavailable. |
 | PutBucketAnalyticsConfiguration | Partial | [Daily storage class CSV](OPERATIONS.md#bucket-analytics) with prefix and tag filters. Separate local destination, one file per day. No access history, transition recommendations or cross-account delivery. |
 | PutBucketDefaultStorageClass | Core | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. |
 | PutBucketIntelligentTieringConfiguration | Core | [Maintenance scans](OPERATIONS.md#intelligent-tiering-configurations) apply Archive Access and Deep Archive Access rules to idle versions of at least 128 KiB. Supports prefix, tag and `And` filters. |
@@ -155,7 +155,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketNotification | Partial | Legacy queue configuration with a Kooler destination. |
 | PutBucketNotificationConfiguration | Partial | Up to 100 [local queue rules](https://kool-dev.github.io/kooler/notifications/) in 64 KiB with durable retries for creation, removal and restore events. On `main`, [lifecycle events](https://kool-dev.github.io/kooler/notifications/#track-lifecycle-changes) include `s3:LifecycleExpiration:*` and `s3:LifecycleTransition`. Rejects ambiguous filters. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |
-| PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website and object requests. Administrator only. No cross-account billing or `RequestCharged` response. |
+| PutBucketRequestPayment | No | Use [Public Access Block](OPERATIONS.md#bucket-public-access-block) to restrict anonymous reads. |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
 | RenameObject | Partial | Atomic within a directory bucket, with source and destination conditions. Rewrites the payload. Remembers the last 256 client tokens per bucket. |
 | RestoreObject | Partial | [Local restores](OPERATIONS.md#restore-an-archived-object) for `GLACIER`, `DEEP_ARCHIVE` and Intelligent-Tiering (omit `Days`). Immediate by default. Durable jobs support [speed upgrades](OPERATIONS.md#speed-up-a-pending-restore), HEAD, `RestoreStatus` and restore notifications. Duplicate or slower requests return 409. Deep archives reject `Expedited`. SELECT restores and offline retrieval are unavailable. |
@@ -164,7 +164,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | UpdateBucketMetadataInventoryTableConfiguration | Partial | Enables or disables an on-demand report of versions and delete markers. |
 | UpdateBucketMetadataJournalTableConfiguration | Partial | Changes local retention. Physical cleanup requires maintenance or HA expiry scans. |
 | UpdateObjectEncryption | Partial | [Local key rotation](OPERATIONS.md#change-an-object-encryption-key) by KMS key ARN for an encrypted current or named version. Rewrites and verifies the generation. No AWS KMS, Bucket Keys or envelope rewrap. |
-| WriteGetObjectResponse | Partial | [Local signed handoff](OPERATIONS.md#return-a-transformed-object) with a single-use token, 64 MiB maximum and selected response headers and statuses. Requires an external worker. No AWS Lambda invocation or access points. |
+| WriteGetObjectResponse | No | Object Lambda and local response handoffs are unavailable. |
 
 ## Regression coverage and open cases
 

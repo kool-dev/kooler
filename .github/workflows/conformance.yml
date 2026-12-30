@@ -108,14 +108,8 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/update_encryption_test.py --ha
       - name: Verify bucket tag grants and denies after encrypted HA failover
         run: uv run --with boto3==1.45.9 python tests/abac_test.py --ha
-      - name: Recover bucket acceleration settings after encrypted HA failover
-        run: uv run --with boto3==1.45.9 python tests/acceleration_test.py --ha
       - name: Recover directory sessions and renames after encrypted HA failover
         run: uv run --with boto3==1.45.9 python tests/directory_test.py --ha
-      - name: Verify BitTorrent metainfo after encrypted HA failover
-        run: uv run --with boto3==1.45.9 python tests/torrent_test.py --ha
-      - name: Recover pending and consumed Object Lambda tokens after encrypted HA failover
-        run: uv run --with boto3==1.45.9 python tests/object_response_test.py --ha
 
   power:
     needs: build
