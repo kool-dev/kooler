@@ -63,11 +63,17 @@ def seed(root, count):
 
 def recover(clients, groups, volumes, active, count, start, target):
     peak = [0, 0]
+    largest_wal = 0
     commits, routes = {}, {}
     while time.monotonic() - start < 900:
         now = time.monotonic() - start
         peak = list(map(max, peak, sample([groups[i] for i in active])[2:]))
         for i in active:
+            try:
+                wal = (volumes[i] / ".work/.catalog.sqlite-wal").stat()
+                largest_wal = max(largest_wal, wal.st_size)
+            except FileNotFoundError:
+                pass  # A checkpoint or the last connection close can remove it.
             raft = volumes[i] / ".raft"
             state = json.loads((raft / "state").read_text())
             if state["commit"] > target:
@@ -93,6 +99,7 @@ def recover(clients, groups, volumes, active, count, start, target):
                     "ready_s": time.monotonic() - start,
                     "peak_anon_mib": peak[0],
                     "peak_total_mib": peak[1],
+                    "largest_sampled_voter_wal_mib": largest_wal / 1024**2,
                 },
                 flush=True,
             )

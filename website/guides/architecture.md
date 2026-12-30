@@ -149,6 +149,13 @@ An interrupted update, missing catalog, invalid position or gap in the log
 forces a rebuild from the committed checkpoint and log. Allow minutes for
 a full rebuild on a large store, even if a routine restart takes seconds.
 
+On `main`, a voter rebuilding from a Raft checkpoint inserts up to 32
+objects per SQL statement. After every 8,192 objects it commits the rows
+and checkpoints the SQLite write-ahead log. The voter saves its replay
+position only after it has installed the whole checkpoint and applied the
+remaining commits. If it crashes partway through, it starts the rebuild
+again.
+
 Every voter stores a full copy. For 100 GiB of live objects, plan for at
 least 100 GiB **on each voter**, plus space for history, staged uploads,
 the Raft log and recovery. Three 100 GiB volumes won't hold 300 GiB of

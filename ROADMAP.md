@@ -202,6 +202,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 4. HA and recovery
 
+- [x] Batch HA checkpoint inserts on `main` and commit every 8,192 objects.
+  The [million-key test](benchmarks/README.md#ha-recovery-with-one-million-keys)
+  reached readiness in 305.37 seconds cold and 2.49 seconds after SIGKILL.
+  Both followers had one million rows and six bytes of usage before failover.
+  A 100,000-key run also recovered interrupted replay and publication.
+- [ ] Reduce peak anonymous memory during cold reconstruction. The batched
+  Blood run used 514.6 MiB across three voters, up from 455.2 MiB with C.
 - [x] Cut guest power during checkpoint creation and immediately after
   an acknowledged overwrite on `main`. [The QEMU test](tests/power/power.py)
   recovered two standalone versions and all 125 HA versions plus a delete

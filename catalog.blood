@@ -98,6 +98,44 @@ fn finish_rebuild() needs { Catalog } fails { std.sys.IoError } {
     Catalog.batch("DELETE FROM pending; PRAGMA user_version=1; COMMIT")?
 }
 
+// Only for a fresh HA working tree. Checkpoints contain each path once,
+// so a duplicate is an error and no replaced size needs to be read.
+struct SnapshotRows {
+    params: Vec<bsqlite.OwnedVal> = []
+    usage: Map<str,u64> = Map.new<str,u64>()
+    count: u64 = 0
+}
+
+fn flush_snapshot(mut rows: SnapshotRows) needs { Catalog } fails { std.sys.IoError } {
+    if rows.params.is_empty() { return }
+    let sql="INSERT INTO objects VALUES(?,?,?,?)"
+    for _ in 1..rows.params.len()/4 { sql.push(",(?,?,?,?)") }
+    let _=Catalog.run(sql,rows.params)?
+    rows.params.clear()
+    for bucket in rows.usage.keys_view() {
+        let bytes=rows.usage.get(bucket) ?? 0
+        let _=Catalog.run("INSERT INTO usage(bucket,bytes) VALUES(?,?) ON CONFLICT(bucket) DO UPDATE SET bytes=bytes+excluded.bytes",[value(bucket),.Int(bytes.to_i64())])?
+    }
+    rows.usage=Map.new<str,u64>()
+}
+
+fn snapshot_row(mut rows: SnapshotRows,bucket: str,key: str,body: str,size: u64)
+    needs { Catalog } fails { std.sys.IoError } {
+    rows.params.push(value(bucket))
+    rows.params.push(value(key))
+    rows.params.push(value(body))
+    rows.params.push(.Int(size.to_i64()))
+    let used=rows.usage.get(bucket) ?? 0
+    rows.usage.insert(bucket.clone(),used+size)
+    rows.count+=1
+    if rows.count%32==0 { flush_snapshot(mut rows)? }
+    // Bound WAL growth. Until finish_rebuild, user_version remains zero
+    // and the missing .resume forces a fresh reconstruction on restart.
+    if rows.count%8192==0 {
+        Catalog.batch("COMMIT; PRAGMA wal_checkpoint(TRUNCATE); BEGIN IMMEDIATE")?
+    }
+}
+
 fn reserve(bucket: str,key: str,size: u64) -> bool needs { Catalog } fails { std.sys.IoError } {
     Catalog.batch("BEGIN IMMEDIATE")?
     let done=false
@@ -183,6 +221,40 @@ fn seed_queue(targets: Vec<str>,resync: bool) needs { Catalog } fails { std.sys.
     if resync { Catalog.batch("DELETE FROM receipts")? }
     if backfill { Catalog.batch("INSERT OR IGNORE INTO queue(bucket,key) SELECT bucket,key FROM objects")? }
     Catalog.batch("COMMIT")?
+}
+
+test "partial HA snapshot stays invalid across chunk commits and reopen" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db=catalog_db(tmp.path())?
+        provide { CatalogDB(move db,0) } {
+            assert setup_catalog(false)?
+            begin_rebuild()?
+            let rows=SnapshotRows {}
+            for i in 0..8192 {
+                snapshot_row(mut rows,if i%2==0 { "a" } else { "b" },"k$i","body",2)?
+            }
+            snapshot_row(mut rows,"a","tail","body",3)?
+            flush_snapshot(mut rows)?
+            assert number("SELECT bytes FROM usage WHERE bucket='a'")?==8195
+            assert number("SELECT bytes FROM usage WHERE bucket='b'")?==8192
+            // Leave the tail uncommitted, as on an interrupted rebuild.
+        }
+        let reopened=catalog_db(tmp.path())?
+        provide { CatalogDB(move reopened,0) } {
+            assert setup_catalog(false)?
+            assert number("SELECT count(*) FROM objects")?==8192
+            begin_rebuild()?
+            let rows=SnapshotRows {}
+            snapshot_row(mut rows,"b","new","body",7)?
+            flush_snapshot(mut rows)?
+            finish_rebuild()?
+            assert !setup_catalog(false)?
+            assert number("SELECT count(*) FROM objects")?==1
+            assert number("SELECT bytes FROM usage")?==7
+        }
+    }
 }
 
 test "catalog accounts for outstanding reservations and replacement growth" {

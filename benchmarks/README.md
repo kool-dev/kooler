@@ -34,34 +34,49 @@ make image
 uv run --with boto3 python tests/recovery_bench.py
 ```
 
-One Docker run on Btrfs used three voters with two workers each. The
+Each Docker run on Btrfs used three voters with two workers each. The
 synthetic checkpoint contained a million distinct zero-byte objects in
 one bucket. The voters shared immutable fixture inodes on one host.
 Each had its own Raft state, working tree and SQLite database.
 
-| Phase | Time to readiness | Peak anonymous memory | Peak total memory |
-| --- | ---: | ---: | ---: |
-| Cold recovery, three voters | 322.54 s | 455.2 MiB | 3272.7 MiB |
-| Leader paused, two surviving voters | 3.15 s | 7.0 MiB | 467.1 MiB |
-| Restart after SIGKILL, three voters | 3.30 s | 14.2 MiB | 20.7 MiB |
+| Catalog | Phase | Time to readiness | Peak anonymous memory | Peak total memory |
+| --- | --- | ---: | ---: | ---: |
+| C, `542ce9f` | Cold recovery | 322.54 s | 455.2 MiB | 3272.7 MiB |
+| Blood, `96bc4af` | Cold recovery | 383.09 s | 514.0 MiB | 4975.1 MiB |
+| Blood, batched | Cold recovery | 305.37 s | 514.6 MiB | 5364.2 MiB |
+| C, `542ce9f` | Leader paused | 3.15 s | 7.0 MiB | 467.1 MiB |
+| Blood, `96bc4af` | Leader paused | 4.67 s | 6.9 MiB | 2039.9 MiB |
+| Blood, batched | Leader paused | 5.06 s | 6.7 MiB | 707.8 MiB |
+| C, `542ce9f` | Restart after SIGKILL | 3.30 s | 14.2 MiB | 20.7 MiB |
+| Blood, `96bc4af` | Restart after SIGKILL | 2.50 s | 17.6 MiB | 23.8 MiB |
+| Blood, batched | Restart after SIGKILL | 2.49 s | 13.7 MiB | 19.1 MiB |
 
 The cold timer starts after container setup, so it excludes some startup
-work. Each voter spent 322.2–322.4 seconds installing checkpoint files,
-including approximately 241–242 seconds reading headers, validating keys
-and building SQLite rows. The driver sampled aggregate cgroup memory
-roughly every 100 ms. Total memory includes kernel charges and file cache.
+work. The driver sampled aggregate cgroup memory roughly every 100 ms
+across three voters, or two while the leader was paused. Total memory
+includes kernel charges and file cache. Each result comes from one run.
+Election timing varies between runs.
+
+On `main`, batching cut cold recovery by 77.72 seconds compared with
+the first Blood run. Peak anonymous memory remained 59.4 MiB above the
+C baseline. During failover, the new leader committed its election entry
+at 4.74 seconds and reached readiness 0.32 seconds later.
+
+The batched run used image `sha256:ad94dfd10f35f46d7737528013e7649e488390ee6d133b388c578364dfd9118e`.
+The largest SQLite WAL sampled on any voter during reconstruction was
+8.09 MiB. Sampling can miss short peaks. Larger metadata and a different
+key order can change how many pages each transaction writes.
 
 Before pausing the leader, the driver created, overwrote and deleted keys,
 then checked both followers for exactly one million rows and six bytes of
-usage. The new leader committed its election entry at 2.82 seconds and
-served the updated data without a full rebuild.
+usage. The new leader served the updated data without a full rebuild.
 
 Next the driver killed one follower, overwrote a key and killed the
 remaining pair. The restart timer started before `docker start`. All
 three reused their catalogs, starting at commits 6, 7 and 7. After the
 election, each catalog held one million rows totaling 17 bytes at commit
 8. The driver checked signed HEAD, LIST and GET requests, including the
-last acknowledged overwrite. This single run doesn't measure a million
+last acknowledged overwrite. These tests don't measure a million
 uploads, full listing throughput, power loss or independent disk latency.
 
 For a smaller test that also kills a follower between file installation

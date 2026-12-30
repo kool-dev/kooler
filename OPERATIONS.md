@@ -62,8 +62,11 @@ Preserve the database and WAL for the replication queue.
 On `main`, Blood's `bsqlite` limits the active WAL to 262,144 frames
 (1 GiB of page data with 4 KiB pages). A long-running reader can delay
 checkpointing and cause writes to fail with `Error.ResourceLimit`. Close
-external readers and restart Kooler. A single rebuild that exceeds this
-limit still fails after restart. Keep the original data and catalog intact.
+external readers and restart Kooler. On `main`, HA checkpoint recovery
+splits the catalog rebuild into transactions of up to 8,192 objects.
+Standalone `reindex` still uses one transaction. If that transaction
+exceeds the limit, restarting won't fix it. Keep the original data and
+catalog intact.
 
 Budget space for old versions, parts, staged copies, headers and indexes.
 `KOOLER_BUCKET_QUOTA` counts current payload bytes only. `KOOLER_MIN_FREE_BYTES`

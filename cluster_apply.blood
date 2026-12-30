@@ -124,7 +124,7 @@ fn catch_up(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio 
     false
 }
 
-fn apply_file(file: LogFile, src: str, snapshot: bool, mut catalog_ms: u64) needs { Catalog, Native, std.sys.Fs }
+fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, mut catalog_ms: u64) needs { Catalog, Native, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let name=file.name
     if !safe_file(name) { fail std.sys.io(.Invalid,name) }
@@ -155,7 +155,7 @@ fn apply_file(file: LogFile, src: str, snapshot: bool, mut catalog_ms: u64) need
         if !meta.deleted { body=std.json.encode(meta); size=meta.size }
     }
     if snapshot {
-        if !body.is_empty() { record(parts[0],key,body,size,true)? }
+        if !body.is_empty() { snapshot_row(mut rows,parts[0],key,body,size)? }
         catalog_ms+=Native.millis()-start
         return
     }
@@ -180,8 +180,9 @@ fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.s
         let dir=log_dir(state,index)
         let start=Native.millis()
         let catalog_ms=0u64
+        let rows=SnapshotRows {}
         for i in 0..entry.files.len() {
-            apply_file(entry.files[i],"$dir/$i",snapshot,mut catalog_ms)?
+            apply_file(entry.files[i],"$dir/$i",snapshot,mut rows,mut catalog_ms)?
             track_work(entry.files[i].name,entry.files[i].removed,mut dirs)?
             if snapshot && (i+1)%100000==0 {
                 std.sys.Stdio.eprintln("Kooler: checkpoint $index indexed ${i+1} files in ${Native.millis()-start} ms")
@@ -190,6 +191,7 @@ fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.s
         flush_work(dirs)?
         if snapshot {
             let flush=Native.millis()
+            flush_snapshot(mut rows)?
             finish_rebuild()?
             catalog_ms+=Native.millis()-flush
             std.sys.Stdio.eprintln("Kooler: checkpoint $index total_ms=${Native.millis()-start} catalog_ms=$catalog_ms")
