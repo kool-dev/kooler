@@ -31,11 +31,12 @@ check goes to syncing the empty journal.
 ## Partial operation audit
 
 The [botocore 1.45.9 matrix](COMPATIBILITY.md) covers 119 operations on
-`main`: 62 Core and 57 Partial. The groups below assign each Partial operation
+`main`: 62 Core, 56 Partial and one unsupported (`SelectObjectContent`).
+The groups below assign each Partial operation
 one primary reason for follow-up. Some span both categories. For example,
 local queue filters matter to self-hosted clients even when AWS SQS is absent.
 
-### Client behavior to verify or extend (35)
+### Client behavior to verify or extend (34)
 
 | Priority | Operations | What to check |
 | --- | --- | --- |
@@ -44,7 +45,7 @@ local queue filters matter to self-hosted clients even when AWS SQS is absent.
 | Access control | `GetBucketAcl`, `PutBucketAcl`, `PutBucketPolicy`, `PutPublicAccessBlock`, `GetObjectAcl`, `PutObjectAcl` | Policy conditions, XML grants and public access blocks. Preserve private defaults. |
 | Data protection | `PutObjectLockConfiguration`, `PutObjectRetention`, `GetBucketLifecycle`, `PutBucketLifecycle`, `PutBucketLifecycleConfiguration`, `PutBucketReplication` | Retention boundaries, legacy rules, tag filters and replication of version history. |
 | Reports and events | `GetBucketNotification`, `PutBucketNotification`, `PutBucketNotificationConfiguration`, `PutBucketAnalyticsConfiguration`, `PutBucketInventoryConfiguration`, `PutBucketLogging`, `PutBucketMetricsConfiguration` | Legacy queue responses, event coverage, report formats and tag filters. |
-| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, SELECT output settings, SQL coverage and Parquet. |
+| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject` | Session scope, size limits, pagination, redirects, token replay and archive retrieval. |
 
 ### Local design or AWS service dependencies (22)
 
@@ -114,7 +115,12 @@ tag identifies a build; production readiness requires the checks below.
   The newer three-byte object counted once, a marker counted zero and the
   consumed completion notification stayed deleted. All 119 Blood tests passed
   in debug and release.
-- [x] Audit all 57 Partial operations. [The matrix test](tests/compatibility_test.py)
+- [x] Remove S3 Select and SELECT restore jobs on `main`.
+  [Signed requests](tests/restore_test.py) returned `501 NotImplemented`
+  for both APIs. Ordinary encrypted restores survived standalone restart
+  and two HA leader losses in both replication modes. All 117 remaining
+  Blood tests passed in debug and release.
+- [x] Audit all 56 Partial operations. [The matrix test](tests/compatibility_test.py)
   checks that each appears once in the audit.
 - [x] On `main`, [signed marker tests](tests/delete_marker_test.py) verified
   GET, HEAD, CopyObject and UploadPartCopy after standalone restart and
@@ -137,12 +143,6 @@ tag identifies a build; production readiness requires the checks below.
   disappeared. All 114 Blood tests passed in debug and release.
   `GetBucketNotificationConfiguration` now meets the core criteria
   (62 core, 57 partial).
-- [x] On `main`, [query archived versions](OPERATIONS.md#query-an-archive).
-  [Signed tests](tests/restore_test.py) verified one encrypted 131,072-byte
-  output version, its SHA-256 and ETag, and a locked source after standalone
-  SIGKILL and two HA leader losses in both replication modes. Revoking
-  destination access cancelled a queued job. All 124 Blood tests passed
-  in debug and release.
 - [x] On `main`, [upgrade pending restore speeds](OPERATIONS.md#speed-up-a-pending-restore).
   Bulk to Standard survived standalone SIGKILL and encrypted HA leader loss
   with both whole-file and chunk replication. Standalone accepted Expedited
@@ -255,8 +255,7 @@ tag identifies a build; production readiness requires the checks below.
   signing scope, interrupted uploads, bad checksums, two concurrent writers,
   credential isolation, restart and two encrypted HA leader losses with
   both replication modes. A 64 MiB encrypted round trip matched SHA-256
-  with 12,412 KiB peak worker RSS. All 119 operations in the pinned SDK
-  model now have a handler. The matrix still lists partial implementations.
+  with 12,412 KiB peak worker RSS.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
   defaults and lifecycle validation into [direct Blood tests](src/buckets/bucket_controls_tests.blood).
@@ -280,52 +279,6 @@ tag identifies a build; production readiness requires the checks below.
   Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
-- [x] On `main`, support [NOT, IS NULL and IS NOT NULL](OPERATIONS.md#filter-null-values).
-  [Blood tests](src/objects/select_tests.blood) covered all 27 combinations
-  of true, false and unknown for three predicates. A local encrypted query
-  comparison with SQLite matched 41,472 row decisions across 512 generated
-  expressions. [Signed tests](tests/select_test.py) verified the same stored
-  JSON Lines data before and after standalone restart and HA leader loss in
-  both replication modes. All 137 Blood tests passed in debug and release.
-- [x] On `main`, stream [SUM, AVG, MIN, MAX and COUNT](OPERATIONS.md#calculate-aggregates)
-  in one pass. [Signed tests](tests/select_test.py) verified 65,537 matches
-  across encrypted standalone restart and HA leader loss in both transfer
-  modes. A local comparison with SQLite matched plain, gzip and BZIP2 JSON
-  Lines, a byte range and an encrypted archive result. A single encrypted
-  worker processed 1,048,576 two-byte CSV rows in 0.27 s with peak RSS
-  unchanged at 19,060 KiB during the query. All 135 Blood tests passed in
-  debug and release.
-- [x] On `main`, support `OR` and nested parentheses in [Select queries](OPERATIONS.md#query-an-object).
-  [Blood tests](src/objects/select_tests.blood) checked precedence for all
-  16 truth assignments across four comparisons, skipped casts and invalid
-  groups. A local comparison against SQLite matched 4,096 row decisions
-  across 256 generated predicates. [Signed queries](tests/select_test.py)
-  passed after encrypted standalone restart and HA leader loss in both
-  replication modes, including [archive queries](tests/restore_test.py).
-  All 131 Blood tests passed in debug and release.
-- [x] On `main`, decode [BZIP2 in Blood](src/objects/select_bzip.blood).
-  [Signed Select tests](tests/select_test.py) verified encrypted CSV and JSON
-  across restart and HA leader loss. Both HA transfer modes also recovered a
-  [BZIP2 archive query](tests/restore_test.py). All 128 Blood tests passed
-  in debug and release. A local encrypted single-worker run returned the
-  original 1,210,000 CSV bytes at every compression level. Worker peak RSS
-  stayed at 16,612 KiB for one and 16 concatenated level-9 members (1.21 MB
-  and 19.36 MB decoded). A separate 1,028 MiB input of repeated CSV comment
-  lines stopped at the 1 GiB limit with `MaxDecompressedSizeExceeded`.
-- [x] On `main`, support [Select scan ranges](OPERATIONS.md#split-a-select-query-by-byte-range).
-  [Blood tests](src/objects/select_range_tests.blood) checked 660 combinations
-  of bounds and block sizes. [Signed requests](tests/select_test.py) verified
-  CRLF, CSV headers, a split UTF-8 character, suffix scans and an unterminated
-  final row. An encrypted JSON Lines scan at offset 200,001 reported 17 bytes
-  scanned and 10 processed before and after standalone restart and HA leader
-  loss with both transfer modes. All 126 Blood tests passed in debug and release.
-- [x] Stream [S3 Select](OPERATIONS.md#query-an-object) on `main`.
-  [Blood tests](src/objects/select_tests.blood) exercise byte boundaries,
-  event CRCs, SQL validation and object permissions. [Signed clients](tests/select_test.py)
-  verified CSV, gzip JSON, terminal errors, a concurrent 8 MiB overwrite
-  and scoped reads after encrypted HA failover. A local single-worker
-  CSV count took 0.289 s for 524,288 rows (64 MiB). The worker's peak RSS
-  rose from 16,084 KiB after the 4 MiB run to 16,260 KiB after the 64 MiB run.
 - [x] Add the four [bucket inventory APIs](OPERATIONS.md#bucket-inventory)
   and scheduled gzip CSV delivery on `main`. [Blood tests](src/buckets/inventory_tests.blood)
   cover weekly scheduling, 300 catalog rows, revoked access and a recreated

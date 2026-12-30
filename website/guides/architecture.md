@@ -78,42 +78,6 @@ leaves the server. At the size limit, the piece hashes occupy 400 KiB.
 Each request generates its own response without writing files or Raft
 entries. Download counters measure the metainfo bytes.
 
-On `main`, [S3 Select](OPERATIONS.md#query-an-object) pins the same file
-as a GET. In HA, the leader checks quorum first. The worker releases the
-locks before processing 64 KiB blocks. The [Blood query parser](src/objects/select_plan.blood)
-builds a plan for one object. On `main`, it records which comparison to
-run next for each true or false result in a `WHERE` clause. The worker
-follows these branches in order, skipping unnecessary comparisons without
-building an expression tree for each row. The parser pushes `NOT` down to
-individual tests and reverses the branches for negated groups. Comparisons
-with null stay unknown under negation, so only an explicit [null test](OPERATIONS.md#filter-null-values)
-can match a null value directly. Queries never run against SQLite. The
-[streaming reader](src/objects/select_stream.blood) carries partial records
-between blocks, checks encrypted blocks before decoding and frames results
-with CRC32 checksums. A slow client occupies a worker until the query ends.
-
-On `main`, [aggregate queries](OPERATIONS.md#calculate-aggregates) keep
-one accumulator per result column. Each matching row updates the counts,
-sums or extrema before the worker discards it. Floating-point sums use
-compensated summation to reduce rounding error. The worker emits a single
-row after the scan completes, including for an empty input.
-
-On `main`, the [Blood BZIP2 decoder](src/objects/select_bzip.blood) reads
-compressed bytes through the same authenticated object reader. It stores one
-transform block of up to 900,000 entries, with the byte and its inverse
-Burrows-Wheeler index packed into one 32-bit word. Run-length expansion
-feeds the parser at most 64 KiB at a time. The decoder verifies each block
-CRC and the combined CRC at the end of each member. `LIMIT` can finish a
-query before it reaches those checks. A successful limited query therefore
-doesn't verify the whole file.
-
-For [ScanRange](OPERATIONS.md#split-a-select-query-by-byte-range) on `main`,
-the worker seeks one byte before the requested start. If that byte is a
-newline, the next row starts inside the range. Otherwise the worker skips
-the partial row before decoding UTF-8. It reads through the newline of the
-last eligible row or EOF. CSV queries with `USE` or `IGNORE` also read the
-original header. Encrypted reads authenticate each touched block.
-
 On `main`, the [Blood encryption code](src/storage/encryption.blood) buffers up to
 64 KiB of plaintext per staged write. Multipart completion uses the same
 buffer across part boundaries and the part index. OpenSSL authenticates
@@ -324,18 +288,6 @@ In HA the leader commits the new grant, marker removal and completion
 notification together. Standalone uses the notification intent journal
 to recover an interrupted change. A new leader or a restarted server can
 resume from disk without the previous process's queue.
-
-On `main`, each [SELECT restore](OPERATIONS.md#query-an-archive) stores its
-request, caller, source generation and destination bucket creation time in
-`.restore-jobs/<id>.select`. The record uses the same encryption and checksum
-format as the notification queue. Worker zero opens the source under the
-publication lock, releases the lock and streams matching rows into a staging
-file. Long queries can delay other jobs on that worker.
-
-Before publication the worker checks the generation, permissions and
-destination again. HA commits the result and job removal together. After
-a standalone crash, the worker skips an existing result key. An interrupted
-scan restarts from the beginning. No partial result is visible to readers.
 
 On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses

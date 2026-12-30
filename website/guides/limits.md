@@ -44,19 +44,6 @@ deletes in `0.9.0`.**
   markers and continuation tokens. SQLite indexes current keys. Version and
   multipart upload listings scan the filesystem and support prefix, delimiter,
   URL encoding and paired pagination markers.
-- On `main`, [S3 Select](OPERATIONS.md#query-an-object) reads UTF-8 CSV
-  or JSON. The request XML limit is 64 KiB. Queries allow 1,024 tokens,
-  64 projected columns or [aggregates](OPERATIONS.md#calculate-aggregates),
-  16 predicates and 16 levels of parentheses in `WHERE`. Each
-  [null test](OPERATIONS.md#filter-null-values) counts as one predicate.
-  Numeric aggregates
-  use signed 64-bit integers or double precision. Input and output records are
-  limited to 1 MiB each, CSV to 4,096 fields and JSON to 64 nesting levels.
-  Each element of a streamed JSON array counts as a separate record.
-  Gzip and BZIP2 input have a 1 GiB decoded limit per query, including
-  concatenated BZIP2 streams. Legacy randomized blocks are unsupported.
-  [ScanRange](OPERATIONS.md#split-a-select-query-by-byte-range)
-  requires uncompressed JSON Lines or CSV with multiline fields disabled.
 - On `main`, [metadata reports](OPERATIONS.md#bucket-metadata-reports)
   use one configuration per bucket. Journal retention starts at seven
   days or can run indefinitely. Reports use local JSON Lines. AWS S3
@@ -113,9 +100,8 @@ deletes in `0.9.0`.**
   the requested days. Deep archives support Bulk and Standard only.
   [Local queues](/kooler/notifications/#wait-for-a-restore) support restore
   initiation, completion and expiry for ordinary restores. On `main`,
-  [SELECT restores](OPERATIONS.md#query-an-archive) always run asynchronously
-  on `GLACIER` and `DEEP_ARCHIVE`. Specify only `BucketName` and `Prefix`
-  under `OutputLocation.S3`. No SELECT notifications or offline retrieval.
+  [S3 Select and SELECT restores](OPERATIONS.md#upgrading-from-a-build-with-s3-select)
+  return `501 NotImplemented`. Offline retrieval is unavailable.
 - Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
   10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.
   HTTP `Transfer-Encoding: chunked` remains limited to 4 GiB minus one byte.

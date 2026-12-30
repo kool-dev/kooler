@@ -200,17 +200,6 @@ fn send_events(paths: Vec<str>, reserve: u64)
 fn retry_events(mut pending: Vec<str>, reserve: u64)
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError } {
-    let selection=""
-    retry_locked(mut pending,reserve,mut selection)?
-    if !selection.is_empty() {
-        let done: Option<bool> = try { finish_selection(selection,reserve)?; true }
-        if done.is_none() { std.sys.Stdio.eprintln("Kooler: SELECT restore deferred: $selection") }
-    }
-}
-
-fn retry_locked(mut pending: Vec<str>, reserve: u64, mut selection: str)
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
-    fails { std.sys.IoError } {
     let base=root()
     let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
     defer close_file(move lock)
@@ -229,7 +218,7 @@ fn retry_locked(mut pending: Vec<str>, reserve: u64, mut selection: str)
             }
             if std.sys.Fs.exists("$dir/.restore-jobs")? {
                 for job in std.sys.Fs.list("$dir/.restore-jobs")? {
-                    if job.kind==.File && (job.name.len()==64 || job.name.ends_with(".select")) { pending.push("$dir/.restore-jobs/${job.name}") }
+                    if job.kind==.File && job.name.len()==64 { pending.push("$dir/.restore-jobs/${job.name}") }
                 }
             }
             if !std.sys.Fs.exists("$dir/.events")? { continue }
@@ -242,7 +231,6 @@ fn retry_locked(mut pending: Vec<str>, reserve: u64, mut selection: str)
         let .Some(path)=(try pending.pop()).ok() else { break }
         if !std.sys.Fs.exists(path)? { continue }
         if leaf(std.path.parent(path) ?? "")==".restore-jobs" {
-            if path.ends_with(".select") { selection=path.clone(); return }
             let finished: Option<bool> = try { finish_restore(path,reserve)?; true }
             if finished.is_none() {
                 std.sys.Stdio.eprintln("Kooler: restore job deferred: $path")

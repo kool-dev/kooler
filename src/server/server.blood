@@ -538,8 +538,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer close_file(move lock)
     // Global, bucket, object in that order. Cross-bucket copies and namespace
     // changes take the global lock alone to avoid inverted lock ordering.
-    let selecting=head.method==.Post && params.contains("select")
-    let cluster_write = ha && head.method!=.Get && !head_only && head.method!=.Options && !selecting
+    let cluster_write = ha && head.method!=.Get && !head_only && head.method!=.Options
     let exclusive = cluster_write || callback || (head.method==.Post && params.contains("kooler-response")) ||
         params.contains("renameObject") || params.contains("restore") || req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete ||
@@ -550,7 +549,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     // any narrower locks, then recheck the settings during delivery.
     let logging = !preflight && !params.contains("logging") && valid_bucket(bucket) &&
         std.sys.Fs.exists("${root()}/$bucket/.logging")?
-    let capture = !selecting && (object_request || browser_post(req) || params.contains("delete")) &&
+    let capture = (object_request || browser_post(req) || params.contains("delete")) &&
         (head.method==.Put || head.method==.Post || head.method==.Delete) &&
         valid_bucket(bucket)
     let subscribed=capture && std.sys.Fs.exists("${root()}/$bucket/.notification")?
@@ -582,7 +581,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     std.sys.Fs.lock(bucket_lock, if website || (!object_request && !head_only) { .Exclusive } else { .Shared })?
     let key_lock = std.sys.Fs.open("${root()}/.locks/k${key_hash[0..4]}", .ReadWriteCreateNoFollow)?
     defer close_file(move key_lock)
-    std.sys.Fs.lock(key_lock, if head.method == .Get || head_only || selecting { .Shared } else { .Exclusive })?
+    std.sys.Fs.lock(key_lock, if head.method == .Get || head_only { .Shared } else { .Exclusive })?
     let journal = "/data/.work/.changes"
     if ha {
         if std.sys.Fs.exists(journal)? || !barrier("check") {
@@ -617,7 +616,10 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         // cleanup, notifications, or any other journaled mutation.
         let replay=transfer.receipt_read && reply.status==200 &&
             transfer.notices.is_empty() && std.sys.Fs.stat(journal)?.len==0
-        if reply.status>=500 || (!replay && !publish_changes(transfer.assembly,transfer.tail)) {
+        // An unsupported operation with no staged changes is a permanent
+        // rejection. Returning 503 would prompt clients to retry it.
+        let unsupported=reply.status==501 && transfer.notices.is_empty() && std.sys.Fs.stat(journal)?.len==0
+        if !unsupported && (reply.status>=500 || (!replay && !publish_changes(transfer.assembly,transfer.tail))) {
             let _ = barrier("abort")
             return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
         }
@@ -640,7 +642,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.lock(lock,if logging { .Exclusive } else { .Shared })?
     }
     let response_body=params.contains("kooler-response") && !transfer.download.is_empty()
-    if transfer.selection.is_none() && !response_body { audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length) }
+    if !response_body { audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length) }
     let rules=Map.new<str,MetricRule>()
     if object_request && !anonymous && !website && !preflight && !browser_post(req) {
         rules=metric_rules("${root()}/$bucket/.metrics") ?? {
@@ -706,20 +708,6 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         sample.processing_ms=millis()-started
         audit_request(req,bucket,target,ctx.access,if valid { 200 } else { 500 },transfer.size,if valid { transfer.length } else { 0 })
         if !valid { return send_reply(peer,error_response(500,"InternalError"),false,false,id)? }
-    }
-    if transfer.selection is .Some(plan) {
-        keep=false
-        let request_id=if id.is_empty() { random_id()? } else { id.clone() }
-        let tx=std.bytes.Bytes.new()
-        tx.push_str("HTTP/1.1 200 OK\r\n")
-        tx.push_bytes(http.date_header(std.sys.Clock.wall()))
-        tx.push_str("${reply.headers}x-amz-request-id: $request_id\r\nContent-Type: application/vnd.amazon.eventstream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
-        send_bytes(peer,tx.view_of())?
-        stream_select(peer,file,plan,transfer.offset,transfer.length,mut sent)?
-        sample.processing_ms=millis()-started
-        audit_request(req,bucket,target,ctx.access,200,transfer.size,sent)
-        let _=Native.count(6,sent)
-        return
     }
     send_reply(peer, move reply, true, keep, id)?
     let buf = std.bytes.Bytes.new()

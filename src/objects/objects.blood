@@ -333,7 +333,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         if source.key!=key || source.deleted { return error_response(404,"NoSuchKey") }
         if (try elements(req.body_bytes(),"RestoreRequest")).ok() is .Some(fields) &&
             value_of(fields,"RestoreRequest/Type")=="SELECT" {
-            return queue_selection(req,dir,source,transfer.access,params.contains("versionId"),fields)?
+            return error_response(501,"NotImplemented")
         }
         return restore_object(req,dir,source,mut transfer)?
     }

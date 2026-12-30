@@ -839,163 +839,6 @@ so allow time for a full local read before the first response byte.
 The torrent stays tied to those bytes after a replacement. Generate a new
 one when the contents change.
 
-### Query an object
-
-On `main`, `SelectObjectContent` reads the current object with
-`s3:GetObject` permission. Use a signed client. A public ACL alone
-doesn't authorize a query. For a CSV file with a `name,qty` header:
-
-```python
-import sys
-
-response = s3.select_object_content(
-    Bucket="example",
-    Key="orders.csv",
-    ExpressionType="SQL",
-    Expression="SELECT s.name, CAST(s.qty AS INT) AS qty FROM S3Object s "
-               "WHERE CAST(s.qty AS INT) >= 10 LIMIT 100",
-    InputSerialization={"CSV": {"FileHeaderInfo": "USE"}},
-    OutputSerialization={"JSON": {}},
-    RequestProgress={"Enabled": True},
-)
-complete = False
-for event in response["Payload"]:
-    if "Records" in event:
-        sys.stdout.buffer.write(event["Records"]["Payload"])
-    elif "Stats" in event:
-        print(event["Stats"]["Details"], file=sys.stderr)
-    elif "End" in event:
-        complete = True
-if not complete:
-    raise RuntimeError("Incomplete Select result")
-```
-
-Treat `Records` as a byte stream. A query can fail after sending rows,
-even with HTTP 200. Wait for `End` before accepting the result. If a
-leader fails midstream, discard partial results and retry. A retry reads
-the current generation, which may have changed.
-
-Use `SELECT *`, a list of columns with optional `AS` aliases, or
-[aggregates](#calculate-aggregates). `WHERE` supports comparisons (`=`, `!=`, `<>`, `<`, `<=`,
-`>`, `>=`) against string, number or boolean literals. On `main`, combine
-up to 16 comparisons or [null tests](#filter-null-values). `NOT` applies
-to the next predicate or parenthesized group, then `AND` takes precedence
-over `OR`. Parentheses can nest up to 16 levels deep.
-
-For example, `WHERE s.name = 'tea' OR s.name = 'coffee' AND s.qty >= 10`
-selects all tea orders and only coffee orders with at least 10 units.
-To apply the minimum to both, use
-`WHERE (s.name = 'tea' OR s.name = 'coffee') AND s.qty >= 10`.
-Kooler skips comparisons once the result is known. A row that matches
-both alternatives appears once. The same rules apply to [archive SELECT
-jobs](#query-an-archive).
-
-Use single quotes around strings and double quotes around field names
-with spaces. Field names are case-sensitive. `CAST` supports `INT`,
-`INTEGER`, `FLOAT` and `STRING`. Joins, `GROUP BY` and `ORDER BY`
-are unavailable.
-
-- **CSV:** Use `FileHeaderInfo: USE` for names, `IGNORE` to skip a header,
-  or `NONE` for headerless input. With `IGNORE` or `NONE`, use `_1`, `_2`
-  and so on. Input uses LF or CRLF, a single-byte field delimiter, double
-  quotes and doubled quotes for escapes. Lines starting with `#` are
-  comments by default. Set `AllowQuotedRecordDelimiter` for multiline fields.
-- **JSON:** Use `{"JSON": {"Type": "LINES"}}` for one value per line.
-  For `DOCUMENT`, use `FROM S3Object` for one value or `FROM S3Object[*] s`
-  to stream a top-level array. Use an alias for nested paths like `s.user.id`.
-- **Compression:** Set `CompressionType` alongside `CSV` or `JSON` in
-  `InputSerialization`. Use `GZIP` for a [bucket inventory](#bucket-inventory)
-  data file. On `main`, use `{"CSV": {}, "CompressionType": "BZIP2"}` for
-  a headerless `.csv.bz2` file. Both formats also work with
-  [archive SELECT jobs](#query-an-archive).
-
-Kooler accepts BZIP2 levels 1–9 and concatenated streams. Legacy randomized
-blocks are unsupported. The 1 GiB decoded limit applies across the entire
-query, including all members. `MaxDecompressedSizeExceeded` means the
-decoder reached that limit. Split the input into smaller objects and query
-them separately. For `TruncatedInput`, check the compression setting and
-verify the file with `bzip2 -t` before uploading it again.
-
-`BytesScanned` counts source bytes read, `BytesProcessed` counts decoded
-input consumed and `BytesReturned` counts result bytes before event
-framing. `LIMIT` can stop a query before the end of the object.
-
-#### Filter null values
-
-On `main`, use `IS NULL` to find an explicit JSON `null`, a missing JSON
-path or a missing field in a short CSV row. `IS NOT NULL` includes zero,
-`false`, empty strings and the literal text `NULL`. An empty CSV cell is
-an empty string. A column absent from a `USE` header still raises
-`InvalidColumnName`.
-
-An ordinary comparison with null has an unknown result. `NOT` leaves it
-unknown, and `WHERE` returns only rows where the condition is true.
-For example, `NOT (s.qty = 5)` excludes rows with no quantity. To keep
-those rows, include them explicitly:
-
-```sql
-SELECT s.name FROM S3Object s WHERE s.qty IS NULL OR NOT (s.qty = 5)
-```
-
-Use `IS NULL` in place of `= NULL` and `IS NOT NULL` in place of `<> NULL`.
-Kooler treats missing values as null and has no separate `IS MISSING` test.
-
-#### Calculate aggregates
-
-On `main`, replace the `Expression` in the `orders.csv` example with:
-
-```sql
-SELECT COUNT(*) AS orders, SUM(CAST(s.qty AS INT)) AS units,
-       AVG(s.qty) AS mean, MIN(s.qty) AS smallest, MAX(s.qty) AS largest
-FROM S3Object s WHERE s.name = 'tea'
-```
-
-For two tea orders with quantities 3 and 8, the JSON result is
-`{"orders":2,"units":11,"mean":5.5,"smallest":3,"largest":8}`.
-Without `AS`, JSON labels follow column position (`_1`, `_2`, and so on).
-Use only aggregate expressions in the list. `DISTINCT` is unavailable.
-
-`COUNT(*)` counts matching rows. `COUNT(field)` and the four numeric
-functions skip missing and null values. If there are no values, counts
-return zero and the numeric functions return JSON `null` or an empty CSV
-field. Invalid numeric text, including an empty CSV field, can end the
-stream with `CastFailed`. Filter it out with `WHERE` before aggregating.
-
-Integer sums and extrema use signed 64-bit arithmetic. Fractional inputs,
-`CAST(... AS FLOAT)` and averages use double precision. A running total
-that exceeds its numeric range can end the stream with `IntegerOverflow`
-or `FloatOverflow`. Use `CAST(... AS FLOAT)` for larger sums if rounding
-is acceptable.
-
-Kooler reads every matching record before emitting one result row.
-`LIMIT 1` still scans the full input. `LIMIT 0` suppresses the result.
-The same functions work in [archive SELECT jobs](#query-an-archive).
-
-#### Split a Select query by byte range
-
-On `main`, add `ScanRange={"Start": 0, "End": 1048575}` to the
-`select_object_content` call above to query the first MiB. Start the next
-request at `1048576`. Both offsets are zero-based and inclusive. A row
-belongs to the range containing its **first byte**. Kooler finishes that
-row even if it crosses the boundary. The next query skips the partial row.
-
-`{"Start": 1048576}` reads from that offset through EOF.
-`{"End": 1048576}` alone selects the last MiB. To scan just the first
-byte, specify both `Start: 0` and `End: 0`.
-
-Use uncompressed CSV with `AllowQuotedRecordDelimiter` disabled or JSON
-Lines. CSV headers come from the beginning of the object for every range.
-`BytesScanned` includes header reads, boundary checks and block read-ahead.
-`BytesProcessed` counts bytes fed to the record parser in the selected
-interval, including the rest of the last row. Each request applies its own
-`LIMIT` and computes its own aggregates. To combine averages, divide the
-combined sum by the combined `COUNT(field)`. Keep the key unchanged across
-requests so all ranges read the same generation.
-
-Empty or reversed ranges, compressed input, JSON documents and multiline CSV return
-`400 InvalidRequest` when used with `ScanRange`. Archive SELECT restore
-jobs do not accept ranges.
-
 ### Object annotations
 
 On `main`, attach UTF-8 text to a specific object version without changing
@@ -1240,7 +1083,7 @@ Upgrade all voters and review saved rules before running scans. Earlier
 builds recorded no reads. **The first scan can archive existing versions**
 based on their modification time. A lifecycle move into the class starts
 a fresh timer. Each version has its own timer, including versions in history.
-Downloads (including ranges and completed parts), Select and source copies
+Downloads (including ranges and completed parts) and source copies
 reset it. HEAD, listings and tag changes leave it alone. Kooler records
 access before streaming, so a disconnected reader can reset the timer.
 Each tracked download incurs a durable metadata write, including a quorum
@@ -1399,7 +1242,7 @@ together when recovering a store.
 Check `HeadObject` for `StorageClass` and the `Restore` header, or pass
 `OptionalObjectAttributes=["RestoreStatus"]` when listing objects or
 versions. After expiry, the restore field disappears. GET, range and
-completed part reads, copies from the archive, `GetObjectTorrent` and S3 Select return
+completed part reads, copies from the archive and `GetObjectTorrent` return
 `403 InvalidObjectState` until you restore again. A transition to
 `DEEP_ARCHIVE` also closes the previous window. Object expiration and
 retention schedules continue independently.
@@ -1432,48 +1275,17 @@ recorded retrieval speeds also return 409 and finish on their original
 schedule. Once a temporary grant is active, another restore renews it
 and returns 200.
 
-##### Query an archive
+##### Upgrading from a build with S3 Select
 
-On `main`, use `Type="SELECT"` to extract rows from `GLACIER` or
-`DEEP_ARCHIVE` without opening a read window. Omit `Days`. Each request
-queues a separate job, even with `KOOLER_RESTORE_SECONDS=0`. The response
-returns 202 and the S3 URI of the future result. Save that URI before
-waiting. Retrying the request creates another result.
+On `main`, `SelectObjectContent` and `RestoreObject` with `Type=SELECT`
+return `501 NotImplemented`. To query archived data, restore the object,
+then read it with `GetObject` in your query tool.
 
-This example uses the archived CSV above and an existing `reports` bucket:
-
-```python
-from urllib.parse import unquote, urlsplit
-
-response = s3.restore_object(**item, RestoreRequest={
-    "Type": "SELECT", "Tier": "Standard",
-    "SelectParameters": {
-        "ExpressionType": "SQL",
-        "Expression": "SELECT s.year FROM S3Object s WHERE s.count = '42'",
-        "InputSerialization": {"CSV": {"FileHeaderInfo": "USE"}},
-        "OutputSerialization": {"CSV": {}},
-    },
-    "OutputLocation": {"S3": {"BucketName": "reports", "Prefix": "years/"}},
-})
-uri = urlsplit(response["RestoreOutputPath"])
-result = {"Bucket": uri.netloc, "Key": unquote(uri.path[1:])}
-s3.get_waiter("object_exists").wait(**result)
-print(s3.get_object(**result, ChecksumMode="ENABLED")["Body"].read())
-```
-
-Use the [S3 Select SQL and formats](#query-an-object). The caller needs
-`s3:RestoreObject` and `s3:GetObject` on the source (`s3:GetObjectVersion`
-for an explicit `VersionId`), plus `s3:PutObject` on the result prefix.
-Reading the result requires separate read permission. Results use Standard
-storage and the installation's encryption settings. They count toward
-quota and remain until deleted or expired by lifecycle rules.
-
-Check the output key for completion. SELECT leaves the source's restore
-status unchanged and sends no restore notifications. If the waiter times
-out, check the server logs. `SELECT restore deferred` means the worker
-will retry. Check free space, quota and quorum. A malformed input record,
-lost permissions, a deleted source version or a replaced destination bucket
-can cancel the job. Correct the cause and submit a new request.
+Before upgrading, stop submitting SELECT jobs and verify that the previous
+build has finished writing the results you need. New builds ignore pending
+`.restore-jobs/*.select` files. If you already upgraded, repeat unfinished
+queries in your client. Existing result objects and ordinary restore jobs
+remain available.
 
 #### Standalone snapshots
 

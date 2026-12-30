@@ -43,7 +43,6 @@ struct Transfer {
     callback: bool = false
     torrent: Option<Metadata> = .None
     express: bool = false
-    selection: Option<SelectPlan> = .None
     tail: UploadTail = UploadTail {}
     assembly: str = ""
     notify: bool = false
