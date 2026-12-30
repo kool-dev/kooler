@@ -42,11 +42,8 @@ jobs:
         with:
           version: v3.17.3
       - uses: astral-sh/setup-uv@v6
-      - name: Validate chart profiles
-        run: |
-          go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          make chart-test
+      - run: bash tools/ci-chart-tools.sh
+      - run: make chart-test
       - name: Attach verified charts to their image releases
         env:
           GH_TOKEN: ${{ github.token }}

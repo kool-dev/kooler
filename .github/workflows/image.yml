@@ -55,8 +55,10 @@ jobs:
           echo "${{ matrix.checksum }}  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
           export PATH="$RUNNER_TEMP/blood:$PATH"
-          sudo apt-get update
-          sudo apt-get install -y libssl-dev
+          if ! dpkg-query -W -f='${Status}' libssl-dev | grep -qx 'install ok installed'; then
+            sudo apt-get update
+            sudo apt-get install -y libssl-dev
+          fi
           blood pkg fetch
           blood --frozen check
           blood test

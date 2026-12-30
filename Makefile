@@ -1,4 +1,4 @@
-.PHONY: build package-linux package-macos test image console-test js-test chart-test kubernetes-test ha-test benchmark power-test
+.PHONY: build package-linux package-macos test blood-test s3-test image console-test js-test chart-test kubernetes-test ha-test benchmark power-test
 
 build:
 	blood build --release -o kooler
@@ -6,10 +6,14 @@ build:
 package-linux package-macos: build
 	bash tools/package-native.sh $(@:package-%=%)
 
-test: build
+test: blood-test s3-test
+
+blood-test: build
 	blood check
 	blood test
 	blood lint
+
+s3-test: build
 	uv run --with botocore==1.45.9 python tests/compatibility_test.py
 	uv run --with boto3 python tests/s3.py
 	uv run --with boto3==1.45.9 python tests/annotations_test.py
