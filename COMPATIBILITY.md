@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -107,7 +107,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | CreateSession | No | Directory buckets |
 | DeleteBucketAnalyticsConfiguration | No | Analytics |
 | DeleteBucketIntelligentTieringConfiguration | Core | Idempotent removal by ID. |
-| DeleteBucketInventoryConfiguration | No | Inventory |
+| DeleteBucketInventoryConfiguration | Core | Idempotent by ID. Existing reports remain in the destination. |
 | DeleteBucketMetadataConfiguration | No | Metadata tables |
 | DeleteBucketMetadataTableConfiguration | No | Metadata tables |
 | DeleteBucketMetricsConfiguration | Core | Idempotent removal by ID. |
@@ -118,7 +118,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketAnalyticsConfiguration | No | Analytics |
 | GetBucketDefaultStorageClass | Core | Returns the configured class or `STANDARD` for a bucket without a setting. |
 | GetBucketIntelligentTieringConfiguration | Core | Returns the saved configuration or `404 NoSuchConfiguration`. |
-| GetBucketInventoryConfiguration | No | Inventory |
+| GetBucketInventoryConfiguration | Core | Returns the saved schedule or `404 NoSuchConfiguration`. |
 | GetBucketLogging | Core | Reads the destination, prefix and key format. |
 | GetBucketMetadataConfiguration | No | Metadata tables |
 | GetBucketMetadataTableConfiguration | No | Metadata tables |
@@ -131,7 +131,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetObjectTorrent | No | BitTorrent |
 | ListBucketAnalyticsConfigurations | No | Analytics |
 | ListBucketIntelligentTieringConfigurations | Core | Sorted by ID, 100 per page. Continuation tokens are specific to the bucket and operation. |
-| ListBucketInventoryConfigurations | No | Inventory |
+| ListBucketInventoryConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the source bucket and operation. |
 | ListBucketMetricsConfigurations | Core | Up to 100 configurations per page, ordered by ID with a bucket-specific continuation token. |
 | ListDirectoryBuckets | No | Directory buckets |
 | PutBucketAbac | No | Attribute-based access |
@@ -139,7 +139,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketAnalyticsConfiguration | No | Analytics |
 | PutBucketDefaultStorageClass | Partial | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. No automatic access-based tiering. |
 | PutBucketIntelligentTieringConfiguration | Partial | Saves [archive settings](OPERATIONS.md#intelligent-tiering-configurations) with prefix, tag and `And` filters. Objects stay online. |
-| PutBucketInventoryConfiguration | No | Inventory |
+| PutBucketInventoryConfiguration | Partial | [Daily or weekly CSV reports](OPERATIONS.md#bucket-inventory) to a separate local bucket. Current or all versions, prefix filters and selected optional fields. No ORC, Parquet, KMS or cross-account delivery. |
 | PutBucketLogging | Partial | [Access logs](OPERATIONS.md#bucket-access-logs) with simple or partitioned prefixes. No target ACL grants. |
 | PutBucketMetricsConfiguration | Partial | [Prometheus request counts, transfer bytes and processing time](OPERATIONS.md#bucket-request-metrics) for a whole bucket or prefix. No CloudWatch, tag filters or access points. |
 | PutBucketNotification | Partial | Legacy queue configuration with a Kooler destination. |

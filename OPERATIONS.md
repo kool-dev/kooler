@@ -246,6 +246,62 @@ request ID and response status. They omit query strings, headers, early
 authentication and body failures, preflight, logging configuration calls
 and final transfer outcomes. Use `KOOLER_AUDIT` for early denials.
 
+### Bucket inventory
+
+On `main`, Kooler can write a daily or weekly list of objects to a second
+bucket on the same deployment. Upgrade every voter first. Create both
+buckets, then use a signed boto3 client:
+
+```python
+rule = {
+    "Id": "daily",
+    "IsEnabled": True,
+    "Schedule": {"Frequency": "Daily"},
+    "IncludedObjectVersions": "Current",
+    "Filter": {"Prefix": "photos/"},
+    "OptionalFields": ["Size", "LastModifiedDate", "ETag"],
+    "Destination": {"S3BucketDestination": {
+        "Bucket": "arn:aws:s3:::reports", "Prefix": "inventory", "Format": "CSV"
+    }},
+}
+s3.put_bucket_inventory_configuration(
+    Bucket="example", Id=rule["Id"], InventoryConfiguration=rule
+)
+print(s3.list_bucket_inventory_configurations(Bucket="example"))
+```
+
+The first report is due immediately. Kooler checks for work about every
+15 seconds when idle. Daily periods start at midnight UTC and weekly
+periods start on Sunday UTC. After downtime, Kooler generates the current
+period only. A scan can include changes made while it runs.
+
+Look under `inventory/example/daily/YYYY-MM-DDT00-00Z/` for `manifest.json`
+and `manifest.checksum`. Verify the manifest's MD5 against the checksum,
+then use the keys, sizes and MD5 values in `files` to read the gzip CSV
+objects. The CSV has no header. Read `fileSchema` for the column order
+and URL-decode the keys. `All` adds version IDs, latest flags and delete
+markers. Omit `Filter` to include every key.
+
+Supported optional fields are `Size`, `LastModifiedDate`, `StorageClass`,
+`ETag`, `IsMultipartUploaded`, `EncryptionStatus`, `ObjectLockRetainUntilDate`,
+`ObjectLockMode`, `ObjectLockLegalHoldStatus`, `ChecksumAlgorithm` and
+`ObjectOwner`. Use `Encryption: {"SSES3": {}}` in `S3BucketDestination`
+to require a configured [storage key](#payload-encryption). Omit `AccountId`.
+The destination must have Object Lock off. Reports count toward its quota.
+
+Grant `s3:GetInventoryConfiguration` on the source bucket for GET and LIST,
+and `s3:PutInventoryConfiguration` for PUT and DELETE. The installing key
+also needs `s3:PutObject` on the destination report prefix. Keep both
+write grants active through delivery. Restrict access to the reports:
+they can disclose key names and metadata across the source bucket.
+
+If a report is missing, check permissions, free space, quota and existing
+manifest keys. Kooler skips occupied keys. If you recreate the destination,
+submit the rule again to authorize the new bucket. After an interrupted
+standalone write, check for an incomplete report before removing leftover
+objects or choosing a fresh prefix. Deleting the rule stops future reports
+and leaves delivered objects in place.
+
 ### Bucket ownership
 
 On `main`, new buckets default to `BucketOwnerEnforced`. Omit the ACL on

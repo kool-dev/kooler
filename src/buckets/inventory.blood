@@ -1,0 +1,140 @@
+namespace kooler
+
+@derive(std.Json)
+struct Inventory {
+    dest: LogDestination = LogDestination {}
+    prefix: str = ""
+    enabled: bool = false
+    weekly: bool = false
+    versions: bool = false
+    encrypted: bool = false
+    fields: Vec<str> = []
+    document: str = ""
+    completed: i64 = -1
+}
+
+fn inventory_rule(body: [u8], id: str) -> Inventory fails { std.Malformed } {
+    let name="InventoryConfiguration"
+    let target="/Destination/S3BucketDestination"
+    let containers: Vec<str>=["","/Destination",target.clone(),"$target/Encryption","$target/Encryption/SSE-S3","/Schedule","/OptionalFields","/Filter"]
+    let leaves: Vec<str>=["/Id","/IsEnabled","/IncludedObjectVersions","/Schedule/Frequency","/Filter/Prefix",
+        "$target/Bucket","$target/Format","$target/Prefix"]
+    let supported: Vec<str>=["Size","LastModifiedDate","StorageClass","ETag","IsMultipartUploaded","EncryptionStatus",
+        "ObjectLockRetainUntilDate","ObjectLockMode","ObjectLockLegalHoldStatus","ChecksumAlgorithm","ObjectOwner"]
+    let rule=Inventory {}
+    let values=Map.new<str,str>()
+    let optional=""
+    for field in elements(body,name)? {
+        let path=field.name[name.len()..field.name.len()]
+        if path=="/OptionalFields/Field" {
+            if !supported.contains(field.value) || rule.fields.contains(field.value) { fail std.Malformed { at:0 } }
+            rule.fields.push(field.value.clone())
+            optional.push("<Field>${field.value}</Field>")
+            continue
+        }
+        if values.contains(path) || (!leaves.contains(path) && (!containers.contains(path) || !field.value.trim().is_empty())) {
+            fail std.Malformed { at:0 }
+        }
+        values.insert(path.clone(),field.value.clone())
+    }
+    let arn=values.get("$target/Bucket") ?? ""
+    let enabled=values.get("/IsEnabled") ?? ""
+    let frequency=values.get("/Schedule/Frequency") ?? ""
+    let versions=values.get("/IncludedObjectVersions") ?? ""
+    rule.prefix=values.get("/Filter/Prefix") ?? ""
+    rule.dest.prefix=values.get("$target/Prefix") ?? ""
+    rule.encrypted=values.contains("$target/Encryption/SSE-S3")
+    if (values.get("/Id") ?? "")!=id || values.lookup("$target/Format")!=.Some("CSV") ||
+        !arn.starts_with("arn:aws:s3:::") || !valid_bucket(arn[13..arn.len()]) ||
+        (enabled!="true" && enabled!="false") || (frequency!="Daily" && frequency!="Weekly") ||
+        (versions!="Current" && versions!="All") || rule.prefix.len()>1024 ||
+        values.contains("/Filter")!=values.contains("/Filter/Prefix") ||
+        values.contains("/OptionalFields")==optional.is_empty() || values.contains("$target/Encryption")!=rule.encrypted {
+        fail std.Malformed { at:0 }
+    }
+    rule.dest.bucket=arn[13..arn.len()].clone()
+    rule.enabled=enabled=="true"
+    rule.weekly=frequency=="Weekly"
+    rule.versions=versions=="All"
+    let out="<$name xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Destination><S3BucketDestination><Bucket>$arn</Bucket><Format>CSV</Format>"
+    if values.contains("$target/Prefix") { out.push("<Prefix>${escape(rule.dest.prefix)}</Prefix>") }
+    if rule.encrypted { out.push("<Encryption><SSE-S3/></Encryption>") }
+    out.push("</S3BucketDestination></Destination><IsEnabled>$enabled</IsEnabled>")
+    if values.contains("/Filter") { out.push("<Filter><Prefix>${escape(rule.prefix)}</Prefix></Filter>") }
+    out.push("<Id>$id</Id><IncludedObjectVersions>$versions</IncludedObjectVersions>")
+    if !optional.is_empty() { out.push("<OptionalFields>$optional</OptionalFields>") }
+    out.push("<Schedule><Frequency>$frequency</Frequency></Schedule></$name>")
+    rule.document=move out
+    rule
+}
+
+fn inventory_base(rule: Inventory, bucket: str, id: str) -> str {
+    let prefix=rule.dest.prefix.clone()
+    if !prefix.is_empty() && !prefix.ends_with("/") { prefix.push("/") }
+    "$prefix$bucket/$id"
+}
+
+fn inventories(dir: str) -> Map<str,Inventory> needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists("$dir/.inventory")? { return Map.new<str,Inventory>() }
+    std.json.decode<Map<str,Inventory>>(std.sys.Fs.read_text("$dir/.inventory")?)?
+}
+
+fn save_inventories(dir: str, rules: Map<str,Inventory>) needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if rules.is_empty() {
+        std.sys.Fs.remove("$dir/.inventory")?
+        sync_dir(dir)?
+    } else { raft_write(dir,".inventory",std.json.encode(rules))? }
+    changed("$dir/.inventory")?
+}
+
+fn bucket_inventory(req: http.Request, bucket: str, q: Map<str,str>, access: str) -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir="${root()}/$bucket"
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let rules=inventories(dir)?
+    if req.method()==.Get && !q.contains("id") {
+        let ids=Vec.new<str>()
+        for id in rules.keys_view() { ids.push(id.clone()) }
+        let .Some(page)=(try config_page(mut ids,"inventory:$bucket",q)).ok() else { return error_response(400,"InvalidArgument") }
+        let entries=""
+        for id in page.ids {
+            if rules.lookup(id) is .Some(rule) { entries.push(rule.document) }
+        }
+        return config_list("Inventory",page,entries)
+    }
+    let id=q.get("id") ?? ""
+    if !configuration_id(id) || q.contains("continuation-token") { return error_response(400,"InvalidArgument") }
+    if req.method()==.Get {
+        let .Some(rule)=rules.lookup(id) else { return error_response(404,"NoSuchConfiguration") }
+        return xml(rule.document)
+    }
+    if req.method()==.Delete {
+        if rules.contains(id) {
+            let _=rules.remove(id)
+            save_inventories(dir,rules)?
+        }
+        return http.Response.no_content()
+    }
+    if req.method()!=.Put { return error_response(405,"MethodNotAllowed") }
+    let .Some(rule)=(try inventory_rule(req.body_bytes(),id)).ok() else { return error_response(400,"MalformedXML") }
+    if rules.len()>=1000 && !rules.contains(id) { return error_response(400,"TooManyConfigurations") }
+    let target="${root()}/${rule.dest.bucket}"
+    let base=inventory_base(rule,bucket,id)
+    if base.len()+45>1024 || rule.dest.bucket==bucket || !std.sys.Fs.exists("$target/.created")? ||
+        std.sys.Fs.exists("$target/.object-lock")? || (rule.encrypted && Native.encrypted()!=1) {
+        return error_response(400,"InvalidArgument")
+    }
+    rule.dest.installer=access.clone()
+    rule.dest.created=std.sys.Fs.read_text("$target/.created")?
+    if !can_deliver(rule.dest,"$base/data/${std.text.repeat("0",32)}.csv.gz") { return error_response(403,"AccessDenied") }
+    if rules.lookup(id) is .Some(old) {
+        if old.dest.created==rule.dest.created && old.dest.bucket==rule.dest.bucket && old.dest.prefix==rule.dest.prefix {
+            rule.completed=old.completed
+        }
+    }
+    rules.insert(id.clone(),rule)
+    save_inventories(dir,rules)?
+    http.Response.empty(200)
+}

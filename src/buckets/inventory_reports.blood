@@ -1,0 +1,241 @@
+namespace kooler
+
+fn inventory_day(day: i64, weekly: bool) -> i64 {
+    // 1970-01-01 was a Thursday. Weekly reports start on Sunday UTC.
+    if weekly { day-(day+4)%7 } else { day }
+}
+
+fn inventory_schema(rule: Inventory) -> str {
+    let schema="Bucket, Key"
+    if rule.versions { schema.push(", VersionId, IsLatest, DeleteMarker") }
+    for field in rule.fields { schema.push(", $field") }
+    schema
+}
+
+fn inventory_row(rule: Inventory, bucket: str, meta: Metadata, latest: bool) -> str {
+    if !meta.key.starts_with(rule.prefix) || (!rule.versions && (meta.deleted || !latest)) { return "" }
+    let row="\"$bucket\",\"${encode(meta.key)}\""
+    if rule.versions { row.push(",\"${meta.version}\",\"$latest\",\"${meta.deleted}\"") }
+    for field in rule.fields {
+        let cell=match field {
+            "LastModifiedDate" => meta.modified.clone(),
+            "Size" => "${meta.size}",
+            "StorageClass" => storage_class(meta),
+            "ETag" => meta.etag.replace("\"",""),
+            "IsMultipartUploaded" => "${meta.etag.contains("-")}",
+            "EncryptionStatus" => if meta.encrypted { "SSE-S3" } else { "NOT-SSE" },
+            "ObjectLockRetainUntilDate" => meta.until.clone(),
+            "ObjectLockMode" => if meta.until.is_empty() { "" } else { meta.retention.clone() },
+            "ObjectLockLegalHoldStatus" => if meta.legal { "ON" } else { "OFF" },
+            "ChecksumAlgorithm" => meta.sum_algorithm.clone(),
+            "ObjectOwner" => canonical_owner(),
+            _ => "",
+        }
+        if meta.deleted && field!="LastModifiedDate" { cell="" }
+        row.push(",\"${cell.replace("\"","\"\"")}\"")
+    }
+    row.push("\n")
+    row
+}
+
+struct InventoryTask {
+    bucket: str
+    id: str
+}
+
+struct InventoryScan {
+    queue: Vec<InventoryTask> = []
+    bucket: str = ""
+    id: str = ""
+    created: str = ""
+    day: i64 = 0
+    rule: Inventory = Inventory {}
+    page: CatalogPage = CatalogPage { after:"" }
+    names: Vec<str> = []
+    previous: Vec<str> = []
+    current: str = ""
+    finished: bool = false
+    csv: str = ""
+    files: Vec<Metadata> = []
+    entries: str = ""
+}
+
+fn inventory_queue() -> Vec<InventoryTask> needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let day=std.sys.Clock.wall().ns/86400000000000
+    let queue=Vec.new<InventoryTask>()
+    for item in std.sys.Fs.list(root())? {
+        if item.kind!=.Dir || !valid_bucket(item.name) { continue }
+        let rules=inventories("${root()}/${item.name}")?
+        for id in rules.keys_view() {
+            let .Some(rule)=rules.lookup(id) else { continue }
+            if rule.enabled && rule.completed<inventory_day(day,rule.weekly) {
+                queue.push(InventoryTask { bucket:item.name.clone(),id:id.clone() })
+            }
+        }
+    }
+    queue
+}
+
+fn stage_inventory(mut scan: InventoryScan, stage: str, key: str, body: [u8], media: str, reserve: u64)
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let file=new_stage("$stage/${scan.files.len()}")?
+    defer close_file(move file)
+    let free=Native.free(file.borrow().raw_fd())
+    if free<reserve || free-reserve<body.len()+4096 { fail std.sys.io(.Invalid,"inventory disk reserve") }
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    write_payload(file,mut writer,body)?
+    emit_record(file,mut writer)?
+    let md5=std.enc.hex_str(std.crypto.md5(body))
+    if media=="application/gzip" {
+        if !scan.entries.is_empty() { scan.entries.push(",") }
+        scan.entries.push("{\"key\":${std.json.encode(key)},\"size\":${body.len()},\"MD5checksum\":\"$md5\"}")
+    }
+    scan.files.push(Metadata { key:key.clone(),size:body.len(),media:media.clone(),headers:Map.new<str,str>(),
+        modified:std.time.format_rfc3339(std.sys.Clock.wall()),sha256:std.enc.hex_32(std.crypto.sha256(body)),etag:"\"$md5\"" })
+}
+
+fn inventory_manifest(scan: InventoryScan) -> str {
+    let schema=inventory_schema(scan.rule)
+    let dest=scan.rule.dest.bucket
+    "{\"sourceBucket\":\"${scan.bucket}\",\"destinationBucket\":\"arn:aws:s3:::$dest\",\"version\":\"2016-11-30\",\"creationTimestamp\":\"${scan.day*86400000}\",\"fileFormat\":\"CSV\",\"fileSchema\":\"$schema\",\"files\":[${scan.entries}]}"
+}
+
+fn inventory_allowed(rule: Inventory, bucket: str) -> bool
+    needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dest=rule.dest
+    let target="${root()}/${dest.bucket}"
+    !std.sys.Fs.exists("${root()}/.fenced")? && !std.sys.Fs.exists("$target/.object-lock")? &&
+        std.sys.Fs.exists("$target/.created")? && std.sys.Fs.read_text("$target/.created")?==dest.created &&
+        (!rule.encrypted || Native.encrypted()==1) &&
+        permits(effective_rules(dest.installer,bucket)?,"s3:PutInventoryConfiguration","arn:aws:s3:::$bucket")
+}
+
+fn inventory_folder(base: str, day: i64) -> str {
+    let stamp=std.time.format_rfc3339(std.time.Timestamp { ns:day*86400000000000 })
+    "$base/${stamp[0..10]}T00-00Z"
+}
+
+// Recheck both bucket identities and the installer after the scan. The
+// report and its completed period belong to the same Raft log entry.
+fn commit_inventory(scan: InventoryScan, stage: str)
+    needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Net, std.sys.Dns }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let base=root()
+    let dir="$base/${scan.bucket}"
+    let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.Exclusive)?
+    let rules=inventories(dir)?
+    let .Some(rule)=(try rules.get(scan.id)).ok() else { return }
+    let dest=rule.dest
+    let target="$base/${dest.bucket}"
+    if std.json.encode(rule)!=std.json.encode(scan.rule) || std.sys.Fs.read_text("$dir/.created")?!=scan.created ||
+        !inventory_allowed(rule,scan.bucket)? {
+        return
+    }
+    let size=0u64
+    for file in scan.files {
+        if !can_deliver(dest,file.key) || std.sys.Fs.exists(object_path(target,file.key))? { return }
+        size+=file.size
+    }
+    if Catalog.limit()>0 {
+        let used=number("SELECT coalesce(sum(bytes),0) FROM usage WHERE bucket=?",[value(dest.bucket)])?
+        if used.to_u64()+size>Catalog.limit() { fail std.sys.io(.Invalid,"inventory quota") }
+    }
+    let cluster=Native.member()!=0
+    let journal="$base/.changes"
+    if cluster {
+        if std.sys.Fs.exists(journal)? || !barrier("check") { fail std.sys.io(.Invalid,"inventory quorum") }
+        begin_publication(journal)?
+    }
+    errdefer { if cluster { let _=barrier("abort") } }
+    for i in 0..scan.files.len() {
+        let file=scan.files[i]
+        if publish("$stage/$i",object_path(target,file.key),file)?.status!=200 { fail std.sys.io(.Invalid,"inventory delivery") }
+    }
+    rule.completed=scan.day
+    rules.insert(scan.id.clone(),rule)
+    save_inventories(dir,rules)?
+    if cluster {
+        if !publish_changes() { fail std.sys.io(.Invalid,"inventory commit") }
+        std.sys.Fs.remove(journal)?
+    }
+}
+
+// The catalog contains only live objects. For All, walk generation files
+// instead so delete markers and archived versions are also represented.
+fn inventory_batch(mut scan: InventoryScan, dir: str) needs { Native, Catalog, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    for i in 0..256 {
+        if !scan.rule.versions {
+            let .Some(meta)=next_meta(mut scan.page,scan.bucket,scan.rule.prefix)? else { scan.finished=true; break }
+            if !meta.key.starts_with(scan.rule.prefix) { scan.finished=true; break }
+            scan.csv.push(inventory_row(scan.rule,scan.bucket,meta,true))
+        } else if (try scan.previous.pop()).ok() is .Some(path) {
+            let prior=metadata(path)?
+            if prior.version!=scan.current { scan.csv.push(inventory_row(scan.rule,scan.bucket,prior,false)) }
+        } else {
+            let .Some(name)=(try scan.names.pop()).ok() else { scan.finished=true; break }
+            if !name.ends_with(".obj") || !std.sys.Fs.exists("$dir/$name")? { continue }
+            let current=metadata("$dir/$name")?
+            if !current.key.starts_with(scan.rule.prefix) { continue }
+            scan.csv.push(inventory_row(scan.rule,scan.bucket,current,true))
+            scan.current=current.version.clone()
+            let archive=history(dir,current.key)
+            if std.sys.Fs.exists(archive)? {
+                for file in std.sys.Fs.list(archive)? {
+                    if file.name.ends_with(".ver") { scan.previous.push("$archive/${file.name}") }
+                }
+            }
+        }
+        if scan.csv.len()>=1048576 { break }
+    }
+}
+
+// Worker zero reads a batch between accepts. The scan is disposable;
+// failover starts again from the persisted schedule.
+fn inventory_step(mut scan: InventoryScan, reserve: u64) -> bool
+    needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Net, std.sys.Dns }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let stage="${root()}/.staging/inventory.partial.upload"
+    if scan.bucket.is_empty() {
+        if scan.queue.is_empty() { scan.queue=inventory_queue()? }
+        let .Some(task)=(try scan.queue.pop()).ok() else { return true }
+        let dir="${root()}/${task.bucket}"
+        let rules=inventories(dir)?
+        let .Some(rule)=(try rules.get(task.id)).ok() else { return scan.queue.is_empty() }
+        scan.day=inventory_day(std.sys.Clock.wall().ns/86400000000000,rule.weekly)
+        if !rule.enabled || rule.completed>=scan.day || !inventory_allowed(rule,task.bucket)? { return scan.queue.is_empty() }
+        let folder=inventory_folder(inventory_base(rule,task.bucket,task.id),scan.day)
+        for suffix in ["manifest.json","manifest.checksum"] {
+            let key="$folder/$suffix"
+            if !can_deliver(rule.dest,key) || std.sys.Fs.exists(object_path("${root()}/${rule.dest.bucket}",key))? {
+                return scan.queue.is_empty()
+            }
+        }
+        scan.created=std.sys.Fs.read_text("$dir/.created")?
+        scan.bucket=task.bucket.clone()
+        scan.id=task.id.clone()
+        scan.rule=rule
+        if scan.rule.versions { scan.names=expiry_names(dir)? }
+        std.sys.Fs.remove_tree(stage)?
+        std.sys.Fs.make_dir_all(stage)?
+    }
+    let dir="${root()}/${scan.bucket}"
+    let base=inventory_base(scan.rule,scan.bucket,scan.id)
+    inventory_batch(mut scan,dir)?
+    if scan.csv.len()>=1048576 || (scan.finished && (!scan.csv.is_empty() || scan.files.is_empty())) {
+        let data=std.compress.gzip.compress(scan.csv)
+        scan.csv=""
+        stage_inventory(mut scan,stage,"$base/data/${random_id()?}.csv.gz",data,"application/gzip",reserve)?
+    }
+    if !scan.finished { return false }
+    let folder=inventory_folder(base,scan.day)
+    let manifest=inventory_manifest(scan)
+    stage_inventory(mut scan,stage,"$folder/manifest.json",manifest,"application/json",reserve)?
+    stage_inventory(mut scan,stage,"$folder/manifest.checksum",std.enc.hex_str(std.crypto.md5(manifest)),"text/plain",reserve)?
+    commit_inventory(scan,stage)?
+    scan.queue.is_empty()
+}

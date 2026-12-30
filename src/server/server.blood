@@ -111,7 +111,25 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
     } else { 0u64 }
     let next = Native.millis()+1000
     let scan = ExpiryScan {}
+    let inventory=InventoryScan {}
+    let reports=Native.millis()+1500
     while Native.stopping() == 0 {
+        if id==0 && Native.millis()>=reports {
+            let done=inventory_step(mut inventory,reserve) ?? {
+                std.sys.Stdio.eprintln("Kooler: inventory scan interrupted")
+                inventory.finished=true
+                inventory.queue.is_empty()
+            }
+            if inventory.finished {
+                if !inventory.bucket.is_empty() && (try std.sys.Fs.remove_tree("${root()}/.staging/inventory.partial.upload")).is_err() {
+                    std.sys.Stdio.eprintln("Kooler: inventory staging cleanup failed")
+                }
+                let fresh=InventoryScan {}
+                std.mem.swap(mut fresh.queue,mut inventory.queue)
+                inventory=move fresh
+            }
+            reports=Native.millis()+if done { 15000 } else { 5 }
+        }
         if interval>0 && interval<=86400 && Native.millis()>=next {
             let done = cluster_expiry(mut scan) ?? {
                 std.sys.Stdio.eprintln("Kooler: lifecycle scan interrupted")

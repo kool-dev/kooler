@@ -1,0 +1,140 @@
+namespace kooler
+
+fn inventory_request(method: str, query: str, body: str = "", access: str = "owner") -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env }
+    fails { http.Rejected, std.sys.IoError, std.Malformed, std.json.Bad } {
+    bucket_inventory(bucket_request(method,query,body)?,"photos",parse_query(query)?,access)?
+}
+
+fn inventory_fixture() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for bucket in ["photos","reports"] {
+        std.sys.Fs.make_dir_all("/store/$bucket")?
+        std.sys.write_text("/store/$bucket/.created","first")?
+    }
+    let target="<Bucket>arn:aws:s3:::reports</Bucket><Format>CSV</Format><Prefix>x&amp;y</Prefix>"
+    let xml="<InventoryConfiguration><Destination><S3BucketDestination>$target</S3BucketDestination></Destination>"
+    xml.push("<IsEnabled>true</IsEnabled><Filter><Prefix>a/</Prefix></Filter><Id>daily</Id><IncludedObjectVersions>All</IncludedObjectVersions>")
+    xml.push("<OptionalFields><Field>Size</Field><Field>ETag</Field></OptionalFields><Schedule><Frequency>Daily</Frequency></Schedule></InventoryConfiguration>")
+    xml
+}
+
+test "inventory validates before replacement and reopens persisted schedules" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        let q="inventory&id=daily"
+        assert inventory_request("GET",q)?.status==404
+        let doc=inventory_fixture()?
+        assert inventory_request("PUT",q,doc,"other")?.status==403
+        assert inventory_request("PUT",q,doc)?.status==200
+        for bad in [doc.replace("daily","other"),doc.replace("Daily","Hourly"),doc.replace("true","1"),
+            doc.replace("All","Latest"),doc.replace("CSV","ORC"),doc.replace("Size","ETag"),
+            doc.replace("ETag","Unknown"),doc.replace("reports","photos"),doc.replace("reports","missing"),
+            doc.replace("</Schedule>","</Schedule><Schedule/>"),doc.replace("/Filter","/Invalid")] {
+            assert inventory_request("PUT",q,bad)?.status==400
+        }
+        let stored=inventories("/store/photos")?.get("daily")?
+        assert stored.dest.created=="first" && stored.dest.installer=="owner"
+        assert inventory_allowed(stored,"photos")?
+        std.sys.write_text("/store/reports/.created","replacement")?
+        assert !inventory_allowed(stored,"photos")?
+        std.sys.write_text("/store/reports/.created","first")?
+        let deny=r#"{"Version":"2012-10-17","Statement":{"Principal":"*","Effect":"Deny","Resource":"arn:aws:s3:::photos","Action":"s3:PutInventoryConfiguration"}}"#
+        std.sys.write_text("/store/photos/.policy",deny)?
+        assert !inventory_allowed(stored,"photos")?
+        std.sys.Fs.remove("/store/photos/.policy")?
+        assert inventory_base(stored,"photos","daily")=="x&y/photos/daily"
+        assert std.text.from_utf8_slice(inventory_request("GET",q)?.body.as_bytes())?==stored.document
+        assert inventory_queue()?.len()==1
+        assert inventory_request("PUT",q,doc.replace("true","false"))?.status==200
+        assert inventory_queue()?.is_empty()
+        assert inventory_request("DELETE",q)?.status==204
+        assert inventory_request("DELETE",q)?.status==204
+        assert !std.sys.Fs.exists("/store/photos/.inventory")?
+        let missing=inventory_request("GET",q)?
+        assert missing.status==404 && value_of(elements(missing.body.as_bytes(),"Error")?,"Error/Code")=="NoSuchConfiguration"
+    }
+}
+
+test "weekly current inventory pages the catalog, publishes once and skips a recreated destination" {
+    provide { std.sys.Host, Native } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base=tmp.path()
+        let db=catalog_db(base)?
+        provide { CatalogDB(move db,0), std.sys.Env.Test } {
+            std.sys.Env.Test.set("KOOLER_DATA",base)
+            std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+            assert setup_catalog(false)?
+            for bucket in ["photos","reports",".staging"] {
+                std.sys.Fs.make_dir_all("$base/$bucket")?
+                std.sys.write_text("$base/$bucket/.created","first")?
+            }
+            let doc="<InventoryConfiguration><Id>daily</Id><IsEnabled>true</IsEnabled><IncludedObjectVersions>Current</IncludedObjectVersions><Schedule><Frequency>Weekly</Frequency></Schedule><Destination><S3BucketDestination><Bucket>arn:aws:s3:::reports</Bucket><Format>CSV</Format></S3BucketDestination></Destination></InventoryConfiguration>"
+            assert inventory_request("PUT","inventory&id=daily",doc)?.status==200
+            for i in 0..300 {
+                let meta=Metadata { key:"key-$i",size:0,media:"",modified:"",etag:"",headers:Map.new<str,str>() }
+                record("photos",meta.key,std.json.encode(meta),0,true)?
+            }
+            let scan=InventoryScan {}
+            assert !inventory_step(mut scan,0)?
+            std.sys.write_text("$base/reports/.created","second")?
+            assert inventory_step(mut scan,0)?
+            assert number("SELECT count(*) FROM objects WHERE bucket='reports'")?==0
+            assert inventory_request("PUT","inventory&id=daily",doc)?.status==200
+            scan=InventoryScan {}
+            assert !inventory_step(mut scan,0)?
+            assert inventory_step(mut scan,0)?
+            assert scan.files.len()==3 && inventory_queue()?.is_empty()
+            let path=object_path("$base/reports",scan.files[0].key)
+            let body=std.sys.Fs.read(path)?
+            let csv=std.text.from_utf8(std.compress.gzip.decompress(body[16384..body.len()],65536)?)?
+            assert csv.split("\n").len()==301 && csv.contains("\"key-299\"")
+            assert inventory_request("PUT","inventory&id=daily",doc)?.status==200
+            assert inventory_queue()?.is_empty()
+        }
+    }
+}
+
+test "inventory lists 100 plus one and binds continuation tokens to the API" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_SECRET_KEY","secret")
+        let doc=inventory_fixture()?
+        let rules=Map.new<str,Inventory>()
+        for i in 100..201 {
+            let id="job-$i"
+            rules.insert(id.clone(),inventory_rule(doc.replace("daily",id),id)?)
+        }
+        save_inventories("/store/photos",rules)?
+        let page=inventory_request("GET","inventory")?
+        let text=std.text.from_utf8_slice(page.body.as_bytes())?
+        assert text.split("</InventoryConfiguration>").len()==101 && !text.contains("job-200")
+        let root="ListInventoryConfigurationsResult"
+        let token=value_of(elements(page.body.as_bytes(),root)?,"$root/NextContinuationToken")
+        assert !token.is_empty()
+        let query="inventory&continuation-token=$token"
+        let last=inventory_request("GET",query)?
+        let tail=std.text.from_utf8_slice(last.body.as_bytes())?
+        assert tail.contains("<Id>job-200</Id>") && tail.contains("<IsTruncated>false</IsTruncated>")
+        assert inventory_request("GET","${query}x")?.status==400
+        assert inventory_request("GET","$query&id=job-100")?.status==400
+        assert tiering_request("GET",query.replace("inventory","intelligent-tiering"))?.status==400
+    }
+}
+
+test "inventory UTC periods and CSV distinguish versions and delete markers" {
+    assert inventory_day(3,true)==3 && inventory_day(9,true)==3 && inventory_day(10,true)==10
+    assert inventory_day(9,false)==9
+    let rule=Inventory { prefix:"a/",fields:["Size","ETag"] }
+    let meta=Metadata { key:"a/α ,",size:12,media:"",etag:"\"abcd\"",modified:"",headers:Map.new<str,str>() }
+    assert inventory_row(rule,"photos",meta,true)=="\"photos\",\"a%2F%CE%B1%20%2C\",\"12\",\"abcd\"\n"
+    assert inventory_row(rule,"photos",meta,false).is_empty()
+    meta.deleted=true
+    assert inventory_row(rule,"photos",meta,true).is_empty()
+    rule.versions=true
+    assert inventory_schema(rule)=="Bucket, Key, VersionId, IsLatest, DeleteMarker, Size, ETag"
+    assert inventory_row(rule,"photos",meta,true).ends_with("\"null\",\"true\",\"true\",\"\",\"\"\n")
+    meta.key="b/other"
+    assert inventory_row(rule,"photos",meta,true).is_empty()
+}

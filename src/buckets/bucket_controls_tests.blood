@@ -30,6 +30,8 @@ test "bucket controls require the specific management action even for a writer" 
             ("encryption","EncryptionConfiguration","Put"),
             ("ownershipControls","BucketOwnershipControls","Put"),
             ("metrics","MetricsConfiguration","Put"),
+            ("inventory","InventoryConfiguration","Put"),
+            ("inventory&id=daily","InventoryConfiguration","Put"),
             ("intelligent-tiering","IntelligentTieringConfiguration","Put"),
             ("default-storage-class","BucketDefaultStorageClass",""),
             ("versioning","BucketVersioning",""),

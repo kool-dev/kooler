@@ -30,6 +30,10 @@ deletes in `0.9.0`.**
   markers and continuation tokens. SQLite indexes current keys. Version and
   multipart upload listings scan the filesystem and support prefix, delimiter,
   URL encoding and paired pagination markers.
+- On `main`, [bucket inventory](OPERATIONS.md#bucket-inventory) supports
+  1,000 configurations per bucket and 100 per list page. IDs use 1–64
+  ASCII letters, digits, dots, underscores or hyphens. Daily or weekly
+  reports use gzip CSV and a separate local destination bucket.
 - On `main`, [object annotations](OPERATIONS.md#object-annotations) support
   1,000 named UTF-8 payloads per version. Each name takes 1–512 bytes and
   each payload takes 1 byte to 1 MiB. They use separate permissions and

@@ -57,6 +57,13 @@ tag identifies a build; production readiness requires the checks below.
   Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
+- [x] Add the four [bucket inventory APIs](OPERATIONS.md#bucket-inventory)
+  and scheduled gzip CSV delivery on `main`. [Blood tests](src/buckets/inventory_tests.blood)
+  cover weekly scheduling, 300 catalog rows, revoked access and a recreated
+  destination. [Signed tests](tests/inventory_test.py) verified 100+1 rules
+  across restart, archived versions, delete markers, both MD5 checks and
+  encrypted reports across two leader losses. A separate run exported 400
+  long Unicode keys into two files and verified an empty prefix result.
 - [x] Implement all four [object annotation operations](OPERATIONS.md#object-annotations)
   in Blood on `main`. [Direct tests](src/objects/annotations_tests.blood)
   cover separate permissions, the 1,000-name limit, UTF-8, version isolation

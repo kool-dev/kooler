@@ -98,6 +98,19 @@ On `main`, the [default storage class](OPERATIONS.md#bucket-default-storage-clas
 lives in the bucket's `.storage-class` file. Raft commits changes to this
 file and includes it in backups. Changing the default leaves existing
 objects in place. `INTELLIGENT_TIERING` uses the same volume as `STANDARD`.
+On `main`, `.inventory` stores [inventory schedules](OPERATIONS.md#bucket-inventory),
+the installing key ID, destination creation time and last completed period.
+Worker zero scans up to 256 entries between requests. Current reports page
+through SQLite. All-version reports enumerate object files and version
+directories, so their filename lists grow with the bucket. The worker
+compresses roughly 1 MiB of CSV at a time and stages the output on disk.
+
+Before publishing, the worker takes the global write lock and rechecks the
+rule, both buckets and permissions. On a single server, each report file
+publishes separately. In HA, only the leader runs the scan. One Raft entry
+commits the files and completed period together. A new leader restarts
+unfinished scans. Large reports can delay other writes during publication.
+
 On `main`, the bucket's `.tiering` file holds [archive settings](OPERATIONS.md#intelligent-tiering-configurations).
 Raft replicates the saved rules. No background process tracks access or
 archives objects.
