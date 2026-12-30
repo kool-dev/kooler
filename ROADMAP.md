@@ -1,7 +1,7 @@
 # Kooler development checklist
 
 Goal: a simple, lightweight S3 replacement with full S3 compatibility,
-written in Blood. Run one server on Linux or a highly available cluster
+written in Blood. Run one server on Linux or Apple Silicon, or a highly available cluster
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
@@ -26,10 +26,14 @@ tag identifies a build; production readiness requires the checks below.
   The tag checkout replaced the local annotated tag with its commit. The
   [recovery workflow](https://github.com/kool-dev/kooler/actions/runs/52768962559)
   published the chart from the original tag.
-- [ ] Port process supervision to macOS arm64. Replace the Linux
-  parent-death signal and `/proc/self/exe` assumptions, verify durable
-  file and directory syncs and run crash and worker shutdown tests on a Mac.
-  Blood 0.0.28 has an Apple Silicon compiler. Kooler still requires Linux.
+- [x] Port standalone supervision to [macOS arm64](website/guides/development.md#macos-on-apple-silicon)
+  on `main`. [Native CI](https://github.com/kool-dev/kooler/actions/runs/52772924129)
+  passed 115 Blood tests, signed multipart requests, TLS, storage recovery
+  and notification retries. The extracted archive passed graceful drain,
+  forced shutdown and supervisor SIGKILL during a PUT. The four native
+  files now total 378 lines including the Darwin pipe watcher.
+- [ ] Qualify macOS file and directory durability under power loss and
+  evaluate Developer ID signing and notarization. HA remains Linux-only.
 - [x] Verify the untagged Docker image anonymously. The `latest` manifest
   matched 0.9.0 and all three layer digests passed. A client-side dry run
   of the unversioned Helm install selected the 0.9.0 image.

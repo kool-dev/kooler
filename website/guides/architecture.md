@@ -7,6 +7,14 @@ requests apart.
 
 ## On one server
 
+On `main`, the standalone supervisor uses Blood's POSIX wait APIs on
+Linux and macOS. Linux shuts down the shared listener and signals workers
+if the supervisor dies. On macOS a watcher in each worker waits on two
+pipes. Closing the first retires every copy of the listening socket while
+active requests drain. Loss of the supervisor closes both pipes and exits
+the workers, including ones blocked on a client. Restart removes abandoned
+uploads from staging and recovers pending catalog changes.
+
 ```text
 S3 client or console
         │ signed PUT

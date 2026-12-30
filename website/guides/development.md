@@ -48,8 +48,38 @@ Run `./kooler serve` from the extracted directory with the credentials
 above. Set `KOOLER_UI` to the absolute path of `console/` if you move
 the executable. The v0.9.0 release has only a Helm chart.
 
-Native macOS builds still need a port of the Linux worker supervisor.
-On Apple Silicon, use a Linux container in Docker Desktop.
+## macOS on Apple Silicon
+
+On `main`, `kooler serve` runs natively on Apple Silicon. Cluster commands
+require Linux. The v0.10.0 release predates the port.
+
+Install Homebrew OpenSSL in the standard `/opt/homebrew` prefix. Download
+the `macos-arm64` artifact from a successful [macOS standalone run](https://github.com/kool-dev/kooler/actions/workflows/macos.yml).
+GitHub requires sign-in for workflow downloads. Unzip the artifact into
+an empty directory, then run:
+
+```sh
+brew install openssl
+shasum -a 256 --check kooler-*-macos-arm64.tar.gz.sha256
+tar -xzf kooler-*-macos-arm64.tar.gz
+cd kooler-*-macos-arm64/
+cat RUNTIME.txt
+export KOOLER_ACCESS_KEY=local
+export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
+./kooler serve
+```
+
+The archive uses Homebrew's shared libraries. `RUNTIME.txt` lists the
+paths the executable expects. The first verified build uses `openssl@4`.
+These builds have an ad hoc signature and no Apple notarization. If macOS
+blocks a downloaded executable, build from source with Blood 0.0.28,
+Xcode Command Line Tools and Homebrew OpenSSL: run `blood pkg fetch`,
+then `make package-macos`. The archive and checksum appear in `dist/`.
+
+CI tests signed requests, multipart uploads, TLS, backup recovery and
+worker shutdown on macOS 15. After extraction it repeats the shutdown
+and supervisor crash tests. These tests cover process crashes. They
+do not establish durability under physical power loss.
 
 ## Source layout
 
@@ -88,7 +118,8 @@ only when both paths identify the same file.
 
 On `main`, [process supervision](src/server/process.blood) uses Blood's
 `std.sys.wait_no_reap` to check for exits without releasing a PID and
-`std.sys.ProcSys.waitid` to collect the status. `std.sys.Clock` supplies
+`std.sys.ProcSys.wait` and `std.sys.wait_exit` to collect and decode
+the status. `std.sys.Clock` supplies
 monotonic deadlines. `std.os.Libc` handles interruptible polling and
 listener shutdown. Kooler ignores `SIGPIPE` once at startup.
 
@@ -103,12 +134,13 @@ Four C files remain. None reads environment variables.
 
 Blood 0.0.28's `std.sync.Atomic` supports threads. Kooler needs the same
 counter storage in separate processes after `fork`, so it keeps the
-atomic counters and drain flag in a shared anonymous Linux mapping.
+atomic counters and drain flag in a shared anonymous mapping.
 The signal handlers set a flag without changing signal masks across
 fork and exec. Blood's process launcher cannot yet request the Linux
-parent-death signal that stops orphaned workers.
+parent-death signal that stops orphaned workers. On macOS each worker
+has a native thread that watches the supervisor's pipes for closure.
 
-Kooler still links OpenSSL 3 directly. Blood 0.0.28's new AWS-LC TLS
+Kooler links OpenSSL directly. Blood 0.0.28's new AWS-LC TLS
 backend supports TLS 1.3 clients and servers, but the [release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 flag the bindings as unaudited.
 

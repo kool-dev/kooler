@@ -24,6 +24,8 @@ run the same image on a [three-node cluster](https://kool-dev.github.io/kooler/a
 
 Download [Linux binaries and checksums](https://github.com/kool-dev/kooler/releases/tag/v0.10.0)
 for amd64 or arm64. See [installation instructions](website/guides/development.md#linux-release-archives).
+On `main`, [run standalone on Apple Silicon](website/guides/development.md#macos-on-apple-silicon)
+with Homebrew OpenSSL.
 
 To run the Linux amd64 or arm64 image with a persistent Docker volume:
 

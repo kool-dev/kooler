@@ -2,7 +2,8 @@
 
 ## Single node
 
-Use a dedicated local Linux filesystem supporting `flock`, `fsync` and atomic
+Use a dedicated local filesystem supporting `flock`, stable file and
+directory syncs and atomic
 rename. Never share a data directory between nodes, mount new filesystems
 inside it, or allow untrusted users to create symlinks there. One supervisor
 holds `.owner`. It starts eight workers by default and exits with an error if a worker
@@ -13,6 +14,11 @@ drain active transfers for `KOOLER_SHUTDOWN_SECONDS` (default 30, range
 nonzero. Set the container stop timeout above this value, allowing for
 cleanup. After interruption, check the destination before retrying: a
 write may have committed before the connection closed.
+
+On `main`, [Apple Silicon standalone builds](https://kool-dev.github.io/kooler/development/#macos-on-apple-silicon)
+require Homebrew OpenSSL. After a supervisor crash, restart `kooler serve`
+with the same data directory and encryption settings. Check the interrupted
+key before retrying. For HA, use Linux on all three voters.
 
 Uploads write to private `.staging` files. A worker validates the request
 body, writes metadata, syncs the file, renames it and syncs the destination
