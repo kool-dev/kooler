@@ -15,6 +15,9 @@ deletes in `0.9.0`.**
   On `main`, new buckets use [BucketOwnerEnforced](OPERATIONS.md#bucket-ownership)
   and enable all four [Public Access Block settings](OPERATIONS.md#bucket-public-access-block).
   Omit upload ACLs or use `bucket-owner-full-control`.
+- On `main`, [bucket acceleration](OPERATIONS.md#bucket-acceleration)
+  stores the S3 configuration only. Keep SDK acceleration off. Kooler
+  has no accelerated endpoint or edge network.
 - On `main`, [website configuration](OPERATIONS.md#bucket-website-configuration)
   stores index and error document names and redirect rules. [Serving the
   site](/kooler/hosting/) requires a separate hostname and public read grant.

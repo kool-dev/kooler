@@ -221,6 +221,34 @@ Set both `KOOLER_TLS_CERT` and
 including failed signatures and rejected bodies. Final transfer outcomes are
 outside these events.
 
+### Bucket acceleration
+
+On `main`, clients can save and read the S3 Transfer Acceleration setting.
+**Keep using your normal Kooler endpoint even when the status is `Enabled`.**
+The setting has no effect on routing or transfer speed. Kooler provides
+no edge network or `s3-accelerate` endpoint. Leave the SDK option
+`use_accelerate_endpoint` off.
+
+For an existing bucket and a signed boto3 client:
+
+```python
+s3.put_bucket_accelerate_configuration(
+    Bucket="example", AccelerateConfiguration={"Status": "Enabled"}
+)
+print(s3.get_bucket_accelerate_configuration(Bucket="example")["Status"])
+s3.put_bucket_accelerate_configuration(
+    Bucket="example", AccelerateConfiguration={"Status": "Suspended"}
+)
+```
+
+GET omits `Status` until the first successful PUT. Use `Suspended` to
+turn off a saved setting. Bucket names containing a period cannot use
+`Enabled`. Deleting and recreating the bucket resets the setting.
+
+Grant `s3:GetAccelerateConfiguration` to read the setting and
+`s3:PutAccelerateConfiguration` to change it on the bucket ARN.
+Ordinary read/write credentials include neither permission.
+
 ### Bucket request payment
 
 On `main`, use the administrator key to read or change the payer. New

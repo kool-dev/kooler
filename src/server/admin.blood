@@ -30,6 +30,7 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
         buckets += 1
         for entry in std.sys.Fs.list(folder)? {
             if verify && entry.name==".metadata" { let _=read_tables(folder)? }
+            if verify && entry.name==".accelerate" { let _=acceleration_status(folder)? }
             if verify && entry.name==".journal" {
                 for file in std.sys.Fs.list("$folder/.journal")? {
                     if !file.name.ends_with(".tmp") { let _=journal_row(folder,file.name)? }

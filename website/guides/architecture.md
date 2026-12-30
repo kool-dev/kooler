@@ -78,6 +78,11 @@ do not match. The worker reads `.tags` when evaluating the bucket policy
 with ABAC enabled. HA commits changes to the marker, tags and policy
 through Raft. Deleting a bucket removes all three.
 
+On `main`, `.accelerate` holds the bucket's [acceleration setting](OPERATIONS.md#bucket-acceleration).
+An absent file means the setting is unset. PUT atomically replaces the
+file with `Enabled` or `Suspended`. Raft and backups preserve the value.
+The gateway and transfer workers use the same routes in either state.
+
 On `main`, [website settings](OPERATIONS.md#bucket-website-configuration)
 live alongside the bucket's other configuration files. HA replicates updates
 and deletions through Raft. A backup includes the settings as they stood

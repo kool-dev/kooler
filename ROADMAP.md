@@ -69,14 +69,18 @@ tag identifies a build; production readiness requires the checks below.
   snapshot recovery. Damaged headers, payloads and final tags blocked
   publication. Whole-file and chunked HA each survived two leader failures
   and produced a verified encrypted backup.
-- [ ] The remaining seven unavailable operations cover directory buckets
-  (3), acceleration (2), BitTorrent
-  and Object Lambda.
+- [x] Store [bucket acceleration settings](OPERATIONS.md#bucket-acceleration)
+  on `main`. [Signed clients](tests/acceleration_test.py) verified unset
+  status, grants and explicit denies, standalone restart, snapshot recovery,
+  two encrypted HA leader failures and reset on bucket recreation.
+  The setting does not change transfer speed or routing.
+- [ ] The remaining five unavailable operations cover directory buckets
+  (3), BitTorrent and Object Lambda.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
-  defaults and lifecycle validation into [six direct Blood tests](src/buckets/bucket_controls_tests.blood).
-  `blood test src/buckets/bucket_controls_tests.blood` checks 34 method and subresource
-  combinations across 13 bucket settings. Signed integration tests cover
+  defaults and lifecycle validation into [direct Blood tests](src/buckets/bucket_controls_tests.blood).
+  The permission tests check GET, PUT and supported DELETE actions across
+  18 bucket settings. Signed integration tests cover
   policy persistence, presigned POST, multipart completion and maintenance.
 - [x] Exercise ACL storage and all 12 combinations of ownership mode and
   ACL blocks in [direct Blood tests](src/auth/visibility_tests.blood). Run

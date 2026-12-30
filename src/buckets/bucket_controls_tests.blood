@@ -27,6 +27,7 @@ test "bucket controls require the specific management action even for a writer" 
             ("publicAccessBlock","BucketPublicAccessBlock","Put"),
             ("logging","BucketLogging",""),
             ("abac","BucketAbac",""),
+            ("accelerate","AccelerateConfiguration",""),
             ("notification","BucketNotification",""),
             ("encryption","EncryptionConfiguration","Put"),
             ("ownershipControls","BucketOwnershipControls","Put"),
@@ -98,6 +99,34 @@ test "bucket policy rejects ambiguous grants even for an unrelated principal" {
 fn control_error(reply: http.Response, code: str) fails { std.Malformed } {
     assert reply.status==400
     assert value_of(elements(reply.body.as_bytes(),"Error")?,"Error/Code")==code
+}
+
+test "acceleration distinguishes unset from suspension and validates before publication" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, Native } {
+        let dir="/photos"
+        let get=bucket_request("GET","accelerate")?
+        let body="<AccelerateConfiguration><Status>Enabled</Status></AccelerateConfiguration>"
+        let put=bucket_request("PUT","accelerate",body)?
+        assert bucket_acceleration(put,dir)?.status==404
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/.created","")?
+        let unset=bucket_acceleration(get,dir)?
+        assert elements(unset.body.as_bytes(),"AccelerateConfiguration")?.len()==1
+        assert bucket_acceleration(put,dir)?.status==200
+        for bad in ["",body.replace("Enabled","Disabled"),body.replace("Enabled","enabled"),
+            body.replace("Enabled","Enabled</Status><Status>Suspended"),body.replace("Status","Other"),
+            body.replace("AccelerateConfiguration","Configuration"),body.replace("</Status>","</Status>extra")] {
+            control_error(bucket_acceleration(bucket_request("PUT","accelerate",bad)?,dir)?,"MalformedXML")?
+            assert acceleration_status(dir)?=="Enabled"
+        }
+        let suspend=bucket_request("PUT","accelerate",body.replace("Enabled","Suspended"))?
+        assert bucket_acceleration(suspend,dir)?.status==200
+        assert acceleration_status(dir)?=="Suspended"
+        assert bucket_acceleration(bucket_request("DELETE","accelerate")?,dir)?.status==405
+        std.sys.write_text("$dir/.accelerate","corrupt")?
+        assert (try bucket_acceleration(get,dir)).is_err()
+        assert bucket_acceleration(put,dir)?.status==200
+    }
 }
 
 test "invalid default storage classes and XML preserve the saved default" {

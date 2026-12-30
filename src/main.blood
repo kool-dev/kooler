@@ -90,6 +90,18 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = request_path(req)?
     let method = req.method()
+    if params.lookup("accelerate") is .Some(value) {
+        if path=="/" || !value.is_empty() || req.header("x-amz-copy-source").is_some() {
+            return error_response(400,"InvalidRequest")
+        }
+        if method!=.Get && method!=.Put { return error_response(405,"MethodNotAllowed") }
+        for name in params.keys_view() {
+            if name!="accelerate" && name!="x-id" && !name.starts_with("X-Amz-") &&
+                name!="x-amz-expected-bucket-owner" && name!="x-amz-request-payer" {
+                return error_response(400,"InvalidRequest")
+            }
+        }
+    }
     let selecting=params.contains("select")
     let tables=table_control(params)
     if !tables.is_empty() && (path=="/" || browser_post(req) || req.header("x-amz-copy-source").is_some() ||
@@ -112,7 +124,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if selecting { controls+=1 }
     if restoring { controls+=1 }
     if !tables.is_empty() { controls+=1 }
-    for name in ["policy", "policyStatus", "abac", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
+    for name in ["policy", "policyStatus", "abac", "accelerate", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
         "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "metrics", "inventory", "analytics", "intelligent-tiering", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
@@ -138,6 +150,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    if has_key && params.contains("accelerate") { return error_response(400,"InvalidRequest") }
     if params.lookup("encryption") is .Some(value) {
         if !has_key && params.contains("versionId") { return error_response(400,"InvalidRequest") }
         if has_key && (method!=.Put || !value.is_empty() ||
@@ -196,6 +209,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         return bucket_tables(req,dir,tables)?
     }
     if params.contains("abac") { return bucket_abac(req,dir)? }
+    if params.contains("accelerate") { return bucket_acceleration(req,dir)? }
     if params.contains("inventory") || params.contains("analytics") {
         if has_key { return error_response(400,"InvalidRequest") }
         return bucket_inventory(req,bucket,params,transfer.access,params.contains("analytics"))?
@@ -412,7 +426,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             .with_header("X-Kooler-Delete",if permits(rules,"s3:DeleteObject",object) { "true" } else { "false" })
     }
     if method == .Delete {
-        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".abac",".lifecycle",".acls",".annotations",".restores",".metadata",".journal",
+        let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".abac",".accelerate",".lifecycle",".acls",".annotations",".restores",".metadata",".journal",
             ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics",".tiering",".inventory",".analytics"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
