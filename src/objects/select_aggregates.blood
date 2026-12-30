@@ -1,0 +1,92 @@
+namespace kooler
+
+// One accumulator per projection. Preserve signed integer precision until
+// a floating input arrives; a large integer SUM must never wrap.
+@derive(Copy)
+struct SelectTotal {
+    count: u64 = 0
+    integer: i64 = 0
+    floating: bool = false
+    value: f64 = 0.0
+    correction: f64 = 0.0
+}
+
+fn select_add(mut total: SelectTotal, kind: str, text: str, as_float: bool) -> str {
+    let first=total.count==0
+    total.count+=1
+    if !as_float && !total.floating && !text.contains(".") && !text.contains("e") && !text.contains("E") {
+        let n=try { std.num.parse_i64(text)? } catch {
+            std.Overflow { .. } => return "IntegerOverflow",
+            std.Malformed { .. } => return "CastFailed",
+        }
+        if kind=="MIN" || kind=="MAX" {
+            if first || (kind=="MIN" && n<total.integer) || (kind=="MAX" && n>total.integer) {
+                total.integer=n
+            }
+            return ""
+        }
+        if (n>0 && total.integer>std.i64.MAX-n) || (n<0 && total.integer<std.i64.MIN-n) {
+            if kind=="SUM" { return "IntegerOverflow" }
+            // AVG can have a representable result even when its sum
+            // exceeds the signed integer range.
+        } else {
+            total.integer+=n
+            return ""
+        }
+    }
+    let .Some(n)=(try std.num.parse_f64(text)).ok() else { return "CastFailed" }
+    if !std.f64.is_finite(n) { return "CastFailed" }
+    if !total.floating {
+        total.value=total.integer.to_f64()
+        total.floating=true
+    }
+    let prior=total.value
+    if kind=="MIN" || kind=="MAX" {
+        if first || (kind=="MIN" && n<prior) || (kind=="MAX" && n>prior) { total.value=n }
+        return ""
+    }
+    // Neumaier summation retains small contributions across cancellation.
+    let sum=prior+n
+    if !std.f64.is_finite(sum) { return "FloatOverflow" }
+    total.correction+=if std.f64.abs(prior)>=std.f64.abs(n) { (prior-sum)+n } else { (n-sum)+prior }
+    total.value=sum
+    ""
+}
+
+fn select_accumulate(plan: SelectPlan, mut scan: SelectScan, row: std.json.Value) {
+    for i in 0..plan.columns.len() {
+        let col=plan.columns[i]
+        if scan.totals.len()==i { scan.totals.push(SelectTotal {}) }
+        if col.path.is_empty() { continue }
+        let .Some(value)=(try select_value(row,col)).ok() else { scan.error="CastFailed"; return }
+        if value.is_null() { continue }
+        if col.aggregate=="COUNT" { scan.totals[i].count+=1; continue }
+        if !value.is_number() && !value.is_str() { scan.error="CastFailed"; return }
+        let text=value.as_str() ?? value.encode()
+        scan.error=select_add(mut scan.totals[i],col.aggregate,text,col.cast=="FLOAT")
+        if !scan.error.is_empty() { return }
+    }
+}
+
+fn select_totals(plan: SelectPlan, mut scan: SelectScan) {
+    if plan.json_out { scan.output.push("{") }
+    for i in 0..plan.columns.len() {
+        let col=plan.columns[i]
+        let total=if scan.totals.is_empty() { SelectTotal {} } else { scan.totals[i] }
+        let value: std.json.Value=.Null
+        if col.aggregate=="COUNT" {
+            value=std.json.Value.from_u64(if col.path.is_empty() { scan.matched } else { total.count })
+        } else if total.count>0 {
+            if total.floating || col.aggregate=="AVG" {
+                let n=if total.floating { total.value+total.correction } else { total.integer.to_f64() }
+                if !std.f64.is_finite(n) { scan.error="FloatOverflow"; return }
+                value=std.json.Value.from_f64(if col.aggregate=="AVG" { n/total.count.to_f64() } else { n })
+            } else { value=std.json.Value.from_i64(total.integer) }
+        }
+        if i>0 { scan.output.push(if plan.json_out { "," } else { plan.output }) }
+        if plan.json_out { scan.output.push("${std.json.encode(col.label)}:${value.encode()}") }
+        else { scan.output.push(csv_output(plan,value)) }
+    }
+    if plan.json_out { scan.output.push("}") }
+    scan.output.push(plan.ending)
+}

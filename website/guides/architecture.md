@@ -89,6 +89,12 @@ building an expression tree for each row. Queries never run against SQLite. The
 between blocks, checks encrypted blocks before decoding and frames results
 with CRC32 checksums. A slow client occupies a worker until the query ends.
 
+On `main`, [aggregate queries](OPERATIONS.md#calculate-aggregates) keep
+one accumulator per result column. Each matching row updates the counts,
+sums or extrema before the worker discards it. Floating-point sums use
+compensated summation to reduce rounding error. The worker emits a single
+row after the scan completes, including for an empty input.
+
 On `main`, the [Blood BZIP2 decoder](src/objects/select_bzip.blood) reads
 compressed bytes through the same authenticated object reader. It stores one
 transform block of up to 900,000 entries, with the byte and its inverse

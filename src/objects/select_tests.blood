@@ -12,7 +12,7 @@ fn select_fragments(plan: SelectPlan, data: [u8]) -> SelectScan {
     let scan=SelectScan {}
     for i in 0..data.len() {
         let _=select_chunk(plan,mut scan,data[i..i+1])
-        if !scan.error.is_empty() || (plan.count.is_empty() && scan.matched>=plan.limit) { break }
+        if !scan.error.is_empty() || (!plan.aggregate && scan.matched>=plan.limit) { break }
     }
     if scan.error.is_empty() { finish_select(plan,mut scan) }
     scan

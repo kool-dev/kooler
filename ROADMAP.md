@@ -280,6 +280,14 @@ tag identifies a build; production readiness requires the checks below.
   Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
+- [x] On `main`, stream [SUM, AVG, MIN, MAX and COUNT](OPERATIONS.md#calculate-aggregates)
+  in one pass. [Signed tests](tests/select_test.py) verified 65,537 matches
+  across encrypted standalone restart and HA leader loss in both transfer
+  modes. A local comparison with SQLite matched plain, gzip and BZIP2 JSON
+  Lines, a byte range and an encrypted archive result. A single encrypted
+  worker processed 1,048,576 two-byte CSV rows in 0.27 s with peak RSS
+  unchanged at 19,060 KiB during the query. All 135 Blood tests passed in
+  debug and release.
 - [x] On `main`, support `OR` and nested parentheses in [Select queries](OPERATIONS.md#query-an-object).
   [Blood tests](src/objects/select_tests.blood) checked precedence for all
   16 truth assignments across four comparisons, skipped casts and invalid

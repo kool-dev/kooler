@@ -876,7 +876,7 @@ leader fails midstream, discard partial results and retry. A retry reads
 the current generation, which may have changed.
 
 Use `SELECT *`, a list of columns with optional `AS` aliases, or
-`COUNT(*)`. `WHERE` supports comparisons (`=`, `!=`, `<>`, `<`, `<=`,
+[aggregates](#calculate-aggregates). `WHERE` supports comparisons (`=`, `!=`, `<>`, `<`, `<=`,
 `>`, `>=`) against string, number or boolean literals. On `main`, combine
 up to 16 comparisons with `AND` and `OR`. `AND` takes precedence over `OR`.
 Use parentheses to change the order, up to 16 levels deep.
@@ -892,7 +892,7 @@ jobs](#query-an-archive).
 Use single quotes around strings and double quotes around field names
 with spaces. Field names are case-sensitive. `CAST` supports `INT`,
 `INTEGER`, `FLOAT` and `STRING`. Joins, `GROUP BY`, `ORDER BY` and `NOT`
-are unavailable. `COUNT(*)` is the only aggregate function.
+are unavailable.
 
 - **CSV:** Use `FileHeaderInfo: USE` for names, `IGNORE` to skip a header,
   or `NONE` for headerless input. With `IGNORE` or `NONE`, use `_1`, `_2`
@@ -919,6 +919,37 @@ verify the file with `bzip2 -t` before uploading it again.
 input consumed and `BytesReturned` counts result bytes before event
 framing. `LIMIT` can stop a query before the end of the object.
 
+#### Calculate aggregates
+
+On `main`, replace the `Expression` in the `orders.csv` example with:
+
+```sql
+SELECT COUNT(*) AS orders, SUM(CAST(s.qty AS INT)) AS units,
+       AVG(s.qty) AS mean, MIN(s.qty) AS smallest, MAX(s.qty) AS largest
+FROM S3Object s WHERE s.name = 'tea'
+```
+
+For two tea orders with quantities 3 and 8, the JSON result is
+`{"orders":2,"units":11,"mean":5.5,"smallest":3,"largest":8}`.
+Without `AS`, JSON labels follow column position (`_1`, `_2`, and so on).
+Use only aggregate expressions in the list. `DISTINCT` is unavailable.
+
+`COUNT(*)` counts matching rows. `COUNT(field)` and the four numeric
+functions skip missing and null values. If there are no values, counts
+return zero and the numeric functions return JSON `null` or an empty CSV
+field. Invalid numeric text, including an empty CSV field, can end the
+stream with `CastFailed`. Filter it out with `WHERE` before aggregating.
+
+Integer sums and extrema use signed 64-bit arithmetic. Fractional inputs,
+`CAST(... AS FLOAT)` and averages use double precision. A running total
+that exceeds its numeric range can end the stream with `IntegerOverflow`
+or `FloatOverflow`. Use `CAST(... AS FLOAT)` for larger sums if rounding
+is acceptable.
+
+Kooler reads every matching record before emitting one result row.
+`LIMIT 1` still scans the full input. `LIMIT 0` suppresses the result.
+The same functions work in [archive SELECT jobs](#query-an-archive).
+
 #### Split a Select query by byte range
 
 On `main`, add `ScanRange={"Start": 0, "End": 1048575}` to the
@@ -936,8 +967,9 @@ Lines. CSV headers come from the beginning of the object for every range.
 `BytesScanned` includes header reads, boundary checks and block read-ahead.
 `BytesProcessed` counts bytes fed to the record parser in the selected
 interval, including the rest of the last row. Each request applies its own
-`LIMIT` or `COUNT(*)`. Keep the key unchanged across requests so all ranges
-read the same generation.
+`LIMIT` and computes its own aggregates. To combine averages, divide the
+combined sum by the combined `COUNT(field)`. Keep the key unchanged across
+requests so all ranges read the same generation.
 
 Empty or reversed ranges, compressed input, JSON documents and multiline CSV return
 `400 InvalidRequest` when used with `ScanRange`. Archive SELECT restore

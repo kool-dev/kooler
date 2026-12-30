@@ -252,6 +252,55 @@ def predicates(client, upload=False):
     )
 
 
+def aggregates(client, upload=False):
+    item = {"Bucket": bucket, "Key": "totals.csv"}
+    block = b"keep,-3\nskip,bad\nkeep,10\n"
+    body = b"flag,qty\n" + block * 32768 + b"keep,2"
+    source = {"CSV": {"FileHeaderInfo": "USE"}}
+    if upload:
+        client.put_object(**item, Body=body)
+        assert client.head_object(**item)["ServerSideEncryption"] == "AES256"
+    sql = (
+        "SELECT COUNT(*) AS rows, SUM(CAST(s.qty AS INT)) AS total, "
+        "AVG(s.qty) AS mean, MIN(s.qty) AS low, MAX(s.qty) AS high "
+        "FROM S3Object s WHERE s.flag='keep' LIMIT 1"
+    )
+    args = request(sql, source)
+    args.update(item)
+    # Include the final unterminated record and consume every input block
+    # before returning the single aggregate row.
+    total = 7 * 32768 + 2
+    expected = {
+        "rows": 65537,
+        "total": total,
+        "mean": total / 65537,
+        "low": -3,
+        "high": 10,
+    }
+    verify(
+        events(client, **args),
+        (json.dumps(expected, separators=(",", ":")) + "\n").encode(),
+        len(body),
+    )
+    args["Expression"] = sql.replace("'keep'", "'absent'")
+    verify(
+        events(client, **args),
+        b'{"rows":0,"total":null,"mean":null,"low":null,"high":null}\n',
+        len(body),
+    )
+    args["Expression"] = sql.replace("s.flag='keep'", "s.flag='skip'")
+    try:
+        for event in events(client, **args):
+            assert "Records" not in event and "End" not in event
+    except EventStreamError as error:
+        assert error.response["Error"]["Code"] == "CastFailed"
+    else:
+        raise AssertionError("Expected a terminal aggregate error")
+    print(
+        "Encrypted Select: SUM, AVG, MIN, MAX and COUNT across 65,537 matches, empty input and cast failure passed"
+    )
+
+
 def queries(client):
     data = b"name,qty\r\n" + b"x,1\n" * 16380 + '"é,\n""tea""",2\r\n'.encode()
     client.put_object(**obj, Body=data)
@@ -338,10 +387,12 @@ def standalone(root):
         saved = ranges(client)
         compressed = bzip_queries(client)
         predicates(client, upload=True)
+        aggregates(client, upload=True)
     with server(str(root / "encrypted"), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
         verify(events(client, **saved), b"7\n", 17, 10)
         repeat_bzip(client, compressed)
         predicates(client)
+        aggregates(client)
     print(
         "Select: signed CSV, gzip JSON, terminal errors, progress, stats, pinned overwrite and policy denial passed"
     )
@@ -363,6 +414,7 @@ def ha(root):
         saved = ranges(client)
         compressed = bzip_queries(client)
         predicates(client, upload=True)
+        aggregates(client, upload=True)
         data = queries(client)
         reader = scoped(client, command(client, "user-add", "reader", bucket, "read"))
         document(reader, data)
@@ -372,6 +424,7 @@ def ha(root):
         verify(events(reader, **saved), b"7\n", 17, 10)
         repeat_bzip(reader, compressed)
         predicates(reader)
+        aggregates(reader)
         deny_reader(client, reader)
         expect(403, "AccessDenied", reader.select_object_content, **saved)
         print(

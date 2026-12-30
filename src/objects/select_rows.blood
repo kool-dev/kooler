@@ -134,7 +134,7 @@ fn select_record(plan: SelectPlan, mut scan: SelectScan) {
                     if field.is_empty() || !seen.insert(field.clone()) { scan.error="AmbiguousFieldName"; return }
                 }
                 for column in plan.columns {
-                    if !seen.contains(column.path[0]) { scan.error="InvalidColumnName"; return }
+                    if !column.path.is_empty() && !seen.contains(column.path[0]) { scan.error="InvalidColumnName"; return }
                 }
                 for predicate in plan.filters {
                     if !seen.contains(predicate.column.path[0]) { scan.error="InvalidColumnName"; return }
@@ -160,7 +160,10 @@ fn select_record(plan: SelectPlan, mut scan: SelectScan) {
         break
     }
     scan.matched+=1
-    if !plan.count.is_empty() { return }
+    if plan.aggregate {
+        select_accumulate(plan,mut scan,row)
+        return
+    }
     let .Some(out)=(try select_output(plan,row)).ok() else { scan.error="CastFailed"; return }
     if out.len()>1048576 { scan.error="OverMaxRecordSize"; return }
     scan.output.push(out)

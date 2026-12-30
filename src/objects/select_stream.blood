@@ -54,6 +54,7 @@ struct SelectScan {
     comma: bool = false
     depth: u64 = 0
     matched: u64 = 0
+    totals: Vec<SelectTotal> = []
     output: str = ""
     error: str = ""
 }
@@ -125,7 +126,7 @@ fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, s
         window.cursor=if window.skip { start-1 } else { header }
     }
     let next=millis()+5000
-    while !window.done && plan.limit>0 && (scan.matched<plan.limit || !plan.count.is_empty()) {
+    while !window.done && plan.limit>0 && (scan.matched<plan.limit || plan.aggregate) {
         buf.clear()
         if plan.bzip {
             try { bz_chunk(file,mut bzip,mut buf)? } catch {
@@ -170,7 +171,7 @@ fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, s
                 scan.output=""
             }
             if !scan.error.is_empty() { return scan.error.clone() }
-            if plan.count.is_empty() && scan.matched>=plan.limit { break }
+            if !plan.aggregate && scan.matched>=plan.limit { break }
         }
         if !sink.archive && millis()>=next {
             if plan.progress { select_event(peer,"Progress",select_stats("Progress",scanned,processed,sent))? }
@@ -235,7 +236,7 @@ fn select_chunk(plan: SelectPlan, mut scan: SelectScan, bytes: [u8]) -> u64 {
         }
         if end {
             select_record(plan,mut scan)
-            if !scan.error.is_empty() || scan.output.len()>=65536 || (plan.count.is_empty() && scan.matched>=plan.limit) { return i+1 }
+            if !scan.error.is_empty() || scan.output.len()>=65536 || (!plan.aggregate && scan.matched>=plan.limit) { return i+1 }
         } else {
             if scan.row.len()>=1048576 { scan.error="OverMaxRecordSize"; return i+1 }
             scan.row.push_byte(c)
@@ -245,13 +246,9 @@ fn select_chunk(plan: SelectPlan, mut scan: SelectScan, bytes: [u8]) -> u64 {
 }
 
 fn finish_select(plan: SelectPlan, mut scan: SelectScan) {
-    if plan.limit==0 || (plan.count.is_empty() && scan.matched>=plan.limit) { return }
+    if plan.limit==0 || (!plan.aggregate && scan.matched>=plan.limit) { return }
     if plan.array && !scan.closed { scan.error="JSONParsingError"; return }
     if !scan.row.is_empty() { select_record(plan,mut scan) }
     else if plan.document && !plan.array { scan.error="JSONParsingError" }
-    if !plan.count.is_empty() {
-        scan.output=if plan.json_out { "{${std.json.encode(plan.count)}:${scan.matched}}" }
-            else if plan.quote_all { "\"${scan.matched}\"" } else { "${scan.matched}" }
-        scan.output.push(plan.ending)
-    }
+    if plan.aggregate && scan.error.is_empty() { select_totals(plan,mut scan) }
 }

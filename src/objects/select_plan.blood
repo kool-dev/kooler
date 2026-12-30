@@ -4,6 +4,7 @@ struct SelectColumn {
     path: Vec<str>
     label: str
     cast: str = ""
+    aggregate: str = ""
 }
 
 struct SelectTest {
@@ -32,7 +33,7 @@ struct SelectPlan {
     progress: bool = false
     columns: Vec<SelectColumn> = []
     filters: Vec<SelectTest> = []
-    count: str = ""
+    aggregate: bool = false
     limit: u64 = std.u64.MAX
 }
 
@@ -230,6 +231,27 @@ fn select_predicates(t: Vec<str>, mut i: u64, mut filters: Vec<SelectTest>, dept
     }
 }
 
+fn select_projection(t: Vec<str>, mut i: u64, ordinal: u64) -> SelectColumn fails { std.Malformed } {
+    if t[i].is_empty() || t[i+1]!="(" || t[i].eq_ignore_ascii_case("cast") {
+        return select_column(t,mut i)?
+    }
+    let kind=std.text.ascii_upper_str(t[i])
+    match kind {
+        "COUNT" | "SUM" | "AVG" | "MIN" | "MAX" => (),
+        _ => fail std.Malformed { at:i },
+    }
+    i+=2
+    let col=if kind=="COUNT" && t[i]=="*" {
+        i+=1
+        SelectColumn { path:[],label:"" }
+    } else { select_column(t,mut i)? }
+    if t[i]!=")" || (kind!="COUNT" && col.cast=="STRING") { fail std.Malformed { at:i } }
+    i+=1
+    col.aggregate=move kind
+    col.label="_$ordinal"
+    col
+}
+
 fn parse_select(sql: str, mut plan: SelectPlan) fails { std.Malformed } {
     let t=select_tokens(sql)?
     if !t[0].eq_ignore_ascii_case("select") { fail std.Malformed { at:0 } }
@@ -237,14 +259,13 @@ fn parse_select(sql: str, mut plan: SelectPlan) fails { std.Malformed } {
     let star=""
     if t[i]=="*" { i+=1 }
     else if !t[i].is_empty() && t[i+1]=="." && t[i+2]=="*" { star=select_name(t[i])?; i+=3 }
-    else if t[i].eq_ignore_ascii_case("count") && t[i+1]=="(" && t[i+2]=="*" && t[i+3]==")" {
-        i+=4
-        plan.count="_1"
-        if t[i].eq_ignore_ascii_case("as") { plan.count=select_name(t[i+1])?; i+=2 }
-    } else {
+    else {
         let labels=Set.new<str>()
         while true {
-            let col=select_column(t,mut i)?
+            let col=select_projection(t,mut i,plan.columns.len()+1)?
+            let aggregate=!col.aggregate.is_empty()
+            if !plan.columns.is_empty() && plan.aggregate!=aggregate { fail std.Malformed { at:i } }
+            plan.aggregate=aggregate
             if t[i].eq_ignore_ascii_case("as") { col.label=select_name(t[i+1])?; i+=2 }
             if plan.columns.len()>=64 || (plan.json_out && !labels.insert(col.label.clone())) { fail std.Malformed { at:i } }
             plan.columns.push(col)
