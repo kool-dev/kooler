@@ -1,0 +1,26 @@
+namespace kooler
+
+test "standalone TLS needs both paths and never silently falls back to HTTP" {
+    provide { std.sys.Env.Test } {
+        assert listener_mode()? is .Plain
+        std.sys.Env.Test.set("KOOLER_TLS_KEY","private key")
+        assert (try listener_mode()).is_err()
+        std.sys.Env.Test.set("KOOLER_TLS_CERT","chain")
+        let .Tls { cert,key }=listener_mode()? else { assert false; return }
+        assert cert.to_str()?=="chain" && key.to_str()?=="private key"
+        std.sys.Env.Test.set("KOOLER_TLS_KEY","")
+        assert (try listener_mode()).is_err()
+    }
+}
+
+test "zero epoch and positive terms always select pinned peer TLS" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("KOOLER_TLS_CERT","unrelated")
+        assert (try listener_mode()).is_err()
+        for term in ["0","42"] {
+            std.sys.Env.Test.set("KOOLER_EPOCH",term)
+            assert cluster_member()
+            assert listener_mode()? is .Peer
+        }
+    }
+}

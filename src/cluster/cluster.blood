@@ -67,7 +67,7 @@ fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.T
         clear_transfer()?
         // A former writer must validate the on-disk prefix under the owner lock.
         voter.applied = 0
-        voter.backend = Native.child("member","/data/.work",voter.disk.term)
+        voter.backend = cluster_child("member","/data/.work",voter.disk.term)
         if voter.backend<=0 { fail std.sys.io(.Invalid,"storage process") }
         std.sys.write_text("/data/.raft/route","127.0.0.1")?
         std.sys.Stdio.eprintln("Kooler: leader ${voter.disk.member} term ${voter.disk.term} commit ${voter.disk.commit}")
@@ -206,7 +206,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         fail std.Malformed { at:0 }
     }
     for key in ["KOOLER_PEERS","KOOLER_WRITE_QUORUM","KOOLER_TLS_CERT","KOOLER_TLS_KEY","KOOLER_EPOCH"] {
-        if std.sys.Env.var(key).is_some() { fail std.sys.io(.Invalid,key) }
+        if std.sys.Env.var_bytes(key).is_some() { fail std.sys.io(.Invalid,key) }
     }
     for path in ["/data/.catalog.sqlite","/data/raft.db","/data/.cluster-lock","/data/.snapshot"] {
         if std.sys.Fs.exists(path)? { fail std.sys.io(.Invalid,"incompatible storage format") }
@@ -221,7 +221,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     std.sys.Fs.remove_tree("/data/.raft/received")?
     std.sys.Fs.remove_tree("/data/.raft/assembling")?
     let chunks=if std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1") {
-        let pid=Native.child("chunks","/data",0)
+        let pid=cluster_child("chunks","/data",0)
         if pid<=0 { fail std.sys.io(.Invalid,"chunk worker") }
         pid
     } else { 0 }
@@ -233,7 +233,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     let listener = http.listen_on(http.ANY_ADDR,9001)?
     defer { let _ = try std.sys.Net.close(move listener) }
     Native.signals()
-    let router = Native.child("gateway","/data",0)
+    let router = cluster_child("gateway","/data",0)
     if router<=0 { fail std.sys.io(.Invalid,"gateway") }
     defer Native.reap(router)
     defer { Native.reap(voter.builder) }
@@ -245,7 +245,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         let .Some(conn) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move conn) }
         let raw=conn.borrow().raw_fd()
-        if Native.timeout(raw,1500)!=1 || Native.handshake(raw,0)!=1 { continue }
+        if Native.timeout(raw,1500)!=1 || !peer_handshake(raw,0) { continue }
         defer Native.hangup(0)
         let .Some(req) = (try std.json.decode<Rpc>(message(0))).ok() else { continue }
         let reply = serve_command(mut voter,req)?
@@ -262,13 +262,14 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env
     defer { let _ = try std.sys.Net.close(move listener) }
     std.sys.Net.set_nonblocking(listener,true)?
     Native.signals()
+    if !configure_listener()? { fail std.sys.io(.Invalid,"gateway peer TLS") }
     let slot = start_workers(count.to_i32(),listener,5)?
     if slot==count.to_i32() { return }
     while Native.stopping()==0 {
         if Native.readable(listener.borrow().raw_fd(),200)<=0 { continue }
         let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move peer) }
-        Native.timeouts(peer.borrow().raw_fd())
+        if Native.timeout(peer.borrow().raw_fd(),CLIENT_TIMEOUT_MS)!=1 { continue }
         // Resolve a route only once the client starts a request. Keep the
         // first block for the relay; a failed route must not read it twice.
         let buf=std.bytes.Bytes.new()

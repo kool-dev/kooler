@@ -41,7 +41,7 @@ fn read_block(dir: str) -> PublicBlock needs { std.sys.Fs } fails { std.sys.IoEr
 }
 
 fn public_access_api(req: http.Request, dir: str) -> http.Response
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
     let path = "$dir/.public-access"
     if req.method()==.Get {

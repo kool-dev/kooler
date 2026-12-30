@@ -192,7 +192,7 @@ fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, 
     let meta = Metadata { key, size:line.len(), media:media.clone(), headers:Map.new<str,str>(),
         modified:event.stamp.clone(), sha256:std.enc.hex_32(std.crypto.sha256(line)), etag:"\"${std.enc.hex_str(std.crypto.md5(line))}\"" }
     let journal = "/data/.work/.changes"
-    let cluster = Native.member()!=0
+    let cluster = cluster_member()
     if cluster {
         if std.sys.Fs.exists(journal)? { return false }
         begin_publication(journal)?

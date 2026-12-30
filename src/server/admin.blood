@@ -110,12 +110,17 @@ fn verify_payload(path: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, st
     }
 }
 
-fn probe(port: u16) needs { std.sys.Net, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn probe(port: u16) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let peer = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
     defer { let _ = try std.sys.Net.close(move peer) }
-    Native.timeouts(peer.borrow().raw_fd())
+    if Native.timeout(peer.borrow().raw_fd(),CLIENT_TIMEOUT_MS)!=1 { fail std.sys.io(.Invalid,"probe timeout") }
     defer Native.tls_close()
-    if Native.tls_probe(peer.borrow().raw_fd()) < 0 { fail std.sys.io(.Invalid, "TLS readiness") }
+    if std.sys.Env.var_bytes("KOOLER_TLS_CERT") is .Some(path) {
+        provide { std.mem.Arena } {
+            let cert=std.ffi.CStr.from_bytes(path.view_of()) ?? { fail std.sys.io(.Invalid,"TLS certificate") }
+            if Native.tls_probe(peer.borrow().raw_fd(),cert)!=1 { fail std.sys.io(.Invalid, "TLS readiness") }
+        }
+    }
     send_bytes(peer, "GET /.kooler/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
     let buf = std.bytes.Bytes.new()
     while buf.len() < 12 && receive(peer, mut buf)? {}
@@ -132,7 +137,7 @@ fn metrics() -> http.Response needs { Catalog, Native, std.sys.Fs, std.sys.Env, 
     let tracking=number("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='queue_commit'") ?? -1
     text.push("# TYPE kooler_replication_pending gauge\nkooler_replication_pending $pending\n")
     text.push("# TYPE kooler_replication_tracking gauge\nkooler_replication_tracking $tracking\n")
-    if Native.member()!=0 {
+    if cluster_member() {
         let count=ha_backlog() ?? -1
         text.push("# TYPE kooler_ha_replication_pending gauge\nkooler_ha_replication_pending $count\n")
     }
@@ -152,7 +157,7 @@ fn admin(req: http.Request, path: str, stage: str) -> http.Response
             return http.Response.text(503, "unavailable\n")
         }
         let response = http.Response.ok("ready\n")
-        if Native.member()!=0 {
+        if cluster_member() {
             if !barrier("check") { return http.Response.text(503,"unavailable\n") }
             return response.with_header("X-Kooler-Leader",std.sys.Env.var("HOSTNAME") ?? "")
                 .with_header("X-Kooler-Term","${epoch()}")

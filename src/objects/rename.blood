@@ -51,7 +51,7 @@ fn finish_rename(base: str, intent: RenameIntent, recovering: bool = false)
     record(bucket,intent.target,std.json.encode(meta),meta.size,true)?
     let _=Catalog.run("DELETE FROM pending WHERE bucket=? AND key IN (?,?)",[value(bucket),value(intent.source),value(intent.target)])?
     Catalog.batch("COMMIT")?
-    if Native.member()==0 {
+    if !cluster_member() {
         std.sys.Fs.remove("$base/.rename")?
         sync_dir(base)?
     }
@@ -104,7 +104,7 @@ fn rename_object(req: http.Request, dir: str, target: str) -> http.Response
     let result=stage_generation(src,stage,mut meta,true)?
     if result.status!=200 { discard(stage); return result }
     let intent=RenameIntent { bucket:leaf(dir),source:source.clone(),target:target.clone(),generation:meta.acl_id.clone(),receipt:history.clone() }
-    if Native.member()==0 {
+    if !cluster_member() {
         sync_dir(base)?
         raft_write(base,".rename",std.json.encode(intent))?
     }

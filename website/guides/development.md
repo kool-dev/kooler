@@ -53,13 +53,19 @@ relays signed S3 requests and handles partial TLS reads and writes. Plain
 HTTP mirrors use Blood's `std.sys.Net` directly. Kooler uses Blood's
 `std.sys.Random` for IDs and election timing. On Linux it gets random
 bytes from the operating system.
-The `bsqlite` package reads and writes each local catalog. Four C files
-remain in the executable:
+The `bsqlite` package reads and writes each local catalog. Blood selects
+[TLS credentials and socket deadlines](src/server/transport_config.blood),
+sets the data directory and epoch for each HA child, and chooses the
+storage key file. The [storage engine](src/storage/engine.blood) uses
+`Fs.link_os` to pin immutable files. It accepts an existing destination
+only when both paths identify the same file.
+
+Four C files remain. None reads environment variables.
 
 | File | What it handles |
 | --- | --- |
 | [channel.c](src/native/channel.c) | Child processes, monotonic time, socket options, OpenSSL sessions, certificate checks and individual TLS reads and writes |
-| [native.c](src/native/native.c) | Linux fork and wait calls, listener shutdown, HA page policy, signals, socket timeouts, shared counters, hard links, free space, file permissions and incremental OpenSSL MD5 for ETags |
+| [native.c](src/native/native.c) | Linux fork and wait calls, listener shutdown, HA page policy, signals, shared counters, free space, file permissions and incremental OpenSSL MD5 for ETags |
 | [storage_crypto.c](src/native/storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
 | [tls.c](src/native/tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
 
@@ -67,7 +73,9 @@ remain in the executable:
 
 See the [standalone and three-voter benchmarks](benchmarks/README.md) for
 memory, CPU, throughput and request latency. Run `make benchmark` on Linux
-to measure a local build with disposable Docker volumes.
+to measure a local build with disposable Docker volumes. On `main`,
+`make benchmark BENCH_ARGS="--encrypted"` uses a temporary 32-byte key
+and checks the AES256 response header on every GET.
 
 ```sh
 make test          # Blood tests, AWS CLI v2, boto3 and system tests; needs uv

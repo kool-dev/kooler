@@ -1,0 +1,68 @@
+namespace kooler
+
+const CLIENT_TIMEOUT_MS: i32 = 15000
+
+// Presence matters: the gateway and chunk receiver run with epoch zero.
+fn cluster_member() -> bool needs { std.sys.Env } {
+    std.sys.Env.var_bytes("KOOLER_EPOCH").is_some()
+}
+
+fn cluster_child(command: str, dir: str, term: u64) -> i32 needs { Native } {
+    provide { std.mem.Arena } {
+        let arg=std.ffi.CStr.from_str(command) ?? { return -1 }
+        let data=std.ffi.CStr.from_str("KOOLER_DATA=$dir") ?? { return -1 }
+        let epoch=std.ffi.CStr.from_str("KOOLER_EPOCH=$term") ?? { return -1 }
+        Native.child(arg,data,epoch)
+    }
+}
+
+fn peer_handshake(fd: i32, slot: i32) -> bool needs { Native } {
+    Native.handshake(fd,slot,c"/peer/tls.crt",c"/peer/tls.key",c"kooler-peer")==1
+}
+
+enum ListenerMode { Plain, Tls { cert: std.bytes.Bytes, key: std.bytes.Bytes }, Peer }
+
+fn listener_mode() -> ListenerMode needs { std.sys.Env } fails { std.sys.IoError } {
+    if cluster_member() { return .Peer }
+    // Linux paths need not be UTF-8. Invalid text must never look like an
+    // absent setting and silently enable a plaintext listener.
+    let cert=std.sys.Env.var_bytes("KOOLER_TLS_CERT")
+    let key=std.sys.Env.var_bytes("KOOLER_TLS_KEY")
+    if cert.is_none() && key.is_none() { return .Plain }
+    let chain=cert ?? std.bytes.Bytes.new()
+    let private_key=key ?? std.bytes.Bytes.new()
+    if chain.is_empty() || private_key.is_empty() {
+        fail std.sys.io(.Invalid,"TLS requires both KOOLER_TLS_CERT and KOOLER_TLS_KEY")
+    }
+    .Tls { cert:move chain,key:move private_key }
+}
+
+// Load credentials once before forking. Only workers own TLS sessions.
+fn configure_listener() -> bool needs { std.sys.Env, Native } fails { std.sys.IoError } {
+    match listener_mode()? {
+        .Plain => return false,
+        .Peer => {
+            if Native.tls_peer(c"/peer/tls.crt",c"/peer/tls.key")!=1 { fail std.sys.io(.Invalid,"peer TLS configuration") }
+        },
+        .Tls { cert:chain,key:private_key } => {
+            provide { std.mem.Arena } {
+                let cert=std.ffi.CStr.from_bytes(chain.view_of()) ?? { fail std.sys.io(.Invalid,"TLS certificate") }
+                let key=std.ffi.CStr.from_bytes(private_key.view_of()) ?? { fail std.sys.io(.Invalid,"TLS key") }
+                if Native.tls_init(cert,key)!=1 { fail std.sys.io(.Invalid,"TLS configuration") }
+            }
+        }
+    }
+    true
+}
+
+fn mirror_handshake(host: str, fd: i32) -> bool needs { std.sys.Env, Native } {
+    if host.is_empty() || host.len()>255 { return false }
+    provide { std.mem.Arena } {
+        let name=std.ffi.CStr.from_str(host) ?? { return false }
+        if std.sys.Env.var_bytes("KOOLER_PEER_CA") is .Some(path) {
+            let ca=std.ffi.CStr.from_bytes(path.view_of()) ?? { return false }
+            return Native.mirror_tls(name,fd,.Some(ca))==1
+        }
+        Native.mirror_tls(name,fd,.None)==1
+    }
+}

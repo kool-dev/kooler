@@ -1,9 +1,17 @@
 namespace kooler
 
-fn check_store_key(base: str, initialize: bool) needs { std.sys.Fs, std.sys.Stdio, Native }
+fn load_store_key(mut id: [u8]) -> i32 needs { std.sys.Env, Native } {
+    let .Some(path)=std.sys.Env.var_bytes("KOOLER_SSE_KEY_FILE") else { return 0 }
+    provide { std.mem.Arena } {
+        let file=std.ffi.CStr.from_bytes(path.view_of()) ?? { return -1 }
+        Native.crypto_init(file,mut id)
+    }
+}
+
+fn check_store_key(base: str, initialize: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed } {
     let id: [u8; 32] = [0; 32]
-    let status = Native.crypto_init(mut id)
+    let status = load_store_key(mut id)
     let marker = "$base/.sse-key-id"
     if status < 0 { fail std.sys.io(.Invalid, "KOOLER_SSE_KEY_FILE must contain 32 raw bytes") }
     if std.sys.Fs.exists(marker)? {

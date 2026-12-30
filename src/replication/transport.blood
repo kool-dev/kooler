@@ -60,7 +60,7 @@ fn mirror_read(stream: MirrorStream, mut rx: std.bytes.Bytes, limit: u64) -> i32
 }
 
 fn mirror_open(peer: Peer, method: http.Method, path: str, fields: Map<str,str>, size: u64)
-    -> Option<MirrorStream> from {} needs { Native, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    -> Option<MirrorStream> from {} needs { std.sys.Env, Native, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     let .Some(url)=(try http.parse_url("${peer.url}$path")).ok() else { return .None }
     let stamp=std.time.format_rfc3339(std.sys.Clock.wall())
     let date=stamp[0..19].clone().replace("-","").replace(":","")
@@ -72,7 +72,7 @@ fn mirror_open(peer: Peer, method: http.Method, path: str, fields: Map<str,str>,
     let .Some(fd)=(try dial_tcp(host,url.port,5000,false)).ok() else { return .None }
     let raw=fd.borrow().raw_fd()
     let secure=url.scheme is .Https
-    if secure && (Native.timeout(raw,5000)!=1 || Native.mirror_tls(host,raw)!=1) {
+    if secure && (Native.timeout(raw,5000)!=1 || !mirror_handshake(host,raw)) {
         std.sys.Net.close(move fd) ?? ()
         return .None
     }
@@ -124,7 +124,7 @@ fn empty_fields() -> Map<str,str> {
     move fields
 }
 
-fn empty_call(peer: Peer, method: http.Method, path: str) -> u16 needs { Native, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+fn empty_call(peer: Peer, method: http.Method, path: str) -> u16 needs { std.sys.Env, Native, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     let .Some(stream)=mirror_open(peer,method,path,empty_fields(),0) else { return 0 }
     defer mirror_close(move stream)
     mirror_status(stream)

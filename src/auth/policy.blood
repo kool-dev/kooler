@@ -58,7 +58,7 @@ fn tag_condition(value: std.json.Value, tags: Map<str,str>) -> bool fails { std.
     true
 }
 
-fn bucket_rules(data: str, bucket: str, access: str, tags: Map<str,str> = Map.new<str,str>()) -> BucketPolicy needs { Native }
+fn bucket_rules(data: str, bucket: str, access: str, tags: Map<str,str> = Map.new<str,str>()) -> BucketPolicy needs { std.sys.Env, Native }
     fails { std.Malformed, std.json.Bad } {
     let doc = std.json.decode<std.json.Value>(data)?
     policy_fields(doc, ["Version", "Id", "Statement"])?
@@ -123,7 +123,7 @@ fn bucket_rules(data: str, bucket: str, access: str, tags: Map<str,str> = Map.ne
                         if value != "true" && value != "false" { fail std.Malformed { at: 0 } }
                         value == "true"
                     } else { fail std.Malformed { at: 0 } }
-                if secure != (Native.tls_active() == 1 && Native.member() == 0) { continue }
+                if secure != (Native.tls_active() == 1 && !cluster_member()) { continue }
             } else if equals.is_none() { fail std.Malformed { at:0 } }
             if !applies { continue }
         }

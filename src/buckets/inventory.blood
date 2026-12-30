@@ -87,7 +87,7 @@ fn inventories(dir: str, analytics: bool = false) -> Map<str,Inventory> needs { 
     std.json.decode<Map<str,Inventory>>(std.sys.Fs.read_text(path)?)?
 }
 
-fn save_inventories(dir: str, rules: Map<str,Inventory>, analytics: bool = false) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn save_inventories(dir: str, rules: Map<str,Inventory>, analytics: bool = false) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
     let name=report_file(analytics)
     if rules.is_empty() {

@@ -1,0 +1,22 @@
+namespace kooler
+
+test "hard link retries require the original file identity and survive unlink" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let source="${tmp.path()}/source"
+        let target="${tmp.path()}/pin"
+        assert (try pin_file(source,target)).is_err()
+        std.sys.write_text(source,"original")?
+        pin_file(source,target)?
+        pin_file(source,target)?
+        std.sys.Fs.remove(source)?
+        std.sys.write_text(source,"original")?
+        assert (try pin_file(source,target)).is_err()
+        std.sys.write_text(source,"replacement")?
+        assert std.sys.Fs.read_text(target)?=="original"
+        std.sys.Fs.remove(target)?
+        std.sys.Fs.symlink(source,target)?
+        assert (try pin_file(source,target)).is_err()
+    }
+}

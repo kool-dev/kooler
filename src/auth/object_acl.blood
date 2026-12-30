@@ -21,7 +21,7 @@ fn acl_visible(dir: str, meta: Metadata) -> bool needs { std.sys.Env, std.sys.Fs
     record.public_read
 }
 
-fn remove_acl(dir: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn remove_acl(dir: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let path="$dir/.acls/${acl_name(dir,meta)}"
     if !std.sys.Fs.exists(path)? { return }
     std.sys.Fs.remove(path)?

@@ -31,7 +31,7 @@ fn lock_rule(body: [u8]) -> DefaultLock fails { std.Malformed } {
 }
 
 fn bucket_lock_config(req: http.Request, dir: str) -> http.Response
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
     let path = "$dir/.object-lock"
     if req.method()==.Get {

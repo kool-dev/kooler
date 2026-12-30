@@ -10,29 +10,13 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
-#include <string.h>
-#include <stdlib.h>
-#include <time.h>
-#include <stdio.h>
 
 uint64_t ko_free(int fd) {
     struct statvfs s;
     if (fstatvfs(fd, &s)) return 0;
     return s.f_bavail * s.f_frsize;
-}
-
-int ko_link(const char *src, size_t sn, const char *dst, size_t dn) {
-    char *a = strndup(src, sn), *b = strndup(dst, dn);
-    int ok = a && b && link(a, b) == 0;
-    if (!ok && a && b && errno == EEXIST) {
-        struct stat x, y;
-        ok = !lstat(a,&x) && !lstat(b,&y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
-    }
-    free(a); free(b);
-    return ok;
 }
 
 void ko_private_files(void) { umask(0077); }
@@ -95,11 +79,6 @@ int ko_worker_status(int pid) {
 void ko_drain(int listener) {
     atomic_store(&counters[DRAINING], 1);
     shutdown(listener, SHUT_RDWR);
-}
-void ko_timeouts(int fd) {
-    struct timeval timeout = { .tv_sec = 15 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
 }
 uint64_t ko_count(uint64_t index, uint64_t add) {
     if (index >= DRAINING) return 0;

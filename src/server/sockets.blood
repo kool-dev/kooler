@@ -31,7 +31,7 @@ fn open_channel(host: str, port: u16, slot: i32, timeout: i32)
     errdefer { let _=try std.sys.Net.close(move fd) }
     let raw=fd.borrow().raw_fd()
     if Native.timeout(raw,if timeout<1500 { timeout } else { 1500 })!=1 ||
-        Native.handshake(raw,slot)!=1 { fail std.sys.io(.Invalid,"peer TLS") }
+        !peer_handshake(raw,slot) { fail std.sys.io(.Invalid,"peer TLS") }
     if Native.timeout(raw,timeout)!=1 {
         Native.hangup(slot)
         fail std.sys.io(.Invalid,"peer timeout")

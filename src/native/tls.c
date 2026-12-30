@@ -8,16 +8,12 @@
 // HA workers inherit only the configured context, never a session.
 static SSL_CTX *context;
 static SSL *session;
-SSL_CTX *ko_peer_context(void);
-int ko_tls_init(void) {
-    if (getenv("KOOLER_EPOCH")) {
-        context=ko_peer_context();
-        return context ? 1 : -1;
-    }
-    const char *cert = getenv("KOOLER_TLS_CERT");
-    const char *key = getenv("KOOLER_TLS_KEY");
-    if (!cert && !key) return 0;
-    if (!cert || !key) return -1;
+SSL_CTX *ko_peer_context(const char *, const char *);
+int ko_tls_peer(const char *cert, const char *key) {
+    context = ko_peer_context(cert, key);
+    return context != NULL;
+}
+int ko_tls_init(const char *cert, const char *key) {
     signal(SIGPIPE, SIG_IGN);
     context = SSL_CTX_new(TLS_server_method());
     if (!context || !SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION)
@@ -54,9 +50,7 @@ int ko_tls_send(const unsigned char *buf, size_t n) {
 }
 
 // Probe the local process using the configured leaf certificate as a pin.
-int ko_tls_probe(int fd) {
-    const char *cert = getenv("KOOLER_TLS_CERT");
-    if (!cert) return 0;
+int ko_tls_probe(int fd, const char *cert) {
     signal(SIGPIPE, SIG_IGN);
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) return -1;

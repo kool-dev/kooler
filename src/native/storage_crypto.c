@@ -11,10 +11,7 @@
 static unsigned char master[32];
 static int enabled;
 
-int ko_crypto_init(unsigned char *id, size_t cap) {
-    const char *path = getenv("KOOLER_SSE_KEY_FILE");
-    if (!path)
-        return 0;
+int ko_crypto_init(const char *path, unsigned char *id, size_t cap) {
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0)
         return -1;

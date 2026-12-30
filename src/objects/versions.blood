@@ -17,7 +17,7 @@ fn valid_version(id: str) -> bool {
     id == "null" || (id.len() == 32 && (try std.enc.hex_decode_vec(id)).is_ok())
 }
 
-fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, Native }
+fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Env, std.sys.Fs, Native }
     fails { std.sys.IoError, std.Malformed } {
     let path = "$dir/.versioning"
     if req.method() == .Get {

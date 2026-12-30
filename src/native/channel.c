@@ -22,32 +22,25 @@ uint64_t ko_millis(void) {
     return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-int ko_child(const char *arg, size_t n, const char *dir, size_t dn, uint64_t epoch) {
+int ko_child(const char *cmd, const char *first, const char *second) {
     // The coordinator can have idle task-pool threads. Build argv and envp
     // before fork so the child never needs allocator or environment locks.
-    char *cmd = strndup(arg, n), *path = NULL;
-    char id[64];
-    snprintf(id, sizeof id, "KOOLER_EPOCH=%llu", (unsigned long long)epoch);
+    const char *a = strchr(first, '='), *b = strchr(second, '=');
+    if (!a || !b) return -1;
     size_t count = 0;
     while (environ[count])
         count++;
     char **env = calloc(count + 3, sizeof *env);
-    if (!cmd || !env || asprintf(&path, "KOOLER_DATA=%.*s", (int)dn, dir) < 0) {
-        free(cmd);
-        free(env);
-        return -1;
-    }
+    if (!env) return -1;
     size_t used = 0;
     for (size_t i = 0; i < count; i++)
-        if (strncmp(environ[i], "KOOLER_DATA=", 12) && strncmp(environ[i], "KOOLER_EPOCH=", 13))
+        if (strncmp(environ[i], first, a-first+1) && strncmp(environ[i], second, b-second+1))
             env[used++] = environ[i];
-    env[used++] = path;
-    env[used] = id;
-    char *argv[] = {"kooler", cmd, NULL};
+    env[used++] = (char *)first;
+    env[used] = (char *)second;
+    char *argv[] = {"kooler", (char *)cmd, NULL};
     pid_t parent = getpid(), pid = fork();
     if (pid) {
-        free(path);
-        free(cmd);
         free(env);
         return pid;
     }
@@ -78,16 +71,15 @@ static SSL_CTX *ctx;
 // Incoming Raft, two outbound peer tasks, and a separate HTTPS mirror.
 enum { MIRROR = 3 };
 static SSL *channels[MIRROR + 1];
-int ko_member(void) { return getenv("KOOLER_EPOCH") != NULL; }
-SSL_CTX *ko_peer_context(void) {
+SSL_CTX *ko_peer_context(const char *cert, const char *key) {
     if (ctx)
         return ctx;
     signal(SIGPIPE, SIG_IGN);
     SSL_CTX *c = SSL_CTX_new(TLS_method());
     if (!c || !SSL_CTX_set_min_proto_version(c, TLS1_3_VERSION) ||
-        !SSL_CTX_use_certificate_chain_file(c, "/peer/tls.crt") ||
-        !SSL_CTX_use_PrivateKey_file(c, "/peer/tls.key", SSL_FILETYPE_PEM) ||
-        !SSL_CTX_check_private_key(c) || !SSL_CTX_load_verify_locations(c, "/peer/tls.crt", NULL)) {
+        !SSL_CTX_use_certificate_chain_file(c, cert) ||
+        !SSL_CTX_use_PrivateKey_file(c, key, SSL_FILETYPE_PEM) ||
+        !SSL_CTX_check_private_key(c) || !SSL_CTX_load_verify_locations(c, cert, NULL)) {
         SSL_CTX_free(c);
         return NULL;
     }
@@ -110,13 +102,13 @@ void ko_hangup(int slot) {
     }
 }
 // SSL_set_fd borrows the descriptor; the Blood caller owns it throughout.
-int ko_handshake(int fd, int outbound) {
+int ko_handshake(int fd, int outbound, const char *cert, const char *key, const char *host) {
     if (outbound < 0 || outbound > 2 || channels[outbound]) return 0;
-    SSL_CTX *c = ko_peer_context();
+    SSL_CTX *c = ko_peer_context(cert, key);
     SSL *s = c ? SSL_new(c) : NULL;
     ERR_clear_error();
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &(int){1}, sizeof(int));
-    if (!s || !SSL_set_fd(s, fd) || !SSL_set1_host(s, "kooler-peer") ||
+    if (!s || !SSL_set_fd(s, fd) || !SSL_set1_host(s, host) ||
         (outbound ? SSL_connect(s) : SSL_accept(s)) != 1 ||
         X509_cmp(SSL_get0_peer_certificate(s), SSL_CTX_get0_certificate(c))) {
         SSL_free(s);
@@ -125,16 +117,12 @@ int ko_handshake(int fd, int outbound) {
     channels[outbound] = s;
     return 1;
 }
-int ko_mirror_tls(const char *host, size_t len, int fd) {
-    if (channels[MIRROR] || !len || len > 255 || memchr(host, 0, len)) return 0;
-    char name[256];
-    memcpy(name, host, len);
-    name[len] = 0;
+int ko_mirror_tls(const char *name, int fd, const char *ca) {
+    if (channels[MIRROR]) return 0;
     signal(SIGPIPE, SIG_IGN);
     ERR_clear_error();
     SSL_CTX *c = SSL_CTX_new(TLS_client_method());
     if (!c) return 0;
-    const char *ca = getenv("KOOLER_PEER_CA");
     SSL_CTX_set_verify(c, SSL_VERIFY_PEER, NULL);
     SSL *s = NULL;
     if (SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION) &&

@@ -30,7 +30,7 @@ fn assign_storage_class(dir: str, requested: Option<str>, mut meta: Metadata) ->
 }
 
 fn bucket_storage_class(req: http.Request, dir: str) -> http.Response
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
     let root_name="DefaultStorageClassConfiguration"
     if req.method()==.Get {

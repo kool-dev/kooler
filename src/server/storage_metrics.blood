@@ -35,7 +35,7 @@ fn storage_metrics() -> str
     let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock,.Shared)?
-    if Native.member()!=0 && (std.sys.Fs.exists("$base/.changes")? || !barrier("check")) {
+    if cluster_member() && (std.sys.Fs.exists("$base/.changes")? || !barrier("check")) {
         fail std.sys.io(.Invalid,"metrics quorum")
     }
     let details=std.sys.Env.var("KOOLER_METRICS_BUCKETS")==.Some("1")

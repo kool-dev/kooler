@@ -206,7 +206,10 @@ def interrupted(client, saved):
             http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=10)
         ) as conn:
             conn.request("POST", endpoint.path, body, dict(req.headers))
-            conn.sock.shutdown(socket.SHUT_WR)
+            # Only the truncated upload needs EOF. Early rejection can
+            # close the socket before shutdown on the other requests.
+            if body == b"short":
+                conn.sock.shutdown(socket.SHUT_WR)
             assert conn.getresponse().status == status
         handoff(scoped(client, reader), ticket["RequestRoute"], 202)
 

@@ -247,7 +247,7 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     defer clear_pending(mut writer)
     let whole = PayloadHash { algorithm:if composite { "" } else { algorithm.clone() } }
     let index = ""
-    let reuse=Native.member()!=0 && total>=4194304 && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1")
+    let reuse=cluster_member() && total>=4194304 && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1")
     let recipe=if reuse { "$bucket/${leaf(folder)}" } else { "" }
     for n in numbers {
         let path = "$folder/$n"

@@ -553,9 +553,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 let state = std.json.decode<HardState>(std.sys.Fs.read_text("${root()}/.raft/state")?)?
                 return std.sys.Stdio.write_out("${std.json.encode(state)}\n")?
             }
-            if args[0]=="gateway" && Native.member()!=0 { return gateway()? }
-            if args[0]=="chunks" && Native.member()!=0 && root()=="/data" { return chunk_worker()? }
-            if args[0]=="restage" && Native.member()!=0 { return restage_delta()? }
+            if args[0]=="gateway" && cluster_member() { return gateway()? }
+            if args[0]=="chunks" && cluster_member() && root()=="/data" { return chunk_worker()? }
+            if args[0]=="restage" && cluster_member() { return restage_delta()? }
             if args[0]=="apply" && epoch()>0 && root()=="/data/.work" { return apply_committed(epoch()-1)? }
             if args[0]=="member" && epoch()>0 && root()=="/data/.work" { return serve(9002)? }
             if args[0]!="health" && !args[0].starts_with("--") && std.sys.Fs.exists("${root()}/.raft")? {

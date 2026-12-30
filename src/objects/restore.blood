@@ -19,7 +19,7 @@ fn restore_record(dir: str, meta: Metadata) -> Option<Metadata>
     .Some(move record)
 }
 
-fn remove_restore(dir: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn remove_restore(dir: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let path="$dir/.restores/${acl_name(dir,meta)}"
     if !std.sys.Fs.exists(path)? { return }
     std.sys.Fs.remove(path)?

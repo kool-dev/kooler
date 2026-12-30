@@ -31,6 +31,16 @@ with tempfile.TemporaryDirectory() as directory:
             **settings,
         )
         subprocess.run(["./kooler", "health"], env=env, check=True)
+        wrong = root / ".other"
+        wrong.mkdir()
+        pin = tls_settings(wrong)["KOOLER_TLS_CERT"]
+        mismatch = subprocess.run(
+            ["./kooler", "health"],
+            env=dict(env, KOOLER_TLS_CERT=pin),
+            timeout=5,
+            check=False,
+        )
+        assert mismatch.returncode > 0
         client.create_bucket(Bucket=bucket)
         client.put_object(**obj, Body=b"hello")
         for name in ["prefix/b", "prefix/c", "one", "two"]:

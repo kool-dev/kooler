@@ -16,7 +16,7 @@ fn payment_payer(body: [u8]) -> str fails { std.Malformed } {
 }
 
 fn request_payment(req: http.Request, dir: str) -> http.Response
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
     if req.method()==.Get {
         let payer=if requester_pays(dir)? { "Requester" } else { "BucketOwner" }

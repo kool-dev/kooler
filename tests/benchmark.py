@@ -122,18 +122,18 @@ def deployment(
                     )
                 )
                 options = ["--user", f"{os.getuid()}:{os.getgid()}"]
+            if encryption:
+                options += [
+                    "-v",
+                    f"{encryption}:/key:ro",
+                    "-e",
+                    "KOOLER_SSE_KEY_FILE=/key",
+                ]
             if ha:
                 if kms:
                     options += ["-v", f"{kms}:/kms:ro", "-e", "KOOLER_KMS_KEY_DIR=/kms"]
                 if backup:
                     options += ["-v", f"{backup}:/backup"]
-                if encryption:
-                    options += [
-                        "-v",
-                        f"{encryption}:/key:ro",
-                        "-e",
-                        "KOOLER_SSE_KEY_FILE=/key",
-                    ]
                 options += [
                     "--network-alias",
                     f"{name}.{group}-headless",
@@ -289,9 +289,11 @@ def measure(groups, work):
     }
 
 
-def trial(args, image, mode, repeat, emit):
+def trial(args, image, mode, repeat, emit, encryption=None):
     with (
-        deployment(image, mode == "ha", args.workers, args.profile) as (
+        deployment(
+            image, mode == "ha", args.workers, args.profile, encryption=encryption
+        ) as (
             clients,
             groups,
             nodes,
@@ -335,6 +337,10 @@ def trial(args, image, mode, repeat, emit):
                             received.update(block)
                     if received.digest() != expected or result["Metadata"]["id"] != key:
                         raise ValueError(f"Incorrect response for {key}")
+                    if result.get("ServerSideEncryption") != (
+                        "AES256" if encryption else None
+                    ):
+                        raise ValueError(f"Unexpected storage encryption for {key}")
                 return (time.perf_counter() - start) * 1000
 
             transfer(-1, "PUT")
@@ -369,6 +375,11 @@ def main():
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
+        "--encrypted",
+        action="store_true",
+        help="Use a disposable storage key in both modes",
+    )
+    parser.add_argument(
         "--profile",
         action="store_true",
         help="Summarize Blood HA timings, including warm-ups",
@@ -383,6 +394,12 @@ def main():
     image = json.loads(docker("image", "inspect", "kooler:local"))[0]
     with ExitStack() as stack:
         output = stack.enter_context(args.output.open("x")) if args.output else None
+        key = None
+        if args.encrypted:
+            # Private host directory; the unprivileged container sees only the file.
+            key = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "key"
+            key.write_bytes(secrets.token_bytes(32))
+            key.chmod(0o644)
 
         def emit(row):
             line = json.dumps(row, default=str)
@@ -408,14 +425,14 @@ def main():
                 "boto3": boto3.__version__,
                 "image": image["Id"],
                 "image_bytes": image["Size"],
-                "sse": False,
+                "sse": args.encrypted,
                 "peer_mtls": True,
             }
         )
         modes = ["single", "ha"] if args.mode == "both" else [args.mode]
         for repeat in range(1, args.trials + 1):
             for mode in modes:
-                trial(args, image["Id"], mode, repeat, emit)
+                trial(args, image["Id"], mode, repeat, emit, key)
 
 
 if __name__ == "__main__":

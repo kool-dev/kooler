@@ -151,7 +151,7 @@ fn commit_inventory(scan: InventoryScan, stage: str)
         let used=number("SELECT coalesce(sum(bytes),0) FROM usage WHERE bucket=?",[value(dest.bucket)])?
         if used.to_u64()+size>Catalog.limit() { fail std.sys.io(.Invalid,"inventory quota") }
     }
-    let cluster=Native.member()!=0
+    let cluster=cluster_member()
     let journal="$base/.changes"
     if cluster {
         if std.sys.Fs.exists(journal)? || !barrier("check") { fail std.sys.io(.Invalid,"inventory quorum") }

@@ -79,7 +79,7 @@ fn cors_rules(body: [u8]) -> Vec<CorsRule> fails { std.Malformed } {
     rules
 }
 
-fn bucket_cors(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native }
+fn bucket_cors(req: http.Request, dir: str) -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed } {
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
     let path = "$dir/.cors"

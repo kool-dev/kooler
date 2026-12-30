@@ -697,6 +697,9 @@ def disk_full():
             500, "InternalError", client.put_object, **item, Body=bytes(5 * 1024 * 1024)
         )
         assert state(leader)["commit"] == cut
+    # Rejecting a body mid-upload can reset the TCP connection and make
+    # kubectl exit. Verify recovery over a fresh tunnel to the same pod.
+    with connect("full-0") as client:
         check_history(client, item, {initial: body})
         saved = client.put_object(**item, Body=b"recovered")["VersionId"]
         check_history(client, item, {initial: body, saved: b"recovered"})

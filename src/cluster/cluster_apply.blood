@@ -134,7 +134,7 @@ fn catch_up(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio 
     let now=Native.millis()
     if now<voter.retry_build || defer_replay(voter.leader!=voter.id,voter.applied,voter.disk.commit,now,voter.next_replay) { return false }
     std.sys.write_text("/data/.raft/applied","")?
-    voter.builder=Native.child("apply","/data/.work",voter.applied+1)
+    voter.builder=cluster_child("apply","/data/.work",voter.applied+1)
     if voter.builder<=0 { fail std.sys.io(.Invalid,"start committed file replay") }
     voter.next_replay=now+500
     false

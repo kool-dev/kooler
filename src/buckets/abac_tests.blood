@@ -32,7 +32,7 @@ test "ABAC changes policy decisions only for a valid enabled bucket" {
 }
 
 test "ABAC policy validates every condition even for an unrelated principal or missing tag" {
-    provide { Native } {
+    provide { std.sys.Env.Empty, Native } {
         let rule=r#"{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":"app","Action":"s3:GetObject","Resource":"arn:aws:s3:::photos/*","Condition":{"StringEquals":{"s3:BucketTag/team":"blue"},"Bool":{"aws:SecureTransport":"false"}}}}"#
         let tags=Map.new<str,str>()
         assert bucket_rules(rule,"photos","app",tags)?.rules.is_empty()

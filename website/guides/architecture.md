@@ -285,8 +285,10 @@ unchanged over mutual TLS. It watches both sockets so the client can
 wait for `100 Continue` before sending the body. Each worker reads up to
 64 KiB at a time from the client and up to 16 KiB from the leader.
 Each gateway and the leader's S3 server load their peer certificate
-and key once before starting their workers. Workers share the initial
-OpenSSL configuration pages and create their own TLS sessions.
+and key once before starting their workers. On `main`, standalone HTTPS
+also loads its certificate and key before forking. Invalid credentials
+stop startup before any worker accepts requests. Workers share the
+initial OpenSSL configuration pages and create their own TLS sessions.
 On `main`, the [Blood supervisor](src/server/server.blood) starts workers,
 checks for unexpected exits and drains active requests at shutdown.
 Each voter asks Linux to disable transparent huge pages before

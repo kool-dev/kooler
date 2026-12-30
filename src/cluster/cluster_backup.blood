@@ -42,7 +42,7 @@ fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.S
         let path = "$dir/$name"
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/data/.backup-pin")?
         let src = paths.get(name) ?? ""
-        if Native.link(src,path)!=1 { fail std.sys.io(.Invalid,"checkpoint pin; retry backup") }
+        if (try pin_file(src,path)).is_err() { fail std.sys.io(.Invalid,"checkpoint pin; retry backup") }
         point.files.push(LogFile { name:name.clone(),size:std.sys.Fs.stat(path)?.len,chunks:manifests.get(src) ?? "" })
     }
     raft_write(dir,".checkpoint",std.json.encode(point))?
@@ -109,7 +109,7 @@ fn valid_seed(digest: str) -> bool {
     digest.len()==64 && (try std.enc.hex_decode_vec(digest)).is_ok()
 }
 
-fn verify_backup(name: str, digest: str) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn verify_backup(name: str, digest: str) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     if !valid_bucket(name) || !valid_seed(digest) || name.ends_with(".partial") {
         fail std.sys.io(.Invalid,"invalid backup reference")
@@ -140,7 +140,7 @@ fn seed_cluster(name: str, digest: str, initial: HardState) needs { Native, std.
     std.sys.Fs.make_dir_all("$log/s1")?
     for i in 0..point.files.len() {
         let src = "$tree/${point.files[i].name}"
-        if Native.link(src,"$log/s1/$i")!=1 { fail std.sys.io(.Invalid,src) }
+        pin_file(src,"$log/s1/$i")?
     }
     let entry = LogEntry { epoch:1,files:point.files.clone() }
     raft_write("$log/s1","term","1")?

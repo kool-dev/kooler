@@ -56,6 +56,37 @@ and end, or failure of the voters to converge. Only use results from a
 successful run. `make` also prints build messages; `--output` saves just
 the settings and measurements.
 
+## Encrypted storage on main
+
+Add `--encrypted` to mount a disposable 32-byte key on every server.
+The driver checks the AES256 header, SHA-256 digest and metadata on GET.
+HA uses mutual TLS between voters in both runs.
+
+```sh
+make benchmark BENCH_ARGS="--encrypted --requests 12 --trials 3 --concurrency 4 --workers 4"
+```
+
+These are medians of three local Docker trials with 16 MiB objects,
+four workers per pool and four client threads. Memory is the median
+peak anonymous memory during PUT, summed across all voters for HA.
+
+| Mode | Storage | PUT MiB/s | GET MiB/s | PUT p95 ms | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Standalone | Plain | 517.26 | 2606.25 | 139.82 | 6.11 |
+| Standalone | AES256 | 535.81 | 2456.02 | 139.86 | 7.18 |
+| Three voters | Plain | 125.09 | 1186.94 | 692.29 | 35.06 |
+| Three voters | AES256 | 145.86 | 1288.81 | 600.32 | 36.95 |
+
+Each trial used 12 requests per operation and size. The runs were
+sequential and short. The higher encrypted PUT rates in these samples
+do not establish that encryption improves throughput.
+
+For a separate 1 MiB standalone comparison, six rounds alternated
+`43d950c` and the Blood configuration and hard-link changes. Each trial
+used 100 requests per operation. Median PUT fell from 135.93 to 122.56
+MiB/s and GET from 482.36 to 472.21 MiB/s. Median PUT p95 rose from
+59.32 to 68.90 ms. Peak anonymous memory stayed near 6.1 MiB.
+
 ## HA worker memory
 
 On `main`, each HA worker pool loads its peer TLS configuration once

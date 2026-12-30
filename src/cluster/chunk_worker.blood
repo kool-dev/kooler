@@ -101,7 +101,7 @@ fn staging_delta(mut voter: Voter, id: u64, mut plan: Replication) -> bool needs
         }
     }
     if !needed { return false }
-    voter.senders[id]=Native.child("restage",plan.dir,id+1)
+    voter.senders[id]=cluster_child("restage",plan.dir,id+1)
     voter.senders[id]>0
 }
 
@@ -179,7 +179,7 @@ fn chunk_worker() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.
     fails { std.sys.IoError } {
     let profile=std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
     let id: [u8;32]=[0;32]
-    if Native.crypto_init(mut id)<0 { fail std.sys.io(.Invalid,"chunk worker storage key") }
+    if load_store_key(mut id)<0 { fail std.sys.io(.Invalid,"chunk worker storage key") }
     let listener=http.listen_on(http.ANY_ADDR,9003)?
     defer { let _=try std.sys.Net.close(move listener) }
     Native.signals()
@@ -188,7 +188,7 @@ fn chunk_worker() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.
         let .Some(peer)=(try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _=try std.sys.Net.close(move peer) }
         let raw=peer.borrow().raw_fd()
-        if Native.timeout(raw,1500)!=1 || Native.handshake(raw,0)!=1 { continue }
+        if Native.timeout(raw,1500)!=1 || !peer_handshake(raw,0) { continue }
         defer Native.hangup(0)
         if Native.timeout(raw,15000)==1 && (accept_stage(profile) ?? false) {
             let _=send_message(0,"verified")

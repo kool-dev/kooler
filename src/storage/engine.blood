@@ -2,25 +2,24 @@ namespace kooler
 
 shareable extern service Native {
     fn millis() -> u64 = "ko_millis"
-    fn child(arg: [u8], dir: [u8], epoch: u64) -> i32 = "ko_child"
+    fn child(arg: std.ffi.CStr, first: std.ffi.CStr, second: std.ffi.CStr) -> i32 = "ko_child"
     fn alive(pid: i32) -> i32 = "ko_alive"
     fn reap(pid: i32) = "ko_reap"
-    fn member() -> i32 = "ko_member"
     fn timeout(fd: i32, milliseconds: i32) -> i32 = "ko_timeout"
-    fn handshake(fd: i32, slot: i32) -> i32 = "ko_handshake"
+    fn handshake(fd: i32, slot: i32, cert: std.ffi.CStr, key: std.ffi.CStr, host: std.ffi.CStr) -> i32 = "ko_handshake"
     fn hangup(slot: i32) = "ko_hangup"
     fn channel_write(slot: i32, data: [u8]) -> i32 = "ko_channel_write"
     fn channel_read(slot: i32, mut data: [u8]) -> i32 = "ko_channel_read"
     fn peer_pending() -> i32 = "ko_peer_pending"
-    fn crypto_init(mut id: [u8]) -> i32 = "ko_crypto_init"
+    fn crypto_init(path: std.ffi.CStr, mut id: [u8]) -> i32 = "ko_crypto_init"
     fn encrypted() -> i32 = "ko_encrypted"
     fn salt(mut bytes: [u8]) -> i32 = "ko_salt"
     fn gcm(salt: [u8], iv: [u8], input: [u8], mut out: [u8], aad: i32, encrypt: i32) -> i32 = "ko_gcm"
-    fn link(src: [u8], dest: [u8]) -> i32 = "ko_link"
-    fn mirror_tls(host: [u8], fd: i32) -> i32 = "ko_mirror_tls"
-    fn tls_init() -> i32 = "ko_tls_init"
+    fn mirror_tls(host: std.ffi.CStr, fd: i32, ca: Option<std.ffi.CStr>) -> i32 = "ko_mirror_tls"
+    fn tls_peer(cert: std.ffi.CStr, key: std.ffi.CStr) -> i32 = "ko_tls_peer"
+    fn tls_init(cert: std.ffi.CStr, key: std.ffi.CStr) -> i32 = "ko_tls_init"
     fn tls_accept(fd: i32) -> i32 = "ko_tls_accept"
-    fn tls_probe(fd: i32) -> i32 = "ko_tls_probe"
+    fn tls_probe(fd: i32, cert: std.ffi.CStr) -> i32 = "ko_tls_probe"
     fn tls_active() -> i32 = "ko_tls_active"
     fn tls_close() = "ko_tls_close"
     fn tls_pending() -> i32 = "ko_tls_pending"
@@ -38,7 +37,6 @@ shareable extern service Native {
     fn fork_worker() -> i32 = "ko_fork_worker"
     fn worker_status(pid: i32) -> i32 = "ko_worker_status"
     fn drain(listener: i32) = "ko_drain"
-    fn timeouts(fd: i32) = "ko_timeouts"
     fn stopping() -> i32 = "ko_stopping"
     fn readable(fd: i32, ms: i32) -> i32 = "ko_readable"
     fn count(index: u64, add: u64) -> u64 = "ko_count"
@@ -68,6 +66,17 @@ struct Transfer {
     download: str = ""
     offset: u64 = 0
     length: u64 = 0
+}
+
+// Retrying publication is safe only if the existing name already pins
+// the same generation. Never replace a different inode, even for equal bytes.
+fn pin_file(source: str, target: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let result=try std.sys.Fs.link_os(std.path.OsPath.from_str(source),std.path.OsPath.from_str(target))
+    if result is .Err(e) {
+        if e.kind!=.Exists { fail e }
+        let id=std.sys.Fs.stat(source)?.file_id()
+        if id.is_none() || id!=std.sys.Fs.stat(target)?.file_id() { fail e }
+    }
 }
 
 fn close_file(move fd: std.os.Fd) needs { std.sys.Fs, std.sys.Stdio } {
@@ -147,7 +156,7 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
             if versioned && (previous.version != "null" || meta.version != "null") {
                 let archive = history(folder, meta.key)
                 std.sys.Fs.make_dir_all(archive)?
-                if Native.link(path, "$archive/${previous.version}.ver") != 1 { fail std.sys.io(.Invalid, path) }
+                pin_file(path, "$archive/${previous.version}.ver")?
                 changed("$archive/${previous.version}.ver")?
                 sync_dir(archive)?
                 sync_dir(folder)?
@@ -207,7 +216,7 @@ fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Env, std.sys.Fs
     let db=catalog_db(base)?
     provide { CatalogDB(move db,0) } {
         let rebuild=setup_catalog(mode is .Track)?
-        if Native.member()==0 && std.sys.Fs.exists("$base/.rename")? {
+        if !cluster_member() && std.sys.Fs.exists("$base/.rename")? {
             let intent=std.json.decode<RenameIntent>(std.sys.Fs.read_text("$base/.rename")?)?
             finish_rename(base,intent,true)?
         }

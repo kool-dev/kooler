@@ -362,8 +362,16 @@ tag identifies a build; production readiness requires the checks below.
   and restored encrypted history at commit 361.
 - [ ] Profile the lower throughput observed in the socket I/O comparison:
   median 16 MiB PUT fell from 161.19 to 152.73 MiB/s.
-- [ ] Move remaining application logic in the C bindings into Blood with
-  parity tests. Keep cryptographic operations in maintained libraries.
+- [x] Move environment parsing, TLS selection, child configuration, client
+  deadlines and hard-link retries to Blood on `main`. Four native files
+  remain, down from 407 to 365 lines. All 98 Blood tests passed. KinD
+  verified 23 acknowledged versions after a 30-second partition, restored
+  encrypted history at commit 360 and preserved both acknowledged versions
+  through disk exhaustion and leader loss.
+- [ ] Investigate the [1 MiB standalone results](benchmarks/README.md#encrypted-storage-on-main).
+  Median PUT throughput fell 9.8% in six alternating rounds.
+- [ ] Review the remaining Linux process and shared-counter bindings as
+  Blood adds OS support. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.
   Publish the largest verified sizes and measured resource usage.
 
