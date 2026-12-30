@@ -518,7 +518,8 @@ grant `s3:GetObject` on the configured website bucket's objects. A matching
 deny overrides identity and bucket grants, including for
 the primary credential. Actions and resources accept a single final `*`.
 `Bool` on `aws:SecureTransport` tests Kooler's own TLS connection, ignoring
-proxy headers. No other conditions are supported. Policies apply to S3
+proxy headers. On `main`, named principals can also use
+[bucket tag conditions](#bucket-tag-conditions). Policies apply to S3
 requests, including presigned requests. Local administrative commands and
 scheduled lifecycle operations run with filesystem privileges. Policy
 documents are limited to 20 KiB and must be configured independently on peers.
@@ -534,6 +535,50 @@ fails its TLS condition or the website is disabled. Kooler marks approved
 website policies when it stores them. A restored public policy without
 that marker blocks data access until the primary credential replaces or
 deletes it. Review restored grants before enabling a website hostname.
+
+#### Bucket tag conditions
+
+On `main`, attribute-based access control (ABAC) starts disabled. Review
+the bucket's tags and policies before enabling it. The following bucket
+policy grants the local key `reports` permission to read objects in
+`example` when the **bucket** has the tag `team=blue`:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Principal": "reports",
+    "Effect": "Allow",
+    "Action": "s3:GetObject",
+    "Resource": "arn:aws:s3:::example/*",
+    "Condition": {"StringEquals": {"s3:BucketTag/team": "blue"}}
+  }]
+}
+```
+
+Install the policy with the primary credential. With a configured boto3
+client and the bucket already tagged, enable and check ABAC:
+
+```python
+s3.put_bucket_abac(Bucket="example", AbacStatus={"Status": "Enabled"})
+assert s3.get_bucket_abac(Bucket="example")["AbacStatus"]["Status"] == "Enabled"
+```
+
+Grant `s3:PutBucketAbac` and `s3:GetBucketAbac` separately on the bucket.
+`StringEquals` accepts literal strings under `s3:BucketTag/` or
+`aws:ResourceTag/`. Names and values are case-sensitive. All comparisons
+must match, including any `Bool` transport check. Missing tags never
+match. Wildcard principals, principal tag variables and lists of values
+are unsupported in tag conditions.
+
+**Retagging changes access.** When ABAC is disabled, conditional grants
+and conditional denies based on bucket tags both stop matching. Other
+permissions still apply. Protect sensitive data with an unconditional
+deny during maintenance if needed. Kooler has no S3 Control tag API.
+You can read tags at any time. To change them, set the status to
+`Disabled`, replace or delete the tags, verify them and re-enable ABAC.
+
+### Object Lock and maintenance
 
 Enable Object Lock at bucket creation or on a bucket with versioning enabled.
 Enabling it prevents suspension of versioning. A bucket default covers new

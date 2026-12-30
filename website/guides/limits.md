@@ -86,7 +86,9 @@ deletes in `0.9.0`.**
   On `main`, [bucket encryption rules](OPERATIONS.md#bucket-encryption-defaults)
   can block SSE-C uploads. Deleting a rule keeps the storage key active.
   Bucket policies for authenticated principals support explicit denies, exact or
-  trailing-wildcard resources, and secure transport conditions.
+  trailing-wildcard resources, and secure transport conditions. On `main`,
+  [bucket ABAC](OPERATIONS.md#bucket-tag-conditions) supports literal
+  `StringEquals` comparisons for named principals. Disable ABAC to retag.
   No KMS, SSE-C, general IAM, anonymous writes or live erasure coding.
   Automatic failover requires HA mode. Offline snapshots support 2+1
   erasure coding. Error semantics, multipart listing filters and optional headers

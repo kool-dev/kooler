@@ -35,6 +35,15 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Enable [bucket ABAC](OPERATIONS.md#bucket-tag-conditions) on `main`.
+  [Signed requests](tests/abac_test.py) verified grants and explicit denies
+  after standalone restart and encrypted HA leader loss. Both deployments
+  rejected tag changes while enabled and reset the status on bucket recreation.
+- [ ] The remaining 22 unavailable operations cover metadata tables (9),
+  analytics (4), directory buckets (3), acceleration (2), archive restore,
+  encryption updates, BitTorrent and Object Lambda. Analytics can reuse
+  inventory delivery. Archive restore needs an offline storage tier.
+
 - [x] Move bucket permissions, scoped keys, policy validation, storage
   defaults and lifecycle validation into [six direct Blood tests](src/buckets/bucket_controls_tests.blood).
   `blood test src/buckets/bucket_controls_tests.blood` checks 34 method and subresource

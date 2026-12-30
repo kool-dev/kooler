@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates S3 Select, scheduled bucket inventories,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates bucket ABAC, S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -29,8 +29,10 @@ before switching to a newer build.
 | GetBucketVersioning | Core | Returns current status. |
 | PutBucketVersioning | Partial | Enable or suspend. No MFA Delete. Object Lock prevents suspension. |
 | GetBucketTagging | Core | Returns the tag set or `NoSuchTagSet`. |
-| PutBucketTagging | Core | Replaces up to 50 tags. |
-| DeleteBucketTagging | Core | Clears the tag set. |
+| PutBucketTagging | Core | Replaces up to 50 tags while ABAC is disabled. |
+| DeleteBucketTagging | Core | Clears the tag set while ABAC is disabled. |
+| GetBucketAbac | Core | Returns `Disabled` by default or `Enabled`. Requires `s3:GetBucketAbac`. |
+| PutBucketAbac | Partial | Enables or disables [bucket tag conditions](OPERATIONS.md#bucket-tag-conditions) for named principals. No S3 Control tag APIs. |
 | GetBucketCors | Core | Returns the ordered rules or `NoSuchCORSConfiguration`. |
 | PutBucketCors | Core | Replaces up to 100 rules in 64 KiB of XML. First matching rule wins. |
 | DeleteBucketCors | Core | Clears the rules and restores the optional server-wide origin. |
@@ -41,7 +43,7 @@ before switching to a newer build.
 | PutBucketAcl | Partial | Accepts only the existing `private` canned ACL when enforcement is off. |
 | GetBucketPolicy | Partial | Primary credentials only. |
 | GetBucketPolicyStatus | Core | Reports `IsPublic` for the [supported policy grammar](OPERATIONS.md#bucket-policies). Missing policy returns `404 NoSuchBucketPolicy`. |
-| PutBucketPolicy | Partial | Local principals, explicit denies, trailing wildcards and secure transport. Public `s3:GetObject` grants apply only to the [website host](https://kool-dev.github.io/kooler/hosting/). |
+| PutBucketPolicy | Partial | Local principals, explicit denies, trailing wildcards, secure transport and bucket tag equality. Public `s3:GetObject` grants apply only to the [website host](https://kool-dev.github.io/kooler/hosting/). |
 | DeleteBucketPolicy | Partial | Primary credentials only. |
 | GetPublicAccessBlock | Core | Returns all four bucket settings or `NoSuchPublicAccessBlockConfiguration`. |
 | PutPublicAccessBlock | Partial | Replaces all four flags. Either policy block disables website reads. Either ACL block disables [public object ACLs](OPERATIONS.md#public-object-reads). |
@@ -113,7 +115,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | DeleteBucketMetricsConfiguration | Core | Idempotent removal by ID. |
 | DeleteBucketReplication | Core | Idempotent removal. Leaves previously delivered objects in place. |
 | DeleteBucketWebsite | Core | Idempotent removal. Leaves objects and access settings intact. |
-| GetBucketAbac | No | Attribute-based access |
 | GetBucketAccelerateConfiguration | No | Transfer acceleration |
 | GetBucketAnalyticsConfiguration | No | Analytics |
 | GetBucketDefaultStorageClass | Core | Returns the configured class or `STANDARD` for a bucket without a setting. |
@@ -134,7 +135,6 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | ListBucketInventoryConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the source bucket and operation. |
 | ListBucketMetricsConfigurations | Core | Up to 100 configurations per page, ordered by ID with a bucket-specific continuation token. |
 | ListDirectoryBuckets | No | Directory buckets |
-| PutBucketAbac | No | Attribute-based access |
 | PutBucketAccelerateConfiguration | No | Transfer acceleration |
 | PutBucketAnalyticsConfiguration | No | Analytics |
 | PutBucketDefaultStorageClass | Partial | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. No automatic access-based tiering. |

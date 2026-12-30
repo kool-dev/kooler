@@ -1,0 +1,49 @@
+namespace kooler
+
+test "ABAC changes policy decisions only for a valid enabled bucket" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        let dir="/store/photos"
+        let doc="<AbacStatus><Status>Enabled</Status></AbacStatus>"
+        let put=bucket_request("PUT","abac",doc)?
+        assert bucket_abac(put,dir)?.status==404
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/.created","1")?
+        std.sys.write_text("$dir/.tags",r#"{"team":"blue","empty":""}"#)?
+        std.sys.write_text("$dir/.policy",r#"{"Version":"2012-10-17","Statement":{"Effect":"Deny","Principal":"owner","Action":"s3:ListBucket","Resource":"arn:aws:s3:::photos","Condition":{"StringEquals":{"aws:ResourceTag/team":"blue","s3:BucketTag/empty":""}}}}"#)?
+        let list=bucket_request("GET","")?
+        let q=parse_query("")?
+        assert allowed_request("owner",list,q)
+        assert bucket_abac(put,dir)?.status==200
+        assert !allowed_request("owner",list,q)
+        for bad in ["",doc.replace("Enabled","true"),doc.replace("Status>Enabled","Status>Enabled</Status><Status>Disabled"),doc.replace("AbacStatus","Other")] {
+            assert bucket_abac(bucket_request("PUT","abac",bad)?,dir)?.status==400
+            assert abac_enabled(dir)?
+        }
+        std.sys.write_text("$dir/.tags",r#"{"team":"blue"}"#)?
+        assert allowed_request("owner",list,q)
+        std.sys.write_text("$dir/.tags","broken")?
+        assert !allowed_request("owner",list,q)
+        std.sys.write_text("$dir/.tags",r#"{"team":"blue","empty":""}"#)?
+        assert bucket_abac(bucket_request("PUT","abac",doc.replace("Enabled","Disabled"))?,dir)?.status==200
+        assert allowed_request("owner",list,q)
+    }
+}
+
+test "ABAC policy validates every condition even for an unrelated principal or missing tag" {
+    provide { Native } {
+        let rule=r#"{"Version":"2012-10-17","Statement":{"Effect":"Allow","Principal":"app","Action":"s3:GetObject","Resource":"arn:aws:s3:::photos/*","Condition":{"StringEquals":{"s3:BucketTag/team":"blue"},"Bool":{"aws:SecureTransport":"false"}}}}"#
+        let tags=Map.new<str,str>()
+        assert bucket_rules(rule,"photos","app",tags)?.rules.is_empty()
+        tags.insert("team","blue")
+        assert bucket_rules(rule,"photos","app",tags)?.rules.len()==1
+        assert bucket_rules(rule.replace("false","true"),"photos","app",tags)?.rules.is_empty()
+        for bad in [rule.replace("app","*"),rule.replace("false","no"),rule.replace("blue",r#"${aws:PrincipalTag/team}"#),
+            rule.replace("team",""),rule.replace("s3:BucketTag","aws:RequestTag"),
+            rule.replace("blue",r#"blue","s3:BucketTag/team":"red"#),rule.replace("Bool","Unknown")] {
+            let parsed: Option<BucketPolicy> = try bucket_rules(bad,"photos","other")
+            assert parsed.is_none()
+        }
+    }
+}

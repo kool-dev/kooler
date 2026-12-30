@@ -37,7 +37,28 @@ struct BucketPolicy {
     unsafe_grant: bool = false
 }
 
-fn bucket_rules(data: str, bucket: str, access: str) -> BucketPolicy needs { Native }
+// Validate every condition, including those after a mismatch. A missing
+// tag must not match a condition on an empty string.
+fn tag_condition(value: std.json.Value, tags: Map<str,str>) -> bool fails { std.Malformed } {
+    let .Object { keys, .. } = value else { fail std.Malformed { at:0 } }
+    let expected=Map.new<str,str>()
+    for i in 0..keys.len() {
+        let name=keys[i]
+        let prefix=if name.starts_with("aws:ResourceTag/") { "aws:ResourceTag/" } else { "s3:BucketTag/" }
+        if !name.starts_with(prefix) { fail std.Malformed { at:0 } }
+        let key=name[prefix.len()..name.len()].clone()
+        let .Str { value:text }=value.get(name) ?? .Null else { fail std.Malformed { at:0 } }
+        if expected.contains(key) || text.contains(r#"${"#) { fail std.Malformed { at:0 } }
+        expected.insert(key,text.clone())
+    }
+    if expected.is_empty() || !valid_tags(expected,50) { fail std.Malformed { at:0 } }
+    for key in expected.keys_view() {
+        if tags.lookup(key)!=expected.lookup(key) { return false }
+    }
+    true
+}
+
+fn bucket_rules(data: str, bucket: str, access: str, tags: Map<str,str> = Map.new<str,str>()) -> BucketPolicy needs { Native }
     fails { std.Malformed, std.json.Bad } {
     let doc = std.json.decode<std.json.Value>(data)?
     policy_fields(doc, ["Version", "Id", "Statement"])?
@@ -86,16 +107,24 @@ fn bucket_rules(data: str, bucket: str, access: str) -> BucketPolicy needs { Nat
             }
         }
         if (try row.get("Condition")).ok() is .Some(condition) {
-            policy_fields(condition, ["Bool"])?
-            let boolean = condition.get("Bool") ?? .Null
-            policy_fields(boolean, ["aws:SecureTransport"])?
-            let flag = boolean.get("aws:SecureTransport") ?? .Null
-            let secure = if flag is .Bool { value } { value }
-                else if flag is .Str { value } {
-                    if value != "true" && value != "false" { fail std.Malformed { at: 0 } }
-                    value == "true"
-                } else { fail std.Malformed { at: 0 } }
-            if secure != (Native.tls_active() == 1 && Native.member() == 0) { continue }
+            policy_fields(condition, ["Bool","StringEquals"])?
+            let applies=true
+            let equals=(try condition.get("StringEquals")).ok()
+            if equals is .Some(value) {
+                if users.contains("*") { fail std.Malformed { at:0 } }
+                applies=tag_condition(value,tags)?
+            }
+            if (try condition.get("Bool")).ok() is .Some(boolean) {
+                policy_fields(boolean, ["aws:SecureTransport"])?
+                let flag = boolean.get("aws:SecureTransport") ?? .Null
+                let secure = if flag is .Bool { value } { value }
+                    else if flag is .Str { value } {
+                        if value != "true" && value != "false" { fail std.Malformed { at: 0 } }
+                        value == "true"
+                    } else { fail std.Malformed { at: 0 } }
+                if secure != (Native.tls_active() == 1 && Native.member() == 0) { continue }
+            } else if equals.is_none() { fail std.Malformed { at:0 } }
+            if !applies { continue }
         }
         if access.is_empty() && users.contains("*") {
             result.visitors.push(Statement { Effect:effect.clone(), Resource:resources.clone(), Action:actions.clone() })
@@ -178,10 +207,16 @@ fn effective_policy(access: str, bucket: str) -> EffectivePolicy
         if !found { return EffectivePolicy {} }
     }
     if valid_bucket(bucket) {
-        let path = "${root()}/$bucket/.policy"
+        let dir = "${root()}/$bucket"
+        let path = "$dir/.policy"
         if std.sys.Fs.exists(path)? {
             let raw=std.sys.Fs.read_text(path)?
-            let document = bucket_rules(policy_text(raw),bucket,access)?
+            let tags=Map.new<str,str>()
+            if abac_enabled(dir)? && std.sys.Fs.exists("$dir/.tags")? {
+                tags=std.json.decode<Map<str,str>>(std.sys.Fs.read_text("$dir/.tags")?)?
+                if !valid_tags(tags,50) { fail std.Malformed { at:0 } }
+            }
+            let document = bucket_rules(policy_text(raw),bucket,access,tags)?
             let blocked=document.public_allow && (!raw.starts_with("website-v1\n") || document.unsafe_grant)
             for rule in document.rules { rules.push(rule.clone()) }
             return EffectivePolicy { rules, status:.Some(document.public_allow), blocked }

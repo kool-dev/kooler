@@ -26,6 +26,7 @@ test "bucket controls require the specific management action even for a writer" 
             ("website","BucketWebsite","Delete"),
             ("publicAccessBlock","BucketPublicAccessBlock","Put"),
             ("logging","BucketLogging",""),
+            ("abac","BucketAbac",""),
             ("notification","BucketNotification",""),
             ("encryption","EncryptionConfiguration","Put"),
             ("ownershipControls","BucketOwnershipControls","Put"),

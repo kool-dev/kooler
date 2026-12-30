@@ -75,6 +75,9 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("abac") {
+        return !has_key && permits(rules,if get { "s3:GetBucketAbac" } else { "s3:PutBucketAbac" },arn)
+    }
     if q.contains("select") {
         return has_key && req.method()==.Post && permits(rules,"s3:GetObject",arn)
     }

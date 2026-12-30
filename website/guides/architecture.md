@@ -56,6 +56,12 @@ Lookup time can grow with the number of versions. The multipart index
 stores each part's size, ETag and available checksum. Kooler streams the
 requested bytes from the object file without keeping separate part files.
 
+On `main`, [bucket ABAC](OPERATIONS.md#bucket-tag-conditions) stores an
+`Enabled` marker in `.abac`. Without that file, bucket tag conditions
+do not match. The worker reads `.tags` when evaluating the bucket policy
+with ABAC enabled. HA commits changes to the marker, tags and policy
+through Raft. Deleting a bucket removes all three.
+
 On `main`, [website settings](OPERATIONS.md#bucket-website-configuration)
 live alongside the bucket's other configuration files. HA replicates updates
 and deletions through Raft. A backup includes the settings as they stood
