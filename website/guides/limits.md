@@ -15,6 +15,9 @@ deletes in `0.9.0`.**
   On `main`, new buckets use [BucketOwnerEnforced](OPERATIONS.md#bucket-ownership)
   and enable all four [Public Access Block settings](OPERATIONS.md#bucket-public-access-block).
   Omit upload ACLs or use `bucket-owner-full-control`.
+- On `main`, [GetObjectTorrent](OPERATIONS.md#download-a-torrent-file)
+  accepts the current object in a general purpose bucket, from 1 byte
+  to less than 5 GiB. Use a separate client to seed the torrent.
 - On `main`, [directory buckets](OPERATIONS.md#directory-buckets) use
   local storage and five-minute sessions. The zone label has no placement
   effect. Atomic rename rewrites the full object and retains 256 retry

@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates directory buckets, bucket acceleration settings, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates BitTorrent metainfo, directory buckets, bucket acceleration settings, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -129,7 +129,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketReplication | Core | Returns the saved role and rules or `404 ReplicationConfigurationNotFoundError`. |
 | GetBucketRequestPayment | Core | The administrator can read the saved payer. Defaults to `BucketOwner`. |
 | GetBucketWebsite | Core | Returns the saved configuration or `404 NoSuchWebsiteConfiguration`. |
-| GetObjectTorrent | No | BitTorrent |
+| GetObjectTorrent | Partial | [Trackerless BitTorrent v1 metainfo](OPERATIONS.md#download-a-torrent-file) for the current object, 1 byte to less than 5 GiB. Requires `s3:GetObject`. No directory buckets or built-in seeding. |
 | ListBucketAnalyticsConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the bucket and operation. |
 | ListBucketIntelligentTieringConfigurations | Core | Sorted by ID, 100 per page. Continuation tokens are specific to the bucket and operation. |
 | ListBucketInventoryConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the source bucket and operation. |

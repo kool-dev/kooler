@@ -65,6 +65,8 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/acceleration_test.py --ha
       - name: Recover directory sessions and renames after encrypted HA failover
         run: uv run --with boto3==1.45.9 python tests/directory_test.py --ha
+      - name: Verify BitTorrent metainfo after encrypted HA failover
+        run: uv run --with boto3==1.45.9 python tests/torrent_test.py --ha
       - name: Test guest power loss, full Raft volumes and aged lifecycle failover
         run: make power-test
       - name: Validate chart and test Kubernetes pod replacement

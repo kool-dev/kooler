@@ -45,6 +45,7 @@ shareable extern service Native {
 }
 
 struct Transfer {
+    torrent: Option<Metadata> = .None
     express: bool = false
     selection: Option<SelectPlan> = .None
     tail: UploadTail = UploadTail {}

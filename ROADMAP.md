@@ -80,7 +80,13 @@ tag identifies a build; production readiness requires the checks below.
   two encrypted HA leader failures and backup verification.
   [Blood tests](src/objects/rename_tests.blood) reconstructed three interrupted
   rename states and checked the surviving key, usage and pending rows.
-- [ ] The remaining two unavailable operations are BitTorrent and Object Lambda.
+- [x] Generate [trackerless BitTorrent files](OPERATIONS.md#download-a-torrent-file)
+  on `main`. [Signed tests](tests/torrent_test.py) verified piece hashes,
+  scoped reads, corruption rejection, encrypted snapshot recovery and two
+  leader failures in each HA transfer mode. libtorrent 2.1.3 verified
+  eight sizes from 1 to 524,305 bytes. A concurrent overwrite finished
+  while a 64 MiB + 15 byte torrent request still read the original file.
+- [ ] Object Lambda (`WriteGetObjectResponse`) remains unavailable.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
   defaults and lifecycle validation into [direct Blood tests](src/buckets/bucket_controls_tests.blood).

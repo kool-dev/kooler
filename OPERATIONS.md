@@ -675,6 +675,33 @@ restore access to a previously public file whose grant you revoked.
 For rollback, restore a complete pre-upgrade backup to fresh storage and
 review public access before serving traffic.
 
+### Download a torrent file
+
+On `main`, `GetObjectTorrent` returns a trackerless BitTorrent v1 file.
+Use a signed boto3 client with `s3:GetObject` on the current key:
+
+```python
+from pathlib import Path
+
+result = s3.get_object_torrent(Bucket="example", Key="releases/kooler.tar.gz")
+with result["Body"] as body:
+    Path("kooler.tar.gz.torrent").write_bytes(body.read())
+```
+
+To distribute the object, load the torrent in a BitTorrent client with
+a matching local copy of `kooler.tar.gz` and start seeding. Kooler
+provides no tracker, peer service or HTTP web seed. The torrent contains
+the filename, size and piece hashes. It contains no S3 credentials or
+signed URLs. **Only seed data you intend to share.** Peers can redistribute
+the bytes independently of S3 permissions and restore windows.
+
+The object must be nonempty and smaller than 5 GiB. Restore archived
+objects first. Directory buckets, version IDs and byte ranges are
+unsupported. Kooler reads and verifies the entire object on each request,
+so allow time for a full local read before the first response byte.
+The torrent stays tied to those bytes after a replacement. Generate a new
+one when the contents change.
+
 ### Query an object
 
 On `main`, `SelectObjectContent` reads the current object with
@@ -1029,7 +1056,7 @@ local operation.
 Check `HeadObject` for `StorageClass` and the `Restore` header, or pass
 `OptionalObjectAttributes=["RestoreStatus"]` when listing objects or
 versions. After expiry, the restore field disappears. GET, range and
-completed part reads, copies from the archive and S3 Select return
+completed part reads, copies from the archive, `GetObjectTorrent` and S3 Select return
 `403 InvalidObjectState` until you restore again. A transition to
 `DEEP_ARCHIVE` also closes the previous window. Object expiration and
 retention schedules continue independently.

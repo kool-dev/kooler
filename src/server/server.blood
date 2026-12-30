@@ -580,6 +580,21 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         }
         std.sys.Fs.remove(journal)?
     }
+    if transfer.torrent is .Some(meta) {
+        // Pin before unlocking. Even the last piece must verify before a 200.
+        let file=std.sys.Fs.open(transfer.download,.ReadNonBlockNoFollow)?
+        defer close_file(move file)
+        transfer.download=""
+        std.sys.Fs.lock(key_lock,.Unlock)?
+        std.sys.Fs.lock(bucket_lock,.Unlock)?
+        std.sys.Fs.lock(lock,.Unlock)?
+        if (try torrent_bytes(file,meta,transfer.offset)).ok() is .Some(data) {
+            transfer.length=data.len()
+            reply.body=.Bytes(move data)
+        } else { reply=error_response(500,"InternalError") }
+        // Configuration and log delivery use the global lock again.
+        std.sys.Fs.lock(lock,if logging { .Exclusive } else { .Shared })?
+    }
     if transfer.selection.is_none() { audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length) }
     let rules=Map.new<str,MetricRule>()
     if object_request && !anonymous && !website && !preflight && !browser_post(req) {
@@ -590,6 +605,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     }
     let sample=RequestUsage { requests:1, received:transfer.size, processing_ms:Native.millis()-started }
     if !rules.is_empty() && transfer.download.is_empty() {
+        if transfer.torrent.is_some() { sample.sent=transfer.length }
         if !(record_metric(bucket,target[bucket.len()+2..target.len()],stage,rules,sample) ?? false) {
             let _=Native.count(4,1)
         }
@@ -616,7 +632,9 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             let section=if completion { "complete" } else { "put" }
             std.sys.Stdio.eprintln("ha_ms $section bytes=${transfer.size} stage=${waiting-started} preflush=${flushed-staged} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${Native.millis()-handled}")
         }
-        return send_reply(peer, move reply, head_only, keep, id)?
+        send_reply(peer, move reply, head_only, keep, id)?
+        if transfer.torrent.is_some() { let _=Native.count(6,transfer.length) }
+        return
     }
     // Pin this generation before allowing a rename or delete.
     let sent = 0u64

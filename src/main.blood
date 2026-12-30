@@ -90,6 +90,18 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = request_path(req)?
     let method = req.method()
+    let torrent=params.contains("torrent")
+    if torrent {
+        if method!=.Get || path=="/" || params.lookup("torrent")!=.Some("") ||
+            req.header("range").is_some() || req.header("x-amz-copy-source").is_some() ||
+            !req.body_bytes().is_empty() { return error_response(400,"InvalidRequest") }
+        for name in params.keys_view() {
+            if name!="torrent" && name!="x-id" && !name.starts_with("X-Amz-") &&
+                name!="x-amz-expected-bucket-owner" && name!="x-amz-request-payer" {
+                return error_response(400,"InvalidRequest")
+            }
+        }
+    }
     let session=params.contains("session")
     let rename=params.contains("renameObject")
     if session || rename {
@@ -165,6 +177,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
     let directory=bucket.ends_with("--x-s3") && std.sys.Fs.exists("$dir/.directory")?
+    if torrent && (!has_key || directory) { return error_response(400,"InvalidRequest") }
     if (session && has_key) || (rename && !has_key) { return error_response(400,"InvalidRequest") }
     if directory && ((controls>0 && !params.contains("policy") && !params.contains("uploads") &&
         !params.contains("uploadId") && !params.contains("delete") && !params.contains("location")) ||
@@ -345,6 +358,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         if selecting && (name=="select" || name=="select-type") { continue }
         if restoring && name=="restore" { continue }
         if rename && name=="renameObject" { continue }
+        if torrent && (name=="torrent" || name=="x-amz-request-payer") { continue }
         if params.contains("X-Amz-Signature") && (name=="x-amz-expected-bucket-owner" || name=="x-amz-source-expected-bucket-owner" ||
             name == "x-amz-checksum-mode" || name=="x-amz-checksum-crc64nvme" ||
             name == "x-amz-sdk-checksum-algorithm" || name == "x-amz-checksum-crc32" ||
