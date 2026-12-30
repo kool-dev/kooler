@@ -19,6 +19,7 @@ and failure testing continues throughout.
 | --- | --- | --- |
 | 1. Practical S3 compatibility | v0.11.0 | Exercise versioned reads, copies and multipart retries with signed clients after standalone restart and encrypted HA failover. Verify all three native archives. |
 | 2. Storage and replication efficiency | v0.12.0 | Start chunk transfer before upload completion. Compare lock time, p95 latency and transferred bytes with the [baseline](benchmarks/README.md). Beat the 514.6 MiB cold recovery peak across three voters on the same million-key workload. |
+| 2. [Physical storage tiering](#physical-storage-tiering) | Future, unscheduled | Move inactive versions from SSD to HDD and restore them safely. Qualify local tiers in standalone and HA before adding a remote S3 archive. |
 | 3. Move remaining application logic into Blood | Each release | Review the four native files (378 lines at the macOS port) against each Blood upgrade. Require process crash, shutdown, TLS and encrypted recovery tests for replacements. Keep maintained cryptographic libraries. |
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
@@ -142,6 +143,8 @@ tag identifies a build; production readiness requires the checks below.
   produced no duplicate events. [QEMU](tests/power/power.py) verified an
   Intelligent-Tiering event without expiry after failover on day 181.
 - [x] Apply [Intelligent-Tiering rules](src/objects/access_tier.blood) on `main`.
+  Bytes stay on one volume. [Physical storage tiering](#physical-storage-tiering)
+  is planned separately.
   [Encrypted QEMU tests](tests/power/power.py) ran standalone maintenance
   and HA scans with leader changes on days 60, 91 and 181. A range read
   delayed archival. HEAD left the timer alone. Current and historical
@@ -548,6 +551,41 @@ tag identifies a build; production readiness requires the checks below.
   verified the shared count. Graceful drain and forced shutdown passed.
 - [ ] Test the documented transfer and multipart limits on suitable storage.
   Publish the largest verified sizes and measured resource usage.
+
+### Physical storage tiering
+
+Planned under storage efficiency, with no release target yet. Today,
+[Intelligent-Tiering](OPERATIONS.md#intelligent-tiering-configurations)
+tracks inactivity and controls access on a single volume. Keep that setup
+as the default. Make extra storage optional.
+
+**Local disks first.** A server with a 1 TB SSD and an 8 TB HDD should
+be able to keep recent uploads on the SSD, move inactive versions to the
+HDD automatically and restore them without changing the application's S3 keys.
+
+- [ ] Let operators map hot storage to NVMe or SSD and cold storage to
+  a separate HDD volume. Use lifecycle transitions and Intelligent-Tiering
+  inactivity rules to schedule moves. Keep online classes readable from
+  either disk. For archive classes, honor `RestoreObject` and restore expiry.
+- [ ] Copy one version at a time with bounded memory. Verify the destination
+  checksum and sync the file and directory before switching the recorded
+  location. Recheck the generation before switching. Reclaim the source
+  only after the switch is durable and readers and backups have released it.
+- [ ] Interrupt each migration step and restart. Test full, missing and
+  corrupt disks, concurrent overwrites, deletes and restores. Preserve
+  version IDs, ETags, encryption, retention and legal holds. Count temporary
+  copies in physical disk usage without double-counting logical quota.
+- [ ] Give each HA voter independent hot and cold volumes. Verify reads,
+  repair, backup, restore and voter replacement across leader loss mid-move.
+  Preserve quorum durability even when voters finish moving at different times.
+
+**Remote archive after local tiers.**
+
+- [ ] Add an optional S3-compatible archive destination. Verify encrypted
+  transfers and checksums before reclaiming local bytes. Persist asynchronous
+  migration and restore jobs across restart and failover. Test endpoint
+  outages, credential rotation and retries. Document which copies must remain
+  available for recovery before allowing operators to enable remote eviction.
 
 ## 4. HA and recovery
 
