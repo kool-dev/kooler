@@ -78,6 +78,22 @@ do not match. The worker reads `.tags` when evaluating the bucket policy
 with ABAC enabled. HA commits changes to the marker, tags and policy
 through Raft. Deleting a bucket removes all three.
 
+On `main`, a [directory bucket](OPERATIONS.md#directory-buckets) stores a
+random generation ID in `.directory`. Session tokens carry this ID, the
+parent principal, bucket, mode, expiry and a random nonce. Voters derive
+the signing secret from those claims, the installation secret and the
+parent key. A new leader can validate a session without a session database.
+Recreating the bucket changes the ID and invalidates earlier credentials.
+
+The object header contains the key name. `RenameObject` writes a verified
+replacement with the new name while holding the global lock. Standalone
+syncs `.rename-data` before publishing a `.rename` intent. It installs the
+destination, removes the source, saves retry receipts and updates both
+SQLite rows in one transaction. Startup discards an uncommitted stage or
+finishes a durable intent before serving. HA commits the destination,
+source removal and receipts in one Raft entry. External S3 mirrors apply
+the two key changes separately.
+
 On `main`, `.accelerate` holds the bucket's [acceleration setting](OPERATIONS.md#bucket-acceleration).
 An absent file means the setting is unset. PUT atomically replaces the
 file with `Enabled` or `Suspended`. Raft and backups preserve the value.

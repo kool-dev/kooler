@@ -84,7 +84,7 @@ fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> boo
     }
     let parts = credential.split("/")
     if parts.len() != 5 || parts[0].is_empty() || parts[1] != date[0..8] ||
-        parts[2].is_empty() || parts[3] != "s3" || parts[4] != "aws4_request" { return false }
+        parts[2].is_empty() || (parts[3] != "s3" && parts[3]!="s3express") || parts[4] != "aws4_request" { return false }
     let names = signed.split(";")
     if !names.contains("host") || (!presigned && !names.contains("x-amz-date")) { return false }
     let incoming = header_names(req)
@@ -103,14 +103,15 @@ fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> boo
         .Post => "POST", _ => return false,
     }
     let canonical = "$method\n$path\n${canonical_query(q)}\n$headers\n$signed\n$payload"
-    let scope = "${parts[1]}/${parts[2]}/s3/aws4_request"
+    let scope = "${parts[1]}/${parts[2]}/${parts[3]}/aws4_request"
     let to_sign = "AWS4-HMAC-SHA256\n$date\n$scope\n${std.enc.hex_32(std.crypto.sha256(canonical))}"
     let secret = request_secret(parts[0], req, q)
     if secret.is_empty() { return false }
-    let key = signing_key(secret, parts[1], parts[2])
+    let key = signing_key(secret, parts[1], parts[2],parts[3]=="s3express")
     let .Some(tag) = (try std.enc.hex_decode_vec(signature)).ok() else { return false }
     if !std.crypto.hmac_sha256_verify(key, to_sign, tag) { return false }
     ctx.access = parts[0].clone()
+    ctx.express = parts[3]=="s3express"
     if stream_mode(payload) {
         if req.method() != .Put || req.header("content-encoding") != .Some("aws-chunked") { return false }
         ctx.signed = payload != "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
@@ -131,10 +132,10 @@ fn signed_value(value: str) -> str {
     std.text.join(words, " ")
 }
 
-fn signing_key(secret: str, day: str, zone: str) -> [u8; 32] {
+fn signing_key(secret: str, day: str, zone: str, express: bool = false) -> [u8; 32] {
     let dated = std.crypto.hmac_sha256("AWS4$secret", day)
     let regional = std.crypto.hmac_sha256(dated, zone)
-    let s3 = std.crypto.hmac_sha256(regional, "s3")
+    let s3 = std.crypto.hmac_sha256(regional, if express { "s3express" } else { "s3" })
     std.crypto.hmac_sha256(s3, "aws4_request")
 }
 

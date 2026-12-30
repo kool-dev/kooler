@@ -51,8 +51,24 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     if !valid_bucket(bucket) { return false }
     let has_key = end+1 < path.len()
     if q.contains("policy") { return access == access_key() && !has_key }
-    let rules = effective_rules(access, bucket) ?? []
+    let principal=access.clone()
+    if directory_access(access) {
+        let .Some(session)=directory_session(access,req,q) else { return false }
+        if session.bucket!=bucket || !session_request(req,q,has_key,session.mode) { return false }
+        principal=session.parent.clone()
+    }
+    let rules = effective_rules(principal, bucket) ?? []
     let arn = if has_key { "arn:aws:s3:::${path[1..path.len()]}" } else { "arn:aws:s3:::$bucket" }
+    if directory_access(access) || q.contains("session") || q.contains("renameObject") {
+        if !permits(rules,"s3express:CreateSession","arn:aws:s3:::$bucket") { return false }
+        if q.contains("session") { return !has_key && req.method()==.Get && !directory_access(access) }
+        if q.contains("renameObject") {
+            let source=rename_source(req) ?? ""
+            let origin="arn:aws:s3:::$bucket/$source"
+            return has_key && req.method()==.Put && permits(rules,"s3:PutObject",arn) &&
+                permits(rules,"s3:GetObject",origin) && permits(rules,"s3:DeleteObject",origin)
+        }
+    }
     if req.header("x-amz-copy-source") is .Some(raw) {
         let split = raw.find("?") ?? raw.len()
         let .Some(value) = (try std.enc.percent_decode_bytes(raw[0..split])).ok() else { return false }
@@ -211,6 +227,11 @@ fn identities() -> Vec<Identity> needs { std.sys.Fs, std.sys.Env }
 
 fn request_secret(access: str, req: http.Request, q: Map<str, str>) -> str
     needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    if directory_access(access) {
+        let .Some(session)=directory_session(access,req,q) else { return "" }
+        return directory_secret(session)
+    }
+    if req.header("x-amz-s3session-token").is_some() || q.contains("X-Amz-S3session-Token") { return "" }
     let token = req.header("x-amz-security-token") ?? (q.get("X-Amz-Security-Token") ?? "")
     principal_secret(access, token)
 }
@@ -253,7 +274,7 @@ fn key_rules(scope: str, mode: str) -> Vec<Statement> fails { std.Malformed } {
         }
     }
     [Statement { Effect:"Allow", Action:actions, Resource:resources },
-     Statement { Effect:"Allow", Action:["s3:ListAllMyBuckets"], Resource:["*"] }]
+     Statement { Effect:"Allow", Action:["s3:ListAllMyBuckets","s3express:ListAllMyDirectoryBuckets"], Resource:["*"] }]
 }
 
 fn manage_users(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
@@ -304,7 +325,7 @@ fn manage_users(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sy
 fn generate_key(args: Vec<str>) -> Identity needs { std.sys.Clock, std.sys.Random }
     fails { std.sys.IoError, std.Malformed } {
     // The legacy policy reader rejects these JSON strings anywhere in the file.
-    if args[1].len()>128 || args[1]=="Condition" || args[1]=="NotResource" || args[1]=="NotAction" {
+    if args[1].len()>128 || directory_access(args[1]) || args[1]=="Condition" || args[1]=="NotResource" || args[1]=="NotAction" {
         fail std.Malformed { at:1 }
     }
     for c in args[1].chars() {

@@ -1,0 +1,37 @@
+namespace kooler
+
+test "directory location must match the zone and redundancy of the requested name" {
+    let body="<CreateBucketConfiguration><Location><Type>AvailabilityZone</Type><Name>use1-az1</Name></Location><Bucket><Type>Directory</Type><DataRedundancy>SingleAvailabilityZone</DataRedundancy></Bucket></CreateBucketConfiguration>"
+    let fields=elements(body,"CreateBucketConfiguration")?
+    assert directory_config("photos--use1-az1--x-s3",fields)
+    for name in ["photos","photos--use1-az2--x-s3","photos.old--use1-az1--x-s3","--use1-az1--x-s3"] {
+        assert !directory_config(name,fields)
+    }
+    for bad in [body.replace("SingleAvailabilityZone","SingleLocalZone"),body.replace("Directory","GeneralPurpose"),
+        body.replace("</Name>","</Name><Name>use1-az1</Name>")] {
+        assert !directory_config("photos--use1-az1--x-s3",elements(bad,"CreateBucketConfiguration")?)
+    }
+}
+
+test "directory sessions expire and are invalidated by bucket recreation" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        let dir="/store/photos--use1-az1--x-s3"
+        std.sys.Fs.make_dir_all(dir)?
+        let id=std.text.repeat("a",32)
+        std.sys.write_text("$dir/.directory",id)?
+        let now=std.sys.Clock.wall().ns/1000000000
+        let claims=DirectorySession { parent:"writer",bucket:leaf(dir),generation:id.clone(),mode:"ReadOnly",expires:now,nonce:id.clone() }
+        let req=bucket_request("GET","")?
+        for seconds in [-1i64,0i64,1i64] {
+            claims.expires=now+seconds
+            let q=Map.new<str,str>()
+            q.insert("X-Amz-Security-Token",std.enc.base64_str(std.json.encode(claims),.UrlNoPad))
+            assert directory_session("KDS-$id",req,q).is_some()==(seconds>0)
+            if seconds>0 {
+                std.sys.write_text("$dir/.directory",std.text.repeat("b",32))?
+                assert directory_session("KDS-$id",req,q).is_none()
+            }
+        }
+    }
+}

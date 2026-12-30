@@ -440,11 +440,11 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         audit_request(req,bucket,target,ctx.access,403,0,0)
         return send_reply(peer,error_response(403,"AccessDenied"),head_only)?
     }
-    let transfer = Transfer { stage: stage.clone(), access: ctx.access.clone() }
+    let transfer = Transfer { stage: stage.clone(), access: ctx.access.clone(), express:ctx.express }
     let object_request = valid_bucket(bucket) && target.len() > bucket.len()+2
     let stream = head.method == .Put && object_request && req.header("x-amz-copy-source").is_none() &&
         !params.contains("tagging") && !params.contains("acl") && !params.contains("retention") && !params.contains("legal-hold") &&
-        !params.contains("encryption")
+        !params.contains("encryption") && !params.contains("renameObject")
     // Refuse unauthorized large uploads before creating a staging file.
     // Dispatch checks again under lock so policy changes take effect mid-upload.
     if stream && !allowed_request(ctx.access, req, params) {
@@ -517,7 +517,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     // changes take the global lock alone to avoid inverted lock ordering.
     let selecting=head.method==.Post && params.contains("select")
     let cluster_write = Native.member()!=0 && head.method!=.Get && !head_only && head.method!=.Options && !selecting
-    let exclusive = cluster_write || req.header("x-amz-copy-source").is_some() ||
+    let exclusive = cluster_write || params.contains("renameObject") || req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete ||
             (head.method==.Post && !table_control(params).is_empty())))
     let waiting = if profile { Native.millis() } else { 0u64 }
@@ -533,6 +533,10 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     if (logging || subscribed) && !exclusive {
         std.sys.Fs.lock(lock,.Unlock)?
         std.sys.Fs.lock(lock,.Exclusive)?
+    }
+    if Native.member()==0 && (bucket.ends_with("--x-s3") || req.header("x-amz-copy-source").is_some()) &&
+        std.sys.Fs.exists("${root()}/.rename")? {
+        return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
     }
     // Configuration changes own the global lock exclusively. Recheck after
     // the upgrade and allow independent journal files to publish in parallel.

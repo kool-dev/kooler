@@ -32,12 +32,13 @@ fn display_key(s: str, encoded: bool) -> str {
 
 // Resume by name, so deleting the boundary bucket cannot skip its successor.
 // All voters share the installation secret. Page size can change between calls.
-fn bucket_token(prefix: str, name: str) -> str needs { std.sys.Env } {
-    let tag = std.enc.hex_32(std.crypto.hmac_sha256(secret_key(),"ListBuckets:1\n$prefix\n$name"))
+fn bucket_token(prefix: str, name: str, directory: bool = false) -> str needs { std.sys.Env } {
+    let op=if directory { "ListDirectoryBuckets" } else { "ListBuckets" }
+    let tag = std.enc.hex_32(std.crypto.hmac_sha256(secret_key(),"$op:1\n$prefix\n$name"))
     std.enc.base64_str("$tag:$name",.UrlNoPad)
 }
 
-fn bucket_cursor(prefix: str, token: str) -> str needs { std.sys.Env } fails { std.Malformed } {
+fn bucket_cursor(prefix: str, token: str, directory: bool = false) -> str needs { std.sys.Env } fails { std.Malformed } {
     if token.is_empty() || token.len()>1024 { fail std.Malformed { at:0 } }
     let raw = std.enc.base64_decode_vec(token,.UrlNoPad)?
     if std.enc.base64_str(raw,.UrlNoPad)!=token { fail std.Malformed { at:0 } }
@@ -46,24 +47,27 @@ fn bucket_cursor(prefix: str, token: str) -> str needs { std.sys.Env } fails { s
         fail std.Malformed { at:0 }
     }
     let tag = std.enc.hex_decode_vec(parts[0])?
-    if !std.crypto.hmac_sha256_verify(secret_key(),"ListBuckets:1\n$prefix\n${parts[1]}",tag) {
+    let op=if directory { "ListDirectoryBuckets" } else { "ListBuckets" }
+    if !std.crypto.hmac_sha256_verify(secret_key(),"$op:1\n$prefix\n${parts[1]}",tag) {
         fail std.Malformed { at:0 }
     }
     parts[1].clone()
 }
 
-fn buckets(base: str, q: Map<str,str>, access: str) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native }
+fn buckets(base: str, q: Map<str,str>, access: str, directory: bool = false) -> http.Response needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native }
     fails { std.sys.IoError, std.Malformed } {
-    let paged = q.contains("max-buckets") || q.contains("prefix") || q.contains("bucket-region") || q.contains("continuation-token")
-    let limit = std.num.parse_u64(q.get("max-buckets") ?? "10000") ?? 0
-    if limit==0 || limit>10000 || (q.get("bucket-region") ?? "us-east-1")!="us-east-1" {
+    let paged = directory || q.contains("max-buckets") || q.contains("prefix") || q.contains("bucket-region") || q.contains("continuation-token")
+    let limit = std.num.parse_u64(q.get(if directory { "max-directory-buckets" } else { "max-buckets" }) ??
+        (if directory { "1000" } else { "10000" })) ?? 10001
+    if directory && (q.contains("max-buckets") || q.contains("prefix") || q.contains("bucket-region")) { return error_response(400,"InvalidArgument") }
+    if (!directory && limit==0) || limit>10000 || (directory && limit>1000) || (q.get("bucket-region") ?? "us-east-1")!="us-east-1" {
         return error_response(400,"InvalidArgument")
     }
     let prefix = q.get("prefix") ?? ""
     for i in 0..prefix.len() {
         if prefix.byte(i)<32 { return error_response(400,"InvalidArgument") }
     }
-    let after = if q.lookup("continuation-token") is .Some(token) { bucket_cursor(prefix,token)? } else { "" }
+    let after = if q.lookup("continuation-token") is .Some(token) { bucket_cursor(prefix,token,directory)? } else { "" }
     let names = Vec.new<str>()
     for entry in std.sys.Fs.list(base)? {
         if entry.kind==.Dir && entry.name>after && entry.name.starts_with(prefix) && valid_bucket(entry.name) {
@@ -71,13 +75,16 @@ fn buckets(base: str, q: Map<str,str>, access: str) -> http.Response needs { std
         }
     }
     names.sort()
-    let out = "<ListAllMyBucketsResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">${owner_xml()}<Buckets>"
+    let tag=if directory { "ListDirectoryBucketsResult" } else { "ListAllMyBucketsResult" }
+    let owner=if directory { "" } else { owner_xml() }
+    let out = "<$tag xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">$owner<Buckets>"
     let region_xml = if paged { "<BucketRegion>us-east-1</BucketRegion>" } else { "" }
     let count = 0u64
     let last = ""
     let more = for name in names {
         let path = "$base/$name/.created"
         if !std.sys.Fs.exists(path)? { continue }
+        if directory!=(name.ends_with("--x-s3") && std.sys.Fs.exists("$base/$name/.directory")?) { continue }
         if access!=access_key() && !permits(effective_rules(access,name) ?? [],"s3:ListBucket","arn:aws:s3:::$name") { continue }
         if paged && count==limit { break true }
         let created = std.sys.Fs.read_text(path)?
@@ -87,8 +94,8 @@ fn buckets(base: str, q: Map<str,str>, access: str) -> http.Response needs { std
     } else { false }
     out.push("</Buckets>")
     if q.contains("prefix") { out.push("<Prefix>${escape(prefix)}</Prefix>") }
-    if more { out.push("<ContinuationToken>${bucket_token(prefix,last)}</ContinuationToken>") }
-    out.push("</ListAllMyBucketsResult>")
+    if more && limit>0 { out.push("<ContinuationToken>${bucket_token(prefix,last,directory)}</ContinuationToken>") }
+    out.push("</$tag>")
     xml(out)
 }
 

@@ -74,8 +74,13 @@ tag identifies a build; production readiness requires the checks below.
   status, grants and explicit denies, standalone restart, snapshot recovery,
   two encrypted HA leader failures and reset on bucket recreation.
   The setting does not change transfer speed or routing.
-- [ ] The remaining five unavailable operations cover directory buckets
-  (3), BitTorrent and Object Lambda.
+- [x] Add [directory buckets](OPERATIONS.md#directory-buckets) on `main`.
+  [Signed tests](tests/directory_test.py) covered scoped sessions, pagination,
+  conflicting renames of a multipart object, standalone snapshot recovery,
+  two encrypted HA leader failures and backup verification.
+  [Blood tests](src/objects/rename_tests.blood) reconstructed three interrupted
+  rename states and checked the surviving key, usage and pending rows.
+- [ ] The remaining two unavailable operations are BitTorrent and Object Lambda.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
   defaults and lifecycle validation into [direct Blood tests](src/buckets/bucket_controls_tests.blood).

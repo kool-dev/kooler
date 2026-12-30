@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates bucket acceleration settings, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates directory buckets, bucket acceleration settings, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -18,7 +18,7 @@ before switching to a newer build.
 
 | Operation | Status | Behavior |
 | --- | --- | --- |
-| CreateBucket | Partial | Local namespace, idempotent for an existing owned bucket. No regional placement. |
+| CreateBucket | Partial | Local namespace, including [directory buckets](OPERATIONS.md#directory-buckets) with a matching zone label. No regional placement. |
 | HeadBucket | Core | Reports `us-east-1`. |
 | ListBuckets | Core | Lexicographic order, prefix, `MaxBuckets` (1–10,000) and continuation tokens. Only `us-east-1` is served. |
 | GetBucketLocation | Core | Empty location constraint for `us-east-1`. |
@@ -106,7 +106,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | --- | --- | --- |
 | CreateBucketMetadataConfiguration | Partial | Enables [local metadata reports](OPERATIONS.md#bucket-metadata-reports). No S3 Tables delivery, Iceberg, IAM roles or KMS. |
 | CreateBucketMetadataTableConfiguration | Partial | V1 journal only. The destination ARN and name identify a local report. |
-| CreateSession | No | Directory buckets |
+| CreateSession | Partial | Five-minute `ReadOnly` or `ReadWrite` credentials for one [directory bucket](OPERATIONS.md#directory-buckets). Local policy and storage encryption apply. |
 | DeleteBucketAnalyticsConfiguration | Core | Idempotent by ID. Delivered CSV files remain in the destination. |
 | DeleteBucketIntelligentTieringConfiguration | Core | Idempotent removal by ID. |
 | DeleteBucketInventoryConfiguration | Core | Idempotent by ID. Existing reports remain in the destination. |
@@ -134,7 +134,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | ListBucketIntelligentTieringConfigurations | Core | Sorted by ID, 100 per page. Continuation tokens are specific to the bucket and operation. |
 | ListBucketInventoryConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the source bucket and operation. |
 | ListBucketMetricsConfigurations | Core | Up to 100 configurations per page, ordered by ID with a bucket-specific continuation token. |
-| ListDirectoryBuckets | No | Directory buckets |
+| ListDirectoryBuckets | Partial | Scoped, sorted pages with signed cursors. Use `s3express` signing or specify `MaxDirectoryBuckets` (0–1,000) with `s3v4`. |
 | PutBucketAccelerateConfiguration | Partial | Stores `Enabled` or `Suspended`. Dotted bucket names cannot enable acceleration. No edge network or alternate endpoint. |
 | PutBucketAnalyticsConfiguration | Partial | [Daily storage class CSV](OPERATIONS.md#bucket-analytics) with prefix and tag filters. Separate local destination, one file per day. No access history, transition recommendations or cross-account delivery. |
 | PutBucketDefaultStorageClass | Partial | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. No automatic access-based tiering. |
@@ -147,7 +147,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |
 | PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website and object requests. Administrator only. No cross-account billing or `RequestCharged` response. |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
-| RenameObject | No | Directory buckets |
+| RenameObject | Partial | Atomic within a directory bucket, with source and destination conditions. Rewrites the payload. Remembers the last 256 client tokens per bucket. |
 | RestoreObject | Partial | [Temporary access](OPERATIONS.md#restore-an-archived-object) to current or named `GLACIER` and `DEEP_ARCHIVE` generations. Local restores complete immediately. No offline tier, restore notifications, job upgrades or SELECT restore jobs. |
 | SelectObjectContent | Partial | [SQL subset](OPERATIONS.md#query-an-object) over CSV, JSON Lines and JSON documents, including gzip. Streams CSV or JSON with progress, statistics and terminal events. No Parquet, BZIP2 or `ScanRange`. |
 | UpdateBucketMetadataAnnotationTableConfiguration | Partial | Enables or disables a local report of annotation names, sizes, ETags and timestamps by version. |

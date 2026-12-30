@@ -1,0 +1,42 @@
+namespace kooler
+
+test "standalone rename recovery completes either side of destination installation and source unlink" {
+    provide { std.sys.Host, Native } {
+        for step in 0..3 {
+            let tmp=std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let base=tmp.path()
+            let bucket="photos--use1-az1--x-s3"
+            let dir="$base/$bucket"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/.created","created")?
+            std.sys.write_text("$dir/.directory",std.text.repeat("a",32))?
+            let meta=Metadata { key:"old",size:3,etag:"etag",media:"text/plain",modified:"date",headers:Map.new<str,str>(),
+                acl_id:"original",sha256:std.enc.hex_32(std.crypto.sha256("abc")) }
+            let source=object_path(dir,"old")
+            let target=object_path(dir,"new")
+            let stage="$base/.rename-data"
+            let header=std.json.encode(meta)
+            std.sys.write_text(source,"$header\n${std.text.repeat(" ",16383-header.len())}abc")?
+            prepare_catalog(base,.Open)?
+            meta.key="new"
+            assert stage_generation(source,stage,mut meta,true)?.status==200
+            let intent=RenameIntent { bucket:bucket.clone(),source:"old",target:"new",generation:"original",receipt:"retry" }
+            raft_write(base,".rename",std.json.encode(intent))?
+            if step>=1 { std.sys.Fs.rename(stage,target)? }
+            if step>=2 { std.sys.Fs.remove(source)? }
+            prepare_catalog(base,.Open)?
+            assert !std.sys.Fs.exists(source)? && !std.sys.Fs.exists("$base/.rename")?
+            assert metadata(target)?.key=="new"
+            assert std.sys.Fs.read_text("$dir/.rename-receipt")?=="retry"
+            let db=catalog_db(base)?
+            provide { CatalogDB(move db,0) } {
+                assert object_size(bucket,"old")?.is_none()
+                assert object_size(bucket,"new")? == .Some(3)
+                assert number("SELECT bytes FROM usage")?==3
+                assert number("SELECT live FROM usage")?==1
+                assert number("SELECT count(*) FROM pending")?==0
+            }
+        }
+    }
+}

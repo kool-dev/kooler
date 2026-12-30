@@ -7,6 +7,7 @@ fn stream_mode(value: str) -> bool {
 }
 
 struct StreamAuth {
+    express: bool = false
     time_error: SigningTime = .Valid
     access: str = ""
     enabled: bool = false

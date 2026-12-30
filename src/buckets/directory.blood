@@ -1,0 +1,80 @@
+namespace kooler
+
+fn directory_access(access: str) -> bool {
+    access.len()==36 && access.starts_with("KDS-")
+}
+
+fn directory_config(bucket: str, fields: Vec<Element>) -> bool {
+    let parts=bucket.split("--")
+    if parts.len()!=3 || parts[0].is_empty() || parts[1].is_empty() || parts[2]!="x-s3" ||
+        bucket.contains(".") || fields.len()!=7 { return false }
+    let root="CreateBucketConfiguration"
+    value_of(fields,"$root/Location/Type")=="AvailabilityZone" &&
+        value_of(fields,"$root/Location/Name")==parts[1] &&
+        value_of(fields,"$root/Bucket/Type")=="Directory" &&
+        value_of(fields,"$root/Bucket/DataRedundancy")=="SingleAvailabilityZone"
+}
+
+// The token contains only public claims. The session signing secret depends
+// on both the current parent credential and the installation secret.
+@derive(std.Json)
+struct DirectorySession {
+    parent: str
+    bucket: str
+    generation: str
+    mode: str
+    expires: i64
+    nonce: str
+}
+
+fn directory_secret(session: DirectorySession) -> str needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let parent=principal_secret(session.parent,"")
+    if parent.is_empty() { return "" }
+    let key=std.crypto.hmac_sha256(secret_key(),"KoolerDirectorySession:1\n$parent")
+    std.enc.hex_32(std.crypto.hmac_sha256(key,std.json.encode(session)))
+}
+
+fn directory_session(access: str, req: http.Request, q: Map<str,str>) -> Option<DirectorySession>
+    needs { std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let token=req.header("x-amz-s3session-token") ?? (req.header("x-amz-security-token") ??
+        (q.get("X-Amz-S3session-Token") ?? (q.get("X-Amz-Security-Token") ?? "")))
+    if token.is_empty() || token.len()>2048 { return .None }
+    let raw=std.enc.base64_decode_vec(token,.UrlNoPad) ?? []
+    let .Some(session)=(try std.json.decode<DirectorySession>(std.text.from_utf8(raw) ?? "")).ok() else { return .None }
+    if !valid_bucket(session.bucket) || session.nonce.len()!=32 || access!="KDS-${session.nonce}" ||
+        session.expires<=std.sys.Clock.wall().ns/1000000000 || session.generation.len()!=32 ||
+        (std.sys.Fs.read_text("${root()}/${session.bucket}/.directory") ?? "")!=session.generation { return .None }
+    .Some(session)
+}
+
+fn session_request(req: http.Request, q: Map<str,str>, object: bool, mode: str) -> bool {
+    let read=req.method()==.Get || req.method()==.Head
+    if (!read && mode!="ReadWrite") || (!object && !read) || req.header("x-amz-copy-source").is_some() { return false }
+    let allowed: Vec<str> = if object { ["renameObject","uploads","uploadId","partNumber","part-number-marker","max-parts"] }
+        else { ["list-type","prefix","delimiter","max-keys","continuation-token","encoding-type","fetch-owner","start-after","marker"] }
+    for name in q.keys_view() {
+        if name.starts_with("X-Amz-") || name=="x-id" { continue }
+        if !allowed.contains(name) { return false }
+    }
+    true
+}
+
+fn create_session(req: http.Request, bucket: str, dir: str, transfer: Transfer) -> http.Response
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed } {
+    let mode=req.header("x-amz-create-session-mode") ?? "ReadWrite"
+    if mode!="ReadOnly" && mode!="ReadWrite" { return error_response(400,"InvalidArgument") }
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    if !std.sys.Fs.exists("$dir/.directory")? { return error_response(400,"InvalidBucketType") }
+    if req.header("authorization").is_none() { return error_response(403,"AccessDenied") }
+    let expires=std.sys.Clock.wall().ns/1000000000+300
+    let session=DirectorySession { parent:transfer.access.clone(),bucket:bucket.clone(),generation:std.sys.Fs.read_text("$dir/.directory")?,
+        mode:mode.clone(),expires:expires,nonce:random_id()? }
+    if session.generation.len()!=32 { fail std.sys.io(.Invalid,dir) }
+    let secret=directory_secret(session)
+    if secret.is_empty() { return error_response(403,"AccessDenied") }
+    let token=std.enc.base64_str(std.json.encode(session),.UrlNoPad)
+    let until=std.time.format_rfc3339(std.time.Timestamp { ns:expires*1000000000 })
+    let reply=xml("<CreateSessionResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Credentials><AccessKeyId>KDS-${session.nonce}</AccessKeyId><SecretAccessKey>$secret</SecretAccessKey><SessionToken>$token</SessionToken><Expiration>$until</Expiration></Credentials></CreateSessionResult>").with_header("Cache-Control","no-store")
+    if Native.encrypted()==1 { return reply.with_header("x-amz-server-side-encryption","AES256") }
+    reply
+}

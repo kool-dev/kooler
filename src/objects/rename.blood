@@ -1,0 +1,113 @@
+namespace kooler
+
+fn rename_source(req: http.Request) -> str fails { std.Malformed } {
+    let raw=req.header("x-amz-rename-source") ?? ""
+    std.text.from_utf8(std.enc.percent_decode_bytes(raw)?)?
+}
+
+@derive(std.Json)
+struct RenameIntent {
+    bucket: str
+    source: str
+    target: str
+    generation: str
+    receipt: str
+}
+
+// Standalone saves the intent only after the replacement is durable.
+// The global lock excludes both names until the catalog transaction commits.
+// HA instead commits the two paths and receipt in one Raft entry.
+fn finish_rename(base: str, intent: RenameIntent, recovering: bool = false)
+    needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let bucket=intent.bucket
+    let dir="$base/$bucket"
+    if !valid_bucket(bucket) || !std.sys.Fs.exists("$dir/.directory")? || intent.source==intent.target ||
+        intent.generation.is_empty() { fail std.sys.io(.Invalid,"rename intent") }
+    let source=object_path(dir,intent.source)
+    let target=object_path(dir,intent.target)
+    let stage="$base/.rename-data"
+    let staged=std.sys.Fs.exists(stage)?
+    let path=if staged { stage.clone() } else { target.clone() }
+    let meta=metadata(path)?
+    if meta.key!=intent.target || meta.acl_id!=intent.generation { fail std.sys.io(.Invalid,path) }
+    if recovering { verify_payload(path,meta)? }
+    if std.sys.Fs.exists(source)? && metadata(source)?.acl_id!=intent.generation { fail std.sys.io(.Invalid,source) }
+    // A rename cannot grow usage. Pending rows also drive external mirrors.
+    let _=reserve(bucket,intent.source,0)?
+    let _=reserve(bucket,intent.target,0)?
+    if staged {
+        std.sys.Fs.rename(stage,target)?
+        sync_dir(dir)?
+        sync_dir(base)?
+    }
+    if std.sys.Fs.exists(source)? { std.sys.Fs.remove(source)? }
+    raft_write(dir,".rename-receipt",intent.receipt)?
+    changed(target)?
+    changed(source)?
+    changed("$dir/.rename-receipt")?
+    Catalog.batch("BEGIN IMMEDIATE")?
+    errdefer { let _=try Catalog.batch("ROLLBACK") }
+    record(bucket,intent.source,"",0,true)?
+    record(bucket,intent.target,std.json.encode(meta),meta.size,true)?
+    let _=Catalog.run("DELETE FROM pending WHERE bucket=? AND key IN (?,?)",[value(bucket),value(intent.source),value(intent.target)])?
+    Catalog.batch("COMMIT")?
+    if Native.member()==0 {
+        std.sys.Fs.remove("$base/.rename")?
+        sync_dir(base)?
+    }
+}
+
+fn rename_object(req: http.Request, dir: str, target: str) -> http.Response
+    needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let source=rename_source(req)?
+    if source.is_empty() || source.len()>1024 || target==source || source.ends_with("/") || target.ends_with("/") {
+        return error_response(400,"InvalidRequest")
+    }
+    let token=req.header("x-amz-client-token") ?? ""
+    if token.len()>64 { return error_response(400,"InvalidArgument") }
+    for c in token.chars() { if c<33 || c>126 { return error_response(400,"InvalidArgument") } }
+    let params: Vec<str> = [source.clone(),target.clone()]
+    for prefix in ["","x-amz-rename-source-"] {
+        for name in ["if-match","if-none-match","if-modified-since","if-unmodified-since"] {
+            params.push(req.header("$prefix$name") ?? "")
+        }
+    }
+    let id=std.enc.hex_32(std.crypto.sha256(token))
+    let receipt="$id:${std.enc.hex_32(std.crypto.sha256(std.json.encode(params)))}"
+    // Keep a bounded retry history. Store hashes only, newest first.
+    let history=if token.is_empty() { "" } else { "$receipt\n" }
+    if std.sys.Fs.exists("$dir/.rename-receipt")? {
+        for last in std.sys.Fs.read_text("$dir/.rename-receipt")?.split("\n") {
+            if last.is_empty() { continue }
+            if last.len()!=129 { fail std.sys.io(.Invalid,"rename receipt") }
+            if last==receipt { return http.Response.empty(200) }
+            if last.starts_with("$id:") { return error_response(400,"IdempotentParameterMismatch") }
+            if history.len()<130*256 { history.push("$last\n") }
+        }
+    }
+    let src=object_path(dir,source)
+    let dst=object_path(dir,target)
+    if !std.sys.Fs.exists(src)? { return error_response(404,"NoSuchKey") }
+    let meta=metadata(src)?
+    if meta.key!=source || meta.version!="null" || meta.deleted || meta.acl_id.is_empty() { fail std.sys.io(.Invalid,src) }
+    if read_condition(req,meta,"x-amz-rename-source-")?!=200 { return error_response(412,"PreconditionFailed") }
+    if std.sys.Fs.exists(dst)? {
+        let old=metadata(dst)?
+        if old.key!=target { fail std.sys.io(.Invalid,dst) }
+        if read_condition(req,old,"")?!=200 { return error_response(412,"PreconditionFailed") }
+    } else if req.header("if-match").is_some() { return error_response(412,"PreconditionFailed") }
+    let base=root()
+    let stage="$base/.rename-data"
+    meta.key=target.clone()
+    if std.sys.Fs.exists(stage)? { std.sys.Fs.remove(stage)? }
+    errdefer { if !(std.sys.Fs.exists("$base/.rename") ?? true) { discard(stage) } }
+    let result=stage_generation(src,stage,mut meta,true)?
+    if result.status!=200 { discard(stage); return result }
+    let intent=RenameIntent { bucket:leaf(dir),source:source.clone(),target:target.clone(),generation:meta.acl_id.clone(),receipt:history.clone() }
+    if Native.member()==0 {
+        sync_dir(base)?
+        raft_write(base,".rename",std.json.encode(intent))?
+    }
+    finish_rename(base,intent)?
+    http.Response.empty(200)
+}

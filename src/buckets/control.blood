@@ -166,6 +166,19 @@ fn replace_metadata(dir: str, path: str, stage: str, input: Metadata, verify: bo
     needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     seal_sidecars(dir,input,stage)?
     let meta = input.clone()
+    let result=stage_generation(path,stage,mut meta,verify)?
+    if result.status!=200 { return result }
+    let current = path.ends_with(".obj")
+    if current && !reserve(leaf(dir),meta.key,meta.size)? { fail std.sys.io(.Invalid,path) }
+    std.sys.Fs.rename(stage, path)?
+    changed(path)?
+    sync_dir(std.path.parent(path) ?? dir.clone())?
+    if current { record(leaf(dir),meta.key,std.json.encode(meta),meta.size,false)? }
+    http.Response.empty(200)
+}
+
+fn stage_generation(path: str, stage: str, mut meta: Metadata, verify: bool) -> http.Response
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
     let fd = new_stage(stage,meta.kms_arn)?
     defer close_file(move fd)
@@ -185,11 +198,5 @@ fn replace_metadata(dir: str, path: str, stage: str, input: Metadata, verify: bo
     write_header(fd, header,meta.kms_arn)?
     std.sys.Fs.sync(fd, .Stable)?
     if verify || !meta.kms_arn.is_empty() { verify_payload(stage,metadata(stage)?)? }
-    let current = path.ends_with(".obj")
-    if current && !reserve(leaf(dir),meta.key,meta.size)? { fail std.sys.io(.Invalid,path) }
-    std.sys.Fs.rename(stage, path)?
-    changed(path)?
-    sync_dir(std.path.parent(path) ?? dir.clone())?
-    if current { record(leaf(dir),meta.key,header,meta.size,false)? }
     http.Response.empty(200)
 }

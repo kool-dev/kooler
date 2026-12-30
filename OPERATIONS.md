@@ -221,6 +221,73 @@ Set both `KOOLER_TLS_CERT` and
 including failed signatures and rejected bodies. Final transfer outcomes are
 outside these events.
 
+### Directory buckets
+
+On `main`, use a directory bucket when an application needs to rename
+an object atomically. The zone in `photos--use1-az1--x-s3` must match
+the creation request. The zone and `EXPRESS_ONEZONE` storage class are
+local labels. Your existing disks and replication settings determine
+where the data lives. Keep using the same Kooler endpoint.
+
+With boto3 1.45.9, create the bucket with explicit `s3v4` signing. This
+avoids an automatic session request before the bucket exists. The example
+uses the usual AWS credential environment variables:
+
+```python
+import boto3
+from botocore.config import Config
+
+bucket = "photos--use1-az1--x-s3"
+s3 = boto3.client(
+    "s3", endpoint_url="http://localhost:9000", region_name="us-east-1",
+    config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+)
+s3.create_bucket(Bucket=bucket, CreateBucketConfiguration={
+    "Location": {"Type": "AvailabilityZone", "Name": "use1-az1"},
+    "Bucket": {"Type": "Directory", "DataRedundancy": "SingleAvailabilityZone"},
+})
+print(s3.list_directory_buckets(MaxDirectoryBuckets=100)["Buckets"])
+s3.put_object(Bucket=bucket, Key="incoming/photo.jpg", Body=b"example")
+s3.rename_object(Bucket=bucket, RenameSource="incoming/photo.jpg",
+                 Key="published/photo.jpg", DestinationIfNoneMatch="*")
+```
+
+`ListBuckets` excludes directory buckets. For `ListDirectoryBuckets`,
+use the SDK's automatic `s3express` signing or pass `MaxDirectoryBuckets`
+on every page. With ordinary `s3v4` signing, a bare `GET /` means
+`ListBuckets`. The server checks `s3express:ListAllMyDirectoryBuckets`
+and filters the result by `s3:ListBucket`. Reapply `user-set` to older
+scoped keys if they need the new listing grant.
+
+For automatic sessions after creation, omit `signature_version` in the
+example client. Grant `s3express:CreateSession` on `arn:aws:s3:::<bucket>`
+to a named principal with long-lived credentials. Sessions last five
+minutes and cover one bucket. `ReadOnly` blocks writes. `ReadWrite` is
+the default and retains the parent's data permissions. Sessions cannot
+administer buckets or create more sessions. Kooler rechecks policy on
+each request. Reserve access IDs of the form `KDS-` plus 32 characters
+for session credentials. Use HTTPS outside local tests.
+
+`RenameObject` requires the session grant, `s3:GetObject` and
+`s3:DeleteObject` on the source, and `s3:PutObject` on the destination.
+URL-encode the source key. A destination can be overwritten unless you
+set a condition such as `DestinationIfNoneMatch="*"`. A failed condition
+returns 412 and leaves both keys alone. Retry with the same `ClientToken`
+and parameters. Each bucket remembers its last 256 successful tokens.
+After that, check both names before retrying.
+
+Allow space for another copy of the object. A rename holds the global
+publication lock while rewriting and checking the payload. If a standalone
+rename is interrupted and directory requests return 503, restore free space
+and restart `kooler serve`. Keep `.rename` and `.rename-data` intact.
+The server finishes the operation before accepting requests. Run
+`kooler verify` before taking a new backup. HA recovers through Raft.
+
+Directory buckets support ordinary object operations, multipart uploads,
+listings and bucket policies. Versioning, Object Lock, public ACLs,
+archive classes and most bucket configuration APIs are unavailable.
+Upgrade all voters and recovery tools before creating a directory bucket.
+
 ### Bucket acceleration
 
 On `main`, clients can save and read the S3 Transfer Acceleration setting.

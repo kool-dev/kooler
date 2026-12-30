@@ -16,6 +16,11 @@ fn default_class(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, 
 // freezes the result in the upload metadata until completion.
 fn assign_storage_class(dir: str, requested: Option<str>, mut meta: Metadata) -> bool
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if dir.ends_with("--x-s3") && std.sys.Fs.exists("$dir/.directory")? {
+        if (requested ?? "EXPRESS_ONEZONE")!="EXPRESS_ONEZONE" { return false }
+        meta.headers.insert("x-amz-storage-class","EXPRESS_ONEZONE")
+        return true
+    }
     let tier=requested ?? default_class(dir)?
     let _=meta.headers.remove("x-amz-storage-class")
     if tier=="STANDARD" { return true }

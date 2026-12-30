@@ -45,6 +45,7 @@ shareable extern service Native {
 }
 
 struct Transfer {
+    express: bool = false
     selection: Option<SelectPlan> = .None
     tail: UploadTail = UploadTail {}
     assembly: str = ""
@@ -203,7 +204,13 @@ fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Env, std.sys.Fs
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let db=catalog_db(base)?
     provide { CatalogDB(move db,0) } {
-        if setup_catalog(mode is .Track)? || mode is .Rebuild { rebuild_catalog(base)? }
+        let rebuild=setup_catalog(mode is .Track)?
+        if Native.member()==0 && std.sys.Fs.exists("$base/.rename")? {
+            let intent=std.json.decode<RenameIntent>(std.sys.Fs.read_text("$base/.rename")?)?
+            finish_rename(base,intent,true)?
+        }
+        if std.sys.Fs.exists("$base/.rename-data")? { std.sys.Fs.remove("$base/.rename-data")? }
+        if rebuild || mode is .Rebuild { rebuild_catalog(base)? }
     }
 }
 

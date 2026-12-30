@@ -20,6 +20,7 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
     let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
+    if std.sys.Fs.exists("$base/.rename")? { fail std.sys.io(.Invalid,"restart to recover rename") }
     let objects = 0u64
     let bytes = 0u64
     let buckets = 0u64
@@ -31,6 +32,11 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
         for entry in std.sys.Fs.list(folder)? {
             if verify && entry.name==".metadata" { let _=read_tables(folder)? }
             if verify && entry.name==".accelerate" { let _=acceleration_status(folder)? }
+            if verify && entry.name==".directory" {
+                if !dir.name.ends_with("--x-s3") || std.sys.Fs.read_text("$folder/.directory")?.len()!=32 {
+                    fail std.sys.io(.Invalid,folder)
+                }
+            }
             if verify && entry.name==".journal" {
                 for file in std.sys.Fs.list("$folder/.journal")? {
                     if !file.name.ends_with(".tmp") { let _=journal_row(folder,file.name)? }

@@ -105,6 +105,7 @@ fn snapshot(source: str, destination: str, restore: bool)
         let lock = std.sys.Fs.open("$src/.lock", .ReadWriteCreateNoFollow)?
         defer close_file(move lock)
         std.sys.Fs.lock(lock, .Exclusive)?
+        if std.sys.Fs.exists("$src/.rename")? { fail std.sys.io(.Invalid,"restart to recover rename") }
         if std.sys.Fs.exists("$src/.catalog.sqlite")? { let _ = compare_inventory(src, [])? }
         copy_tree(src, pending, 0)?
     }
