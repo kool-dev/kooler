@@ -373,7 +373,7 @@ and bucket routing rules before testing again.
 
 ### Bucket notifications
 
-On `main`, [route create and delete events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).
+On `main`, [route create, delete and restore completion events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).
 If delivery stops, search stderr for `notification delivery failed` and the
 source request ID. Check destination quota, free disk space and the configuring
 principal's current `s3:PutObject` permission under `events/`. Reapply the rule
@@ -1200,6 +1200,11 @@ Grant `s3:RestoreObject` on the object's ARN. Readers still need
 readers** access that generation, including public readers if enabled.
 Add `VersionId` to the restore and read requests for a particular version.
 Restoring one version leaves others unchanged.
+
+On `main`, subscribe to [`s3:ObjectRestore:Completed`](https://kool-dev.github.io/kooler/notifications/#wait-for-a-restore)
+to receive the version and its restore expiry when access begins. Extending
+an active window leaves the original event unchanged. Check `HeadObject`
+for the current expiry. Delivery is best effort.
 
 The first request returns 202 and the bytes are available immediately.
 A repeat during the window returns 200 and sets a new deadline from

@@ -37,6 +37,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Deliver `s3:ObjectRestore:Completed` on `main`. [Signed tests](tests/restore_test.py)
+  verified version IDs, expiry times, filters and request IDs across restart
+  and two encrypted leader losses with both replication modes. Extensions
+  produced no duplicate events. [QEMU](tests/power/power.py) verified an
+  Intelligent-Tiering event without expiry after failover on day 181.
 - [x] Apply [Intelligent-Tiering rules](src/objects/access_tier.blood) on `main`.
   [Encrypted QEMU tests](tests/power/power.py) ran standalone maintenance
   and HA scans with leader changes on days 60, 91 and 181. A range read

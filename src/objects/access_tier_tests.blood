@@ -29,9 +29,14 @@ test "archive eligibility follows exact idle time, class, size, tags and generat
         let next=meta.clone()
         next.acl_id="replacement"
         assert !archive_locked(dir,next)?
-        assert restore_object(bucket_request("POST","restore","<RestoreRequest><Days>1</Days></RestoreRequest>")?,dir,meta,"/stage")?.status==400
+        let transfer=Transfer { stage:"/stage",notify:true }
+        assert restore_object(bucket_request("POST","restore","<RestoreRequest><Days>1</Days></RestoreRequest>")?,dir,meta,mut transfer)?.status==400
+        assert transfer.notices.is_empty()
         assert archive_locked(dir,meta)?
-        assert restore_object(bucket_request("POST","restore","<RestoreRequest/>")?,dir,meta,"/stage")?.status==202
+        assert restore_object(bucket_request("POST","restore","<RestoreRequest/>")?,dir,meta,mut transfer)?.status==202
+        assert transfer.notices.len()==1
+        assert transfer.notices[0].restore_class=="INTELLIGENT_TIERING"
+        assert transfer.notices[0].restore_expiry.is_empty()
         assert !archive_locked(dir,meta)?
         remove_sidecars(dir,meta)?
         assert restore_record(dir,meta)?.is_none()

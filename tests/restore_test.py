@@ -8,7 +8,9 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import unquote_plus
 
+import notifications_test as events
 import visibility_test as public
 from benchmark import deployment, docker, ready
 from keys_test import command, scoped
@@ -36,7 +38,44 @@ def restore(client, item, days=1, tier="Standard", status=202):
         before,
         datetime.now(UTC).date(),
     )
-    return expiry
+    return expiry, result["ResponseMetadata"]["RequestId"]
+
+
+def subscribe(client, patterns):
+    rule = {
+        "Id": "restored",
+        "QueueArn": events.ARN + events.QUEUE,
+        "Events": patterns,
+        "Filter": {"Key": {"FilterRules": [{"Name": "suffix", "Value": ".bin"}]}},
+    }
+    client.put_bucket_notification_configuration(
+        Bucket=bucket, NotificationConfiguration={"QueueConfigurations": [rule]}
+    )
+    config = client.get_bucket_notification_configuration(Bucket=bucket)
+    assert config["QueueConfigurations"] == [rule]
+
+
+def check_events(client, expected, encrypted=False):
+    keys = events.messages(client)
+    assert len(keys) == len(expected), keys
+    for (expiry, rid), version, etag, size, storage in expected:
+        [key] = [k for k in keys if k.endswith(f"-{rid}.json")]
+        msg = client.get_object(Bucket=events.QUEUE, Key=key)
+        if encrypted:
+            assert msg["ServerSideEncryption"] == "AES256"
+        [row] = json.load(msg["Body"])["Records"]
+        assert row["eventVersion"] == "2.3"
+        assert row["eventName"] == "ObjectRestore:Completed"
+        assert row["responseElements"]["x-amz-request-id"] == rid
+        assert row["s3"]["configurationId"] == "restored"
+        assert row["s3"]["bucket"]["name"] == bucket
+        item = row["s3"]["object"]
+        assert unquote_plus(item["key"]) == obj["Key"]
+        assert item["versionId"] == version and item["size"] == size
+        assert item["eTag"] == etag.strip('"')
+        data = row["glacierEventData"]["restoreEventData"]
+        assert data["lifecycleRestoreStorageClass"] == storage
+        assert datetime.fromisoformat(data["lifecycleRestorationExpiryTime"]) == expiry
 
 
 def locked(client, item):
@@ -59,6 +98,8 @@ def locked(client, item):
 
 def prepare(client):
     client.create_bucket(Bucket=bucket)
+    client.create_bucket(Bucket=events.QUEUE)
+    subscribe(client, ["s3:ObjectRestore:Completed"])
     client.put_bucket_versioning(
         Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
     )
@@ -98,7 +139,9 @@ def prepare(client):
         Bucket=bucket,
         Policy=json.dumps({"Version": "2012-10-17", "Statement": statement}),
     )
-    expiry = restore(writer, obj, tier="Expedited")
+    completion = restore(writer, obj, tier="Expedited")
+    expiry = completion[0]
+    expected = [(completion, old["VersionId"], first["ETag"], len(DATA), "GLACIER")]
     listing = client.list_objects_v2(
         Bucket=bucket, OptionalObjectAttributes=["RestoreStatus"]
     )
@@ -115,7 +158,7 @@ def prepare(client):
     expect(
         400, "InvalidRequest", client.restore_object, **old, RestoreRequest={"Days": 0}
     )
-    assert restore(client, old, days=2, tier="Bulk", status=200) > expiry
+    assert restore(client, old, days=2, tier="Bulk", status=200)[0] > expiry
     upload = client.create_multipart_upload(**obj, StorageClass="DEEP_ARCHIVE")[
         "UploadId"
     ]
@@ -135,11 +178,14 @@ def prepare(client):
         **obj,
         RestoreRequest={"Days": 1, "GlacierJobParameters": {"Tier": "Expedited"}},
     )
-    return old, first, part, second["VersionId"]
+    check_events(client, expected)
+    return old, first, part, second["VersionId"], expected
 
 
 def recover(client, saved, encrypted=False):
-    old, first, part, version = saved
+    old, first, part, version, expected = saved
+    check_events(client, expected, encrypted)
+    subscribe(client, ["s3:ObjectRestore:*", "s3:ObjectRestore:Completed"])
     locked(client, obj)
     result = client.get_object(**old, ChecksumMode="ENABLED")
     assert (
@@ -161,7 +207,17 @@ def recover(client, saved, encrypted=False):
         Key="copy",
         RestoreRequest=DAY,
     )
-    restore(client, dict(obj, VersionId=version), tier="Bulk")
+    completion = restore(client, dict(obj, VersionId=version), tier="Bulk")
+    expected.append(
+        (completion, version, client.head_object(**obj)["ETag"], 4, "DEEP_ARCHIVE")
+    )
+    filtered = {"Bucket": bucket, "Key": "skip.txt"}
+    client.put_object(**filtered, StorageClass="GLACIER", Body=b"skip")
+    restore(client, filtered)
+    client.delete_object(
+        **filtered, VersionId=client.head_object(**filtered)["VersionId"]
+    )
+    check_events(client, expected, encrypted)
     assert client.get_part(**part)["Body"].read() == b"deep"
     assert client.get_object(**obj, Range="bytes=1-3")["Body"].read() == b"eep"
     versions = client.list_object_versions(
@@ -185,9 +241,15 @@ def standalone(root):
     data["until"] = "2000-01-01T00:00:00Z"
     record.write_text(json.dumps(data) + "\n")
     with server(str(root)) as (client, _):
+        check_events(client, saved[4])
+        subscribe(client, ["s3:ObjectRestore:*"])
         locked(client, obj)
         expect(403, "InvalidObjectState", client.get_part, **saved[2])
-        restore(client, obj)
+        completion = restore(client, obj)
+        saved[4].append(
+            (completion, saved[3], client.head_object(**obj)["ETag"], 4, "DEEP_ARCHIVE")
+        )
+        check_events(client, saved[4])
         public.start(client)
         client.put_object(
             **public.OBJ, Body=DATA, ACL="public-read", StorageClass="GLACIER"
@@ -227,11 +289,12 @@ def standalone(root):
             check=True,
         )
     with server(str(root), **settings) as (client, _):
+        check_events(client, saved[4], True)
         assert client.get_object(**obj)["Body"].read() == b"deep"
         assert client.head_object(**public.OBJ)["StorageClass"] == "DEEP_ARCHIVE"
         locked(client, public.OBJ)
     print(
-        "Archives: restart, expiry, public reads, identical replacement, lifecycle and encryption migration passed"
+        "Archives: completion events across restart, expiry, public reads, identical replacement, lifecycle and encryption migration passed"
     )
 
 
@@ -258,6 +321,7 @@ def ha(root):
         docker("kill", nodes[successor])
         ready(clients[leader].meta.endpoint_url)
         assert clients[leader].get_part(**saved[2])["Body"].read() == b"deep"
+        check_events(clients[leader], saved[4], True)
         expect(
             404,
             "NoSuchVersion",
@@ -266,7 +330,7 @@ def ha(root):
             RestoreRequest=DAY,
         )
     print(
-        "Archives: encrypted version restore, multipart access and deletion survived two leader losses"
+        "Archives: encrypted restores, completion events, multipart access and deletion survived two leader losses"
     )
 
 

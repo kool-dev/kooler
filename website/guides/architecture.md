@@ -253,6 +253,10 @@ and permanent deletion removes it.
 On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses
 the S3 request handler, so writing an event never triggers another event.
+A [restore](src/objects/restore.blood) queues a completion notice only
+when it opens access to an archived version. HA commits the access change
+before writing the event. Leader loss between commits can leave the version
+readable without an event. Restores leave the object metadata journal alone.
 
 On `main`, [bucket request metrics](OPERATIONS.md#bucket-request-metrics)
 store rules in `.metrics` alongside other bucket settings. Raft and backups

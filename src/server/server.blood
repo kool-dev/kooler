@@ -553,7 +553,8 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     }
     // Configuration changes own the global lock exclusively. Recheck after
     // the upgrade and allow independent journal files to publish in parallel.
-    let report=capture && std.sys.Fs.exists("${root()}/$bucket/.metadata")?
+    // A restore changes access to a generation, not the object journal.
+    let report=capture && !params.contains("restore") && std.sys.Fs.exists("${root()}/$bucket/.metadata")?
     transfer.notify=report || subscribed
     let acquired = if profile { millis() } else { 0u64 }
     let bucket_hash = std.enc.hex_32(std.crypto.sha256(bucket))

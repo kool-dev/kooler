@@ -45,10 +45,25 @@ with one or more events:
 | --- | --- |
 | `s3:ObjectCreated:*` | `Put`, `Post`, `Copy`, `CompleteMultipartUpload` |
 | `s3:ObjectRemoved:*` | `Delete`, `DeleteMarkerCreated` |
+| `s3:ObjectRestore:*` | `Completed` |
 
 To select one event, replace the star with its name, for example
 `s3:ObjectCreated:Copy`. Multipart uploads produce a record at completion.
 Sending individual parts or retrying the same completed upload adds no record.
+
+## Wait for a restore
+
+On `main`, add `s3:ObjectRestore:Completed` to `Events` to hear when an
+archived version becomes readable. `s3:ObjectRestore:*` currently matches
+only completion. Selecting both produces one record. A failed request or
+an extension of an active restore window produces none.
+
+Completion records use event version `2.3`. For `GLACIER` and `DEEP_ARCHIVE`,
+read `glacierEventData.restoreEventData.lifecycleRestoreStorageClass` and
+`lifecycleRestorationExpiryTime` under the same `restoreEventData` object.
+Intelligent-Tiering restores have no expiry and omit `glacierEventData`.
+If a worker processes an old event, check `HeadObject` for that version
+before downloading. Its restore window may have closed.
 
 ## Read an event
 

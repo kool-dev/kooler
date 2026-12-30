@@ -15,6 +15,15 @@ struct Notice {
     version: str = ""
     size: u64 = 0
     etag: str = ""
+    restore_expiry: str = ""
+    restore_class: str = ""
+}
+
+fn restored_notice(mut transfer: Transfer, meta: Metadata, expiry: str) {
+    if !transfer.notify { return }
+    transfer.notices.push(Notice { name:"ObjectRestore:Completed",key:meta.key.clone(),
+        version:if meta.version=="null" { "" } else { meta.version.clone() },
+        size:meta.size,etag:meta.etag.replace("\"",""),restore_class:storage_class(meta),restore_expiry:expiry.clone() })
 }
 
 fn created_notice(mut transfer: Transfer, kind: str, meta: Metadata, saved: http.Response) {
@@ -34,7 +43,7 @@ fn notification_rule(fields: Vec<Element>) -> Subscription fails { std.Malformed
         let path = field.name
         let text = field.value
         if path=="$base/Event" {
-            if rule.events.contains(text) || rule.events.len()>=8 { fail std.Malformed { at:0 } }
+            if rule.events.contains(text) || rule.events.len()>=10 { fail std.Malformed { at:0 } }
             rule.events.push(text.clone())
         } else if path=="$filter/Name" {
             if !name.is_empty() || (text!="prefix" && text!="suffix") { fail std.Malformed { at:0 } }
@@ -119,7 +128,8 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
         return http.Response.empty(200)
     }
     let supported: Vec<str>=["s3:ObjectCreated:*","s3:ObjectCreated:Put","s3:ObjectCreated:Copy","s3:ObjectCreated:Post",
-        "s3:ObjectCreated:CompleteMultipartUpload","s3:ObjectRemoved:*","s3:ObjectRemoved:Delete","s3:ObjectRemoved:DeleteMarkerCreated"]
+        "s3:ObjectCreated:CompleteMultipartUpload","s3:ObjectRemoved:*","s3:ObjectRemoved:Delete","s3:ObjectRemoved:DeleteMarkerCreated",
+        "s3:ObjectRestore:*","s3:ObjectRestore:Completed"]
     for event in rule.events { if !supported.contains(event) { return error_response(501,"NotImplemented") } }
     let _ = filter_text(rule.prefix)?
     let _ = filter_text(rule.suffix)?
@@ -155,7 +165,13 @@ fn deliver_notifications(event: LogEvent, notices: Vec<Notice>, stage: str, rese
         obj.push("}")
         let bucket="{\"name\":\"${event.bucket}\",\"arn\":\"arn:aws:s3:::${event.bucket}\"}"
         let s3="{\"s3SchemaVersion\":\"1.0\",\"configurationId\":${std.json.encode(rule.id)},\"bucket\":$bucket,\"object\":$obj}"
-        records.push("{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-east-1\",\"eventTime\":\"${event.stamp}\",\"eventName\":\"${item.name}\",\"responseElements\":{\"x-amz-request-id\":\"${event.id}\"},\"s3\":$s3}")
+        let version=if item.restore_class.is_empty() { "2.1" } else { "2.3" }
+        let extra=""
+        if !item.restore_expiry.is_empty() {
+            let data="{\"lifecycleRestorationExpiryTime\":${std.json.encode(item.restore_expiry)},\"lifecycleRestoreStorageClass\":${std.json.encode(item.restore_class)}}"
+            extra=",\"glacierEventData\":{\"restoreEventData\":$data}"
+        }
+        records.push("{\"eventVersion\":\"$version\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-east-1\",\"eventTime\":\"${event.stamp}\",\"eventName\":\"${item.name}\",\"responseElements\":{\"x-amz-request-id\":\"${event.id}\"},\"s3\":$s3$extra}")
     }
     if records.is_empty() { return true }
     deliver_record(event,rule.dest,"{\"Records\":[${std.text.join(records,",")}]}",stage,reserve,"application/json")?

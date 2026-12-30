@@ -87,7 +87,7 @@ priv fn restore_days(body: [u8], deep: bool, intelligent: bool = false) -> i64 f
     days.to_i64()
 }
 
-fn restore_object(req: http.Request, dir: str, meta: Metadata, stage: str)
+fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Transfer)
     -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if monitored(meta) {
@@ -96,7 +96,8 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, stage: str)
         if (try restore_days(req.body_bytes(),tier=="DEEP_ARCHIVE_ACCESS",true)).is_err() {
             return error_response(400,"InvalidRequest")
         }
-        save_access(dir,meta,std.time.format_rfc3339(std.sys.Clock.wall()),"",stage)?
+        save_access(dir,meta,std.time.format_rfc3339(std.sys.Clock.wall()),"",transfer.stage)?
+        restored_notice(mut transfer,meta,"")
         return http.Response.empty(202)
     }
     if !archive_class(meta) { return error_response(403,"InvalidObjectState") }
@@ -112,6 +113,7 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, stage: str)
         modified:std.time.format_rfc3339(now),etag:meta.etag.clone(),until:expiry,
         sha256:std.enc.hex_32(std.crypto.sha256("")),headers:Map.new<str,str>() }
     record.headers.insert("x-amz-storage-class",storage_class(meta))
-    store_sidecar(dir,".restores",record,stage)?
+    store_sidecar(dir,".restores",record,transfer.stage)?
+    if previous==0 { restored_notice(mut transfer,meta,record.until) }
     http.Response.empty(if previous==0 { 202u16 } else { 200u16 })
 }

@@ -557,6 +557,7 @@ def main():
 
 def aged_tiering(first=False):
     bucket = "tiering-test"
+    queue = "tiering-events"
     body = os.urandom(131072)
     cold = {"Bucket": bucket, "Key": "photos/cold"}
     warm = {**cold, "Key": "photos/warm"}
@@ -590,6 +591,18 @@ def aged_tiering(first=False):
             command(vm, "start", i)
         for s3 in (client(ready(3)), client(ready())):
             s3.create_bucket(Bucket=bucket)
+            s3.create_bucket(Bucket=queue)
+            s3.put_bucket_notification_configuration(
+                Bucket=bucket,
+                NotificationConfiguration={
+                    "QueueConfigurations": [
+                        {
+                            "QueueArn": f"arn:kooler:sqs:us-east-1:local:{queue}",
+                            "Events": ["s3:ObjectRestore:*"],
+                        }
+                    ]
+                },
+            )
             s3.put_bucket_versioning(
                 Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
             )
@@ -677,6 +690,21 @@ def aged_tiering(first=False):
                 for s3 in (single, client(successor)):
                     assert status(s3, cold) is None
                     assert s3.get_object(**cold)["Body"].read() == body
+                    [event] = s3.list_objects_v2(Bucket=queue, Prefix="events/")[
+                        "Contents"
+                    ]
+                    msg = s3.get_object(Bucket=queue, Key=event["Key"])
+                    assert msg["ServerSideEncryption"] == "AES256"
+                    [record] = json.load(msg["Body"])["Records"]
+                    assert record["eventName"] == "ObjectRestore:Completed"
+                    assert "glacierEventData" not in record
+                    assert (
+                        record["s3"]["object"]["versionId"]
+                        == s3.head_object(**cold)["VersionId"]
+                    )
+                print(
+                    "Intelligent-Tiering completion events survived failover without an expiry"
+                )
             print(
                 f"Encrypted standalone and HA tiering day {days}: store-{leader} -> store-{successor} passed"
             )

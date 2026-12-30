@@ -22,20 +22,26 @@ test "restore expires at midnight and cannot transfer across a generation or cla
         std.sys.Fs.make_dir_all(dir)?
         let meta=Metadata { key:"a",acl_id:"first",size:3,media:"text/plain",etag:"same",modified:"",headers:Map.new<str,str>() }
         let request=bucket_request("POST","restore","<RestoreRequest><Days>1</Days></RestoreRequest>")?
-        assert restore_object(request,dir,meta,"/stage")?.status==403
+        let transfer=Transfer { stage:"/stage",notify:true }
+        assert restore_object(request,dir,meta,mut transfer)?.status==403
+        assert transfer.notices.is_empty()
         meta.headers.insert("x-amz-storage-class","GLACIER_IR")
         assert !archive_locked(dir,meta)?
         meta.headers.insert("x-amz-storage-class","GLACIER")
         assert archive_locked(dir,meta)?
-        assert restore_object(request,dir,meta,"/stage")?.status==202
+        assert restore_object(request,dir,meta,mut transfer)?.status==202
+        assert transfer.notices.len()==1
+        assert transfer.notices[0].restore_class=="GLACIER"
+        assert transfer.notices[0].version.is_empty()
         assert !archive_locked(dir,meta)?
         let end=172800000000000i64
         assert restore_expiry(dir,meta,end-1)?==end
         assert restore_expiry(dir,meta,end)?==0
         assert restore_expiry(dir,meta,end+1)?==0
-        assert restore_object(request,dir,meta,"/stage")?.status==200
+        assert restore_object(request,dir,meta,mut transfer)?.status==200
         let bad=bucket_request("POST","restore","<RestoreRequest><Days>0</Days></RestoreRequest>")?
-        assert restore_object(bad,dir,meta,"/stage")?.status==400
+        assert restore_object(bad,dir,meta,mut transfer)?.status==400
+        assert transfer.notices.len()==1
         assert restore_expiry(dir,meta,0)?==end
         let other=meta.clone()
         other.acl_id="second"
