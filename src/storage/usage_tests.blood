@@ -1,0 +1,28 @@
+namespace kooler
+
+test "legacy usage migration counts zero-byte objects and survives replacement and deletion" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db=catalog_db(tmp.path())?
+        provide { CatalogDB(move db,0) } {
+            Catalog.batch("CREATE TABLE usage(bucket TEXT PRIMARY KEY,bytes INTEGER NOT NULL);
+CREATE TABLE objects(bucket TEXT,key TEXT,meta TEXT NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(bucket,key)) WITHOUT ROWID;
+INSERT INTO usage VALUES('one',4),('two',0),('empty',0);
+INSERT INTO objects VALUES('one','a','body',4),('one','b','body',0),('two','a','body',0);
+PRAGMA user_version=1")?
+            assert !setup_catalog(false)?
+            assert !setup_catalog(false)?
+            assert number("SELECT live FROM usage WHERE bucket='one'")?==2
+            assert number("SELECT live FROM usage WHERE bucket='two'")?==1
+            assert number("SELECT live FROM usage WHERE bucket='empty'")?==0
+            assert reserve("one","b",2)?
+            record("one","b","body",2,false)?
+            assert number("SELECT live FROM usage WHERE bucket='one'")?==2
+            assert reserve("one","a",0)?
+            record("one","a","",0,false)?
+            assert number("SELECT bytes FROM usage WHERE bucket='one'")?==2
+            assert number("SELECT live FROM usage WHERE bucket='one'")?==1
+        }
+    }
+}

@@ -103,6 +103,14 @@ preserve the rules. Each worker replaces its own counter file under
 counts for the current rule generations. These files stay out of backups
 and Raft, so a new leader starts with fresh counters.
 
+On `main`, [storage gauges](OPERATIONS.md#storage-usage) use the local
+SQLite catalog. Each voter updates counts and quota bytes in the same
+transaction as the current object listing. The first upgrade counts
+existing rows once. Scrapes read one usage row per populated bucket
+without opening object files. With bucket labels enabled, Kooler also
+lists bucket directories to report empty buckets. In HA the leader
+checks quorum under the shared publication lock before reading usage.
+
 ### How much memory does that take?
 
 The server works through a large PUT in chunks. The operating system

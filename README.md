@@ -67,6 +67,8 @@ aws s3 cp s3://example/hello.txt -
 See the [client guide](https://kool-dev.github.io/kooler/clients/) for presigned URLs,
 [configuration](https://kool-dev.github.io/kooler/configuration/) for server settings,
 and [operations](https://kool-dev.github.io/kooler/operations/) for backups and recovery.
+On `main`, [monitor storage in Prometheus and Grafana](OPERATIONS.md#storage-usage)
+with optional per-bucket usage and quota panels.
 
 ## License
 

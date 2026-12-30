@@ -29,7 +29,57 @@
       "id": 3, "title": "Keys awaiting replication", "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "${prom}"},
       "gridPos": {"x": 12, "y": 9, "w": 12, "h": 8},
-      "targets": [{"refId": "A", "expr": "kooler_replication_pending", "legendFormat": "{{instance}}"}]
+      "targets": [
+        {"refId": "A", "expr": "kooler_replication_pending", "legendFormat": "{{instance}} standalone"},
+        {"refId": "B", "expr": "kooler_ha_replication_pending", "legendFormat": "{{instance}} HA external"}
+      ]
+    },
+    {
+      "id": 4, "title": "Live object storage", "type": "timeseries",
+      "description": "Current object payloads only. Excludes archived versions, unfinished parts and storage overhead.",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 0, "y": 17, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}},
+      "targets": [{"refId": "A", "expr": "kooler_storage_live_bytes", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 5, "title": "Live objects", "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 12, "y": 17, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}},
+      "targets": [{"refId": "A", "expr": "kooler_storage_live_objects", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 6, "title": "Filesystem space above upload reserve", "type": "timeseries",
+      "description": "In HA this follows the leader. Monitor each PVC separately for follower capacity.",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 0, "y": 25, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "bytes"}},
+      "targets": [{"refId": "A", "expr": "kooler_storage_available_bytes - kooler_storage_min_free_bytes", "legendFormat": "{{instance}}"}]
+    },
+    {
+      "id": 7, "title": "Largest buckets by live bytes", "type": "timeseries",
+      "description": "Set KOOLER_METRICS_BUCKETS=1 on the server to expose bucket names.",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 12, "y": 25, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}},
+      "targets": [{"refId": "A", "expr": "topk(10, kooler_bucket_live_bytes)", "legendFormat": "{{instance}} / {{bucket}}"}]
+    },
+    {
+      "id": 8, "title": "Bucket quota used", "type": "timeseries",
+      "description": "Requires bucket labels and a positive KOOLER_BUCKET_QUOTA.",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 0, "y": 33, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0}},
+      "targets": [{"refId": "A", "expr": "100 * kooler_bucket_live_bytes / ignoring(bucket) group_left() (kooler_bucket_quota_bytes > 0)", "legendFormat": "{{instance}} / {{bucket}}"}]
+    },
+    {
+      "id": 9, "title": "Largest buckets by live objects", "type": "timeseries",
+      "description": "Requires KOOLER_METRICS_BUCKETS=1. Includes zero-byte objects.",
+      "datasource": {"type": "prometheus", "uid": "${prom}"},
+      "gridPos": {"x": 12, "y": 33, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "decimals": 0}},
+      "targets": [{"refId": "A", "expr": "topk(10, kooler_bucket_live_objects)", "legendFormat": "{{instance}} / {{bucket}}"}]
     }
   ]
 }

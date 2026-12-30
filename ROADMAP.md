@@ -174,6 +174,12 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 3. Lightweight Blood implementation
 
+- [x] Export [Prometheus storage gauges](OPERATIONS.md#storage-usage) on
+  `main`. Standalone tests covered empty objects, overwrites, archived
+  versions, incomplete parts and restart. KinD verified live bytes across
+  leader loss and refused a minority scrape during a 30-second partition.
+  A catalog from `b891eb2` migrated with five live objects across three
+  buckets. All 12 dashboard PromQL expressions parsed.
 - [x] Upgrade `main` to Blood 0.0.27 and pin all seven dependencies.
   Use service defaults for catalog queries and `std.sys.Random` for IDs
   and election timing. All 50 Blood tests passed in debug and release

@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -688,6 +689,7 @@ def disk_full():
         )
         body = os.urandom(3 * 1024 * 1024)
         initial = client.put_object(**item, Body=body)["VersionId"]
+        metrics.usage(client, secret, item["Bucket"], len(body), 1)
         cut = state(leader)["commit"]
         # Header and encryption overhead leave less than 5 MiB for staging.
         access_block.expect(
@@ -703,6 +705,7 @@ def disk_full():
     ):
         ready(client, leader)
         check_history(client, item, {initial: body, saved: b"recovered"})
+        metrics.usage(client, secret, item["Bucket"], len(b"recovered"), 1)
     print(
         "HA disk full: overwrite refused, both acknowledged versions survived leader loss",
         flush=True,
@@ -726,6 +729,12 @@ def sustained_partition():
     with connect(isolated) as minority, connect(other) as majority, partition(isolated):
         cut = state(isolated)["commit"]
         successor = ready(majority, isolated)
+        try:
+            metrics.scrape(minority, secret)
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 503
+        else:
+            raise AssertionError("isolated voter exported storage usage")
         end = time.monotonic() + 30
         while time.monotonic() < end:
             access_block.expect(
@@ -743,6 +752,7 @@ def sustained_partition():
         assert len(acknowledged) >= 10
         assert state(isolated)["commit"] == cut
         check_history(majority, item, acknowledged)
+        metrics.scrape(majority, secret)
         committed = state(successor)["commit"]
     wait_for_copy(
         lambda: state(isolated)["commit"] >= committed,
@@ -1268,6 +1278,7 @@ with tempfile.TemporaryDirectory() as tmp:
             f"--from-literal=KOOLER_WEBSITE={site.ENDPOINT}",
             f"--from-literal=KOOLER_HA_PEERS={external}",
             f"--from-literal=KOOLER_METRICS_TOKEN={secret}",
+            "--from-literal=KOOLER_METRICS_BUCKETS=1",
             f"--from-literal=KOOLER_SECRET_KEY={secret}",
         )
         run(

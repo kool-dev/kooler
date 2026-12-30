@@ -524,7 +524,7 @@ Use a local ReadWriteOnce volume for a single node or a replicated CSI block
 volume with ReadWriteOncePod to restart on another node. Each release runs one
 writer. Enable `replication` (optional S3 mirror, independent of CSI) or
 `maintenance` to add the respective worker. Keep the service internal and
-terminate TLS upstream. Import `deploy/grafana.json` with a Prometheus source.
+terminate TLS upstream.
 
 ## Exposure and monitoring
 
@@ -555,6 +555,51 @@ and `kooler_io_errors_total`, readiness, free space and inodes. Broken pipes
 and connection resets are counted in `kooler_client_disconnects_total`.
 `kooler_received_bytes_total` includes
 control request bodies. `kooler_sent_object_bytes_total` counts file downloads.
+
+### Storage usage
+
+On `main`, the authenticated Prometheus endpoint reports the following
+gauges. Import the [Grafana dashboard](https://github.com/kool-dev/kooler/blob/main/deploy/grafana.json)
+and select your Prometheus data source.
+
+| Gauge | Meaning |
+| --- | --- |
+| `kooler_storage_live_bytes` | Sum of current object payload sizes across all buckets |
+| `kooler_storage_live_objects` | Current objects, including zero-byte objects |
+| `kooler_storage_available_bytes` | Filesystem space available to the serving process, before the upload reserve |
+| `kooler_storage_min_free_bytes` | Upload reserve set by `KOOLER_MIN_FREE_BYTES` |
+| `kooler_bucket_quota_bytes` | Limit applied to each bucket by `KOOLER_BUCKET_QUOTA`; zero means unlimited |
+| `kooler_bucket_live_bytes{bucket="example"}` | Current payload bytes in one bucket, opt-in |
+| `kooler_bucket_live_objects{bucket="example"}` | Current objects in one bucket, opt-in |
+
+Set `KOOLER_METRICS_BUCKETS=1` to add two series per bucket, including
+empty buckets. This exposes bucket names to anyone who can read the
+scrape or dashboard. Keep the token and raw metrics private. For a
+managed service, attach a stable deployment label to the scrape target
+and map buckets to customer accounts in your control plane. Restrict
+customer queries there. A dashboard filter alone cannot enforce access.
+
+Scrape **one stable endpoint per HA cluster**. All routes forward to the
+leader. Summing three routes would triple the usage. A leader without
+quorum refuses the scrape. Alert on `up == 0` for the Kooler job and
+monitor free space and inodes on every volume independently. For example,
+this query finds buckets using more than 90% of their configured quota:
+
+```promql
+kooler_bucket_live_bytes / ignoring(bucket) group_left() (kooler_bucket_quota_bytes > 0) > 0.9
+```
+
+Overwriting a key replaces its contribution to live usage. A delete
+marker hides the current object. Archived versions, incomplete parts,
+encryption overhead, indexes and Raft data still consume disk space.
+Scrapes can miss short-lived objects and changes during outages. Use
+these gauges for monitoring; invoice calculations need a separate,
+durable usage history and explicit rules for those other storage costs.
+
+The first start on an older catalog counts its current objects once.
+Allow time for that migration on each voter. Older binaries do not
+maintain the new counts. Avoid switching a migrated volume back to an
+older writer.
 
 ### Bucket request metrics
 

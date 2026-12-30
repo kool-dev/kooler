@@ -1,6 +1,7 @@
 """SigV4 bucket metrics rules and local Prometheus counters."""
 
 import tempfile
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -41,19 +42,87 @@ def remove(client, bucket):
     )
 
 
-def counts(client, bucket, token):
+def scrape(client, token):
     req = urllib.request.Request(
         client.meta.endpoint_url + "/.kooler/metrics",
         headers={"Authorization": "Bearer " + token},
     )
     with urllib.request.urlopen(req, timeout=10) as response:
-        lines = response.read().decode().splitlines()
+        return response.read().decode().splitlines()
+
+
+def usage(client, token, bucket, size, objects):
+    lines = scrape(client, token)
+    for name, value in (("bytes", size), ("objects", objects)):
+        prefix = f'kooler_bucket_live_{name}{{bucket="{bucket}"}} '
+        assert [line for line in lines if line.startswith(prefix)] == [
+            prefix + str(value)
+        ]
+    return lines
+
+
+def counts(client, bucket, token):
+    lines = scrape(client, token)
     prefix = f'kooler_bucket_requests_total{{bucket="{bucket}",id="'
     return {
         line[len(prefix) :].split('"')[0]: int(line.split()[-1])
         for line in lines
         if line.startswith(prefix)
     }
+
+
+def storage():
+    settings = {
+        "KOOLER_METRICS_TOKEN": "scrape",
+        "KOOLER_BUCKET_QUOTA": "100",
+        "KOOLER_MIN_FREE_BYTES": "512",
+    }
+    bucket = "tenant-assets"
+    item = {"Bucket": bucket, "Key": "private-customer-key"}
+    with tempfile.TemporaryDirectory() as root:
+        with server(root, **settings) as (s3, _):
+            s3.create_bucket(Bucket=bucket)
+            s3.put_bucket_versioning(
+                Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+            )
+            s3.put_object(**item, Body=b"original")
+            lines = scrape(s3, "scrape")
+            assert "kooler_storage_live_objects 1" in lines
+            assert "kooler_storage_live_bytes 8" in lines
+            assert not any(bucket in line for line in lines)
+            try:
+                scrape(s3, "wrong")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 403
+            else:
+                raise AssertionError("invalid metrics token accepted")
+        settings["KOOLER_METRICS_BUCKETS"] = "1"
+        with server(root, **settings) as (s3, _):
+            s3.create_bucket(Bucket="empty-tenant")
+            usage(s3, "scrape", "empty-tenant", 0, 0)
+            s3.put_object(**item, Body=b"new")
+            s3.put_object(Bucket=bucket, Key="zero", Body=b"")
+            upload = s3.create_multipart_upload(**item)["UploadId"]
+            s3.upload_part(**item, UploadId=upload, PartNumber=1, Body=b"incomplete")
+            lines = usage(s3, "scrape", bucket, 3, 2)
+            assert "kooler_storage_live_bytes 3" in lines
+            assert "kooler_storage_live_objects 2" in lines
+            assert "kooler_bucket_quota_bytes 100" in lines
+            assert "kooler_storage_min_free_bytes 512" in lines
+            assert not any(item["Key"] in line or upload in line for line in lines)
+            assert any(
+                line.startswith("kooler_storage_available_bytes ")
+                and int(line.split()[1]) > 0
+                for line in lines
+            )
+            s3.delete_bucket(Bucket="empty-tenant")
+            marker = s3.delete_object(**item)["VersionId"]
+            lines = usage(s3, "scrape", bucket, 0, 1)
+            assert not any("empty-tenant" in line for line in lines)
+            s3.delete_object(**item, VersionId=marker)
+        with server(root, **settings) as (s3, _):
+            usage(s3, "scrape", bucket, 3, 2)
+    print("Prometheus storage, quota, empty objects, versions and restart passed")
 
 
 def standalone():
@@ -150,4 +219,5 @@ def standalone():
 
 
 if __name__ == "__main__":
+    storage()
     standalone()

@@ -82,10 +82,19 @@ fn setup_catalog(track: bool) -> bool needs { Catalog } fails { std.sys.IoError 
     Catalog.batch("PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS objects(bucket TEXT,key TEXT,meta TEXT NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(bucket,key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pending(bucket TEXT,key TEXT,growth INTEGER NOT NULL,PRIMARY KEY(bucket,key)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS usage(bucket TEXT PRIMARY KEY,bytes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS usage(bucket TEXT PRIMARY KEY,bytes INTEGER NOT NULL,live INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,bucket TEXT,key TEXT,UNIQUE(bucket,key));
 CREATE TABLE IF NOT EXISTS receipts(bucket TEXT,key TEXT,peer TEXT,PRIMARY KEY(bucket,key,peer)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY);")?
+    // Backfill existing catalogs once. Keep the schema and counts atomic if
+    // a voter stops during upgrade. No object scan on a Prometheus scrape.
+    if Catalog.query("PRAGMA table_info(usage)")?.len()==2 {
+        Catalog.batch("BEGIN IMMEDIATE")?
+        errdefer { let _=try Catalog.batch("ROLLBACK") }
+        Catalog.batch("ALTER TABLE usage ADD COLUMN live INTEGER NOT NULL DEFAULT 0;
+UPDATE usage SET live=(SELECT count(*) FROM objects WHERE objects.bucket=usage.bucket);
+COMMIT")?
+    }
     if track || number("SELECT EXISTS(SELECT 1 FROM destinations) OR EXISTS(SELECT 1 FROM queue) OR EXISTS(SELECT 1 FROM receipts)")?!=0 { enable_tracking()? }
     number("PRAGMA user_version")?==0 || number("SELECT EXISTS(SELECT 1 FROM pending)")?!=0
 }
@@ -98,11 +107,17 @@ fn finish_rebuild() needs { Catalog } fails { std.sys.IoError } {
     Catalog.batch("DELETE FROM pending; PRAGMA user_version=1; COMMIT")?
 }
 
+@derive(Copy)
+struct BucketUsage {
+    bytes: u64 = 0
+    live: u64 = 0
+}
+
 // Only for a fresh HA working tree. Checkpoints contain each path once,
 // so a duplicate is an error and no replaced size needs to be read.
 struct SnapshotRows {
     params: Vec<bsqlite.OwnedVal> = []
-    usage: Map<str,u64> = Map.new<str,u64>()
+    usage: Map<str,BucketUsage> = Map.new<str,BucketUsage>()
     count: u64 = 0
 }
 
@@ -113,10 +128,10 @@ fn flush_snapshot(mut rows: SnapshotRows) needs { Catalog } fails { std.sys.IoEr
     let _=Catalog.run(sql,rows.params)?
     rows.params.clear()
     for bucket in rows.usage.keys_view() {
-        let bytes=rows.usage.get(bucket) ?? 0
-        let _=Catalog.run("INSERT INTO usage(bucket,bytes) VALUES(?,?) ON CONFLICT(bucket) DO UPDATE SET bytes=bytes+excluded.bytes",[value(bucket),.Int(bytes.to_i64())])?
+        let used=rows.usage.get(bucket) ?? BucketUsage {}
+        adjust_usage(bucket,used.bytes.to_i64(),used.live.to_i64())?
     }
-    rows.usage=Map.new<str,u64>()
+    rows.usage=Map.new<str,BucketUsage>()
 }
 
 fn snapshot_row(mut rows: SnapshotRows,bucket: str,key: str,body: str,size: u64)
@@ -125,8 +140,10 @@ fn snapshot_row(mut rows: SnapshotRows,bucket: str,key: str,body: str,size: u64)
     rows.params.push(value(key))
     rows.params.push(value(body))
     rows.params.push(.Int(size.to_i64()))
-    let used=rows.usage.get(bucket) ?? 0
-    rows.usage.insert(bucket.clone(),used+size)
+    let used=rows.usage.get(bucket) ?? BucketUsage {}
+    used.bytes+=size
+    used.live+=1
+    rows.usage.insert(bucket.clone(),used)
     rows.count+=1
     if rows.count%32==0 { flush_snapshot(mut rows)? }
     // Bound WAL growth. Until finish_rebuild, user_version remains zero
@@ -140,7 +157,7 @@ fn reserve(bucket: str,key: str,size: u64) -> bool needs { Catalog } fails { std
     Catalog.batch("BEGIN IMMEDIATE")?
     let done=false
     defer { if !done { let _=try Catalog.batch("ROLLBACK") } }
-    let delta=size.to_i64()-object_size(bucket,key)?
+    let delta=size.to_i64()-(object_size(bucket,key)? ?? 0)
     let _=Catalog.run("INSERT OR REPLACE INTO pending(bucket,key,growth) VALUES(?,?,?)",[value(bucket),value(key),.Int(if delta>0 { delta } else { 0 })])?
     if Catalog.limit()>0 && size>0 {
         let used=number("SELECT coalesce(sum(bytes),0) FROM usage WHERE bucket=?",[value(bucket)])?+
@@ -152,18 +169,24 @@ fn reserve(bucket: str,key: str,size: u64) -> bool needs { Catalog } fails { std
     true
 }
 
-fn object_size(bucket: str,key: str) -> i64 needs { Catalog } fails { std.sys.IoError } {
+fn object_size(bucket: str,key: str) -> Option<i64> needs { Catalog } fails { std.sys.IoError } {
     let rows=Catalog.query("SELECT size FROM objects WHERE bucket=? AND key=?",[value(bucket),value(key)])?
-    if rows.is_empty() { return 0 }
-    if rows.cell(0,0) is .Some(.Int(n)) { return n }
+    if rows.is_empty() { return .None }
+    if rows.cell(0,0) is .Some(.Int(n)) { return .Some(n) }
     fail std.sys.io(.Invalid,"invalid object size")
+}
+
+fn adjust_usage(bucket: str,bytes: i64,live: i64) needs { Catalog } fails { std.sys.IoError } {
+    let _=Catalog.run("INSERT INTO usage(bucket,bytes,live) VALUES(?,?,?) ON CONFLICT(bucket) DO UPDATE SET bytes=bytes+excluded.bytes,live=live+excluded.live",[value(bucket),.Int(bytes),.Int(live)])?
 }
 
 fn record(bucket: str,key: str,meta: str,size: u64,rebuilding: bool) needs { Catalog } fails { std.sys.IoError } {
     if !rebuilding { Catalog.batch("BEGIN IMMEDIATE")? }
     errdefer { if !rebuilding { let _=try Catalog.batch("ROLLBACK") } }
-    let delta=size.to_i64()-object_size(bucket,key)?
-    let _=Catalog.run("INSERT INTO usage(bucket,bytes) VALUES(?,?) ON CONFLICT(bucket) DO UPDATE SET bytes=bytes+excluded.bytes",[value(bucket),.Int(delta)])?
+    let previous=object_size(bucket,key)?
+    let live=if meta.is_empty() { 0i64 } else { 1i64 }
+    let old_live=if previous.is_some() { 1i64 } else { 0i64 }
+    adjust_usage(bucket,size.to_i64()-(previous ?? 0),live-old_live)?
     if meta.is_empty() {
         let _=Catalog.run("DELETE FROM objects WHERE bucket=? AND key=?",[value(bucket),value(key)])?
     } else {
@@ -238,6 +261,7 @@ test "partial HA snapshot stays invalid across chunk commits and reopen" {
             snapshot_row(mut rows,"a","tail","body",3)?
             flush_snapshot(mut rows)?
             assert number("SELECT bytes FROM usage WHERE bucket='a'")?==8195
+            assert number("SELECT live FROM usage WHERE bucket='a'")?==4097
             assert number("SELECT bytes FROM usage WHERE bucket='b'")?==8192
             // Leave the tail uncommitted, as on an interrupted rebuild.
         }
@@ -253,6 +277,7 @@ test "partial HA snapshot stays invalid across chunk commits and reopen" {
             assert !setup_catalog(false)?
             assert number("SELECT count(*) FROM objects")?==1
             assert number("SELECT bytes FROM usage")?==7
+            assert number("SELECT live FROM usage")?==1
         }
     }
 }

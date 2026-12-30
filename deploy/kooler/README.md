@@ -203,6 +203,21 @@ leave `replication: false`. The leader starts one extra process, so set
 `workers` to 127 or fewer. Before changing routes or restoring a backup,
 review [pending deliveries](https://kool-dev.github.io/kooler/operations/#external-copies-from-ha).
 
+### Prometheus storage metrics
+
+On `main`, add a random `KOOLER_METRICS_TOKEN` to the Secret named by
+`existingSecret`. To expose bucket names and counts, also set
+`KOOLER_METRICS_BUCKETS` to `"1"`. Restart the pods one at a time to
+pick up Secret changes. Give Prometheus a separate Secret containing
+only the token. Never mount the S3 administrator credentials into Prometheus.
+
+For release `storage` in namespace `storage`, use the single target
+`storage.storage.svc:9000` with path `/.kooler/metrics` and bearer
+authentication. In HA, requests reach the current leader. Monitor each
+PVC separately with `kubelet_volume_stats_available_bytes` where the
+storage driver supports it. See [storage usage](../../OPERATIONS.md#storage-usage)
+for the Grafana dashboard, quota query and accounting limits.
+
 ### HA lifecycle cleanup
 
 The chart and binary on `main` support automatic expiration and storage

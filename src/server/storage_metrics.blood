@@ -1,0 +1,50 @@
+namespace kooler
+
+// One catalog snapshot covers every bucket. Keep the namespace stable
+// while adding empty buckets and fence a former leader before reading.
+fn storage_metrics() -> str
+    needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let base=root()
+    let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.Shared)?
+    if Native.member()!=0 && (std.sys.Fs.exists("$base/.changes")? || !barrier("check")) {
+        fail std.sys.io(.Invalid,"metrics quorum")
+    }
+    let details=std.sys.Env.var("KOOLER_METRICS_BUCKETS")==.Some("1")
+    let buckets=Map.new<str,BucketUsage>()
+    let total=BucketUsage {}
+    let rows=Catalog.query("SELECT bucket,bytes,live FROM usage WHERE bytes<>0 OR live<>0")?
+    for row in rows.rows {
+        let .Int(bytes)=row.vals[1] else { fail std.sys.io(.Invalid,"usage bytes") }
+        let .Int(live)=row.vals[2] else { fail std.sys.io(.Invalid,"usage count") }
+        if live<=0 || bytes<0 { fail std.sys.io(.Invalid,"catalog usage") }
+        total.bytes+=bytes.to_u64()
+        total.live+=live.to_u64()
+        if details {
+            buckets.insert(column(row,0)?,BucketUsage { bytes:bytes.to_u64(),live:live.to_u64() })
+        }
+    }
+    let free=Native.free(lock.borrow().raw_fd())
+    let reserve=std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0") ?? 0
+    let out="# TYPE kooler_storage_live_bytes gauge\nkooler_storage_live_bytes ${total.bytes}\n"
+    out.push("# TYPE kooler_storage_live_objects gauge\nkooler_storage_live_objects ${total.live}\n")
+    out.push("# TYPE kooler_storage_available_bytes gauge\nkooler_storage_available_bytes $free\n")
+    out.push("# TYPE kooler_storage_min_free_bytes gauge\nkooler_storage_min_free_bytes $reserve\n")
+    out.push("# TYPE kooler_bucket_quota_bytes gauge\nkooler_bucket_quota_bytes ${Catalog.limit()}\n")
+    if details {
+        let sizes="# TYPE kooler_bucket_live_bytes gauge\n"
+        let counts="# TYPE kooler_bucket_live_objects gauge\n"
+        for entry in std.sys.Fs.list(base)? {
+            let bucket=entry.name
+            if entry.kind!=.Dir || !valid_bucket(bucket) || !std.sys.Fs.exists("$base/$bucket/.created")? { continue }
+            let usage=buckets.get(bucket) ?? BucketUsage {}
+            sizes.push("kooler_bucket_live_bytes{bucket=\"$bucket\"} ${usage.bytes}\n")
+            counts.push("kooler_bucket_live_objects{bucket=\"$bucket\"} ${usage.live}\n")
+        }
+        out.push(sizes)
+        out.push(counts)
+    }
+    move out
+}
