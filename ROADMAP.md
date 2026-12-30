@@ -86,7 +86,13 @@ tag identifies a build; production readiness requires the checks below.
   leader failures in each HA transfer mode. libtorrent 2.1.3 verified
   eight sizes from 1 to 524,305 bytes. A concurrent overwrite finished
   while a 64 MiB + 15 byte torrent request still read the original file.
-- [ ] Object Lambda (`WriteGetObjectResponse`) remains unavailable.
+- [x] Add [local Object Lambda responses](OPERATIONS.md#return-a-transformed-object)
+  on `main`. [Signed tests](tests/object_response_test.py) covered wrong
+  signing scope, interrupted uploads, bad checksums, two concurrent writers,
+  credential isolation, restart and two encrypted HA leader losses with
+  both replication modes. A 64 MiB encrypted round trip matched SHA-256
+  with 12,412 KiB peak worker RSS. All 119 operations in the pinned SDK
+  model now have a handler. The matrix still lists partial implementations.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
   defaults and lifecycle validation into [direct Blood tests](src/buckets/bucket_controls_tests.blood).

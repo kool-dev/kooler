@@ -74,7 +74,7 @@ fn copy_tree(from_dir: str, to_dir: str, depth: u64, cluster_copy: bool = false)
             if entry.name != ".sse-key-id" && !(cluster_copy && entry.name==".checkpoint") { continue }
             if entry.kind != .File { fail std.sys.io(.Invalid,src) }
         }
-        if !cluster_copy && (entry.name.starts_with("upload-") || entry.name.ends_with(".partial")) { continue }
+        if !cluster_copy && (entry.name==".responses" || entry.name.starts_with("upload-") || entry.name.ends_with(".partial")) { continue }
         if entry.kind == .Dir {
             copy_tree(src, dest, depth+1,cluster_copy)?
         } else if entry.kind == .File {

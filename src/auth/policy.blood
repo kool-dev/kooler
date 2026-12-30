@@ -93,7 +93,7 @@ fn bucket_rules(data: str, bucket: str, access: str, tags: Map<str,str> = Map.ne
         let actions = policy_strings(row.get("Action") ?? .Null)?
         for action in actions {
             if !std.text.ascii_lower_str(action).starts_with("s3:") && action != "*" &&
-                action!="s3express:CreateSession" { fail std.Malformed { at: 0 } }
+                action!="s3express:CreateSession" && action!="s3-object-lambda:WriteGetObjectResponse" { fail std.Malformed { at: 0 } }
         }
         // Classify the whole document even when this connection does not
         // match the statement's transport condition.
@@ -196,7 +196,7 @@ fn effective_policy(access: str, bucket: str) -> EffectivePolicy
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let rules = Vec.new<Statement>()
     if access == access_key() {
-        rules.push(Statement { Effect: "Allow", Action: ["s3:*","s3express:*"], Resource: ["*"] })
+        rules.push(Statement { Effect: "Allow", Action: ["s3:*","s3express:*","s3-object-lambda:WriteGetObjectResponse"], Resource: ["*"] })
     } else {
         let found = false
         for user in identities()? {

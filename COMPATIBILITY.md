@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates BitTorrent metainfo, directory buckets, bucket acceleration settings, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates local Object Lambda responses, BitTorrent metainfo, directory buckets, bucket acceleration settings, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -154,7 +154,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | UpdateBucketMetadataInventoryTableConfiguration | Partial | Enables or disables an on-demand report of versions and delete markers. |
 | UpdateBucketMetadataJournalTableConfiguration | Partial | Changes local retention. Physical cleanup requires maintenance or HA expiry scans. |
 | UpdateObjectEncryption | Partial | [Local key rotation](OPERATIONS.md#change-an-object-encryption-key) by KMS key ARN for an encrypted current or named version. Rewrites and verifies the generation. No AWS KMS, Bucket Keys or envelope rewrap. |
-| WriteGetObjectResponse | No | Object Lambda |
+| WriteGetObjectResponse | Partial | [Local signed handoff](OPERATIONS.md#return-a-transformed-object) with a single-use token, 64 MiB maximum and selected response headers and statuses. Requires an external worker. No AWS Lambda invocation or access points. |
 
 ## Regression coverage and open cases
 

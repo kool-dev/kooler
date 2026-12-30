@@ -38,7 +38,7 @@ fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.S
     let point = BackupPoint { generation:state.generation.clone(),term:reply.term,commit:reply.commit }
     for name in paths.keys_view() {
         // Restores require fresh credentials, including scoped access keys.
-        if name==".users.json" { continue }
+        if name==".users.json" || name.contains("/.responses/") { continue }
         let path = "$dir/$name"
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/data/.backup-pin")?
         let src = paths.get(name) ?? ""

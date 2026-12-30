@@ -136,7 +136,7 @@ priv fn add_local(mut state: HardState, noop: bool, profile: bool = false, chunk
                 let dest = "/data/.raft/tmp/${entry.files.len()}"
                 // Payload generations are immutable. Copy the small mutable
                 // control files, pin payloads without a second local write.
-                if name.ends_with(".obj") || name.ends_with(".ver") || name.contains("/upload-") {
+                if name.ends_with(".obj") || name.ends_with(".ver") || name.contains("/upload-") || name.contains("/.responses/") {
                     if Native.link(path,dest) != 1 { fail std.sys.io(.Invalid,path) }
                 } else { let _ = std.sys.Fs.copy_file_with(path,dest,std.sys.CopyOptions {})? }
                 let fd = std.sys.Fs.open(dest,.ReadNonBlockNoFollow)?

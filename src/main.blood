@@ -88,8 +88,30 @@ fn parse_query(raw: str) -> Map<str, str> fails { std.Malformed } {
 
 fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, str>, mut transfer: Transfer) -> http.Response
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if transfer.callback {
+        if std.sys.Fs.exists("$base/.fenced")? { return error_response(503,"ServiceUnavailable") }
+        return write_object_response(req,transfer)?
+    }
     let path = request_path(req)?
     let method = req.method()
+    if params.lookup("kooler-response") is .Some(route) {
+        let wait=params.contains("wait")
+        if (wait && (method!=.Get || (std.num.parse_u64(params.get("wait") ?? "") ?? 11)>10)) ||
+            params.len()!=(if wait { 2 } else { 1 }) || !req.body_bytes().is_empty() || req.header("authorization").is_none() ||
+            req.header("range").is_some() || req.header("x-amz-copy-source").is_some() ||
+            (method!=.Post && method!=.Get) || (method==.Post && !route.is_empty()) ||
+            (method==.Get && !response_route(route)) { return error_response(400,"InvalidRequest") }
+        let end=path.find_from("/",1) ?? path.len()
+        if !path.starts_with("/") || end+1>=path.len() { return error_response(400,"InvalidRequest") }
+        if !allowed_request(transfer.access,req,params) { return error_response(403,"AccessDenied") }
+        let dir="$base/${path[1..end]}"
+        if std.sys.Fs.exists("$dir/.directory")? { return error_response(400,"InvalidRequest") }
+        if method==.Post && std.sys.Fs.exists("$base/.fenced")? { return error_response(503,"ServiceUnavailable") }
+        let secret=request_secret(transfer.access,req,params)
+        if secret.is_empty() { return error_response(403,"AccessDenied") }
+        let reader=std.enc.hex_32(std.crypto.hmac_sha256(secret,"KoolerResponse:1\n${transfer.access}"))
+        return object_response(dir,path[end+1..path.len()].clone(),route,mut transfer,reader)?
+    }
     let torrent=params.contains("torrent")
     if torrent {
         if method!=.Get || path=="/" || params.lookup("torrent")!=.Some("") ||
@@ -476,7 +498,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             .with_header("X-Kooler-Delete",if permits(rules,"s3:DeleteObject",object) { "true" } else { "false" })
     }
     if method == .Delete {
-        let settings: Vec<str> = [".created",".directory",".rename-receipt",".versioning",".object-lock",".tags",".abac",".accelerate",".lifecycle",".acls",".annotations",".restores",".metadata",".journal",
+        let settings: Vec<str> = [".created",".responses",".directory",".rename-receipt",".versioning",".object-lock",".tags",".abac",".accelerate",".lifecycle",".acls",".annotations",".restores",".metadata",".journal",
             ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics",".tiering",".inventory",".analytics"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }

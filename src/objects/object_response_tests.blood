@@ -1,0 +1,56 @@
+namespace kooler
+
+test "object response routes and expiry reject malformed, future and stale tickets" {
+    let id=std.text.repeat("a",32)
+    assert response_route(id)
+    for bad in ["","null","../$id",std.text.repeat("A",32),std.text.repeat("g",32),"$id/other"] {
+        assert !response_route(bad)
+    }
+    let ticket=ResponseTicket { route:id.clone(),reader:"reader",token_hash:"hash",expires:400 }
+    assert !response_live(ticket,99)
+    assert response_live(ticket,100)
+    assert response_live(ticket,399)
+    assert !response_live(ticket,400) && !response_live(ticket,401)
+}
+
+test "response cleanup removes expired state and preserves a live ticket" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        let dir="/photos"
+        std.sys.Fs.make_dir_all("$dir/.responses")?
+        for (id,expires) in [(std.text.repeat("a",32),0i64),(std.text.repeat("b",32),300i64)] {
+            let ticket=ResponseTicket { route:id.clone(),reader:"reader",token_hash:"hash",expires }
+            let meta=Metadata { key:"key",size:0,etag:"",media:"application/octet-stream",modified:"date",
+                completion:std.json.encode(ticket),headers:Map.new<str,str>(),sha256:std.enc.hex_32(std.crypto.sha256("")) }
+            close_file(new_stage("/stage")?)
+            assert save_response(dir,"/stage",mut meta,ticket)?.status==200
+            assert read_response(dir,id)?.0.key=="key"
+        }
+        assert prune_responses(dir)?
+        assert !prune_responses(dir)?
+        assert std.sys.Fs.list("$dir/.responses")?.len()==1
+        let (_,current)=read_response(dir,std.text.repeat("b",32))?
+        assert current.expires==300
+    }
+}
+
+test "issuing a response requires both the custom grant and object read access" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        std.sys.Fs.make_dir_all("/store/photos")?
+        let q=parse_query("kooler-response")?
+        for read in [true,false] {
+            for create in [true,false] {
+                let actions=Vec.new<str>()
+                if read { actions.push("s3:GetObject") }
+                if create { actions.push("s3:CreateObjectResponse") }
+                let rule=Statement { Effect:"Allow",Action:actions,Resource:["arn:aws:s3:::photos/item"] }
+                let users: Vec<Identity>=[Identity { access:"app",secret:"local",Statement:[rule] }]
+                std.sys.write_text("/store/.users.json",std.json.encode(users))?
+                assert allowed_request("app",note_request("POST","kooler-response")?,q)==(read && create)
+                assert allowed_request("app",note_request("GET","kooler-response")?,q)==read
+                assert !allowed_request("app",note_request("PUT","kooler-response")?,q)
+            }
+        }
+    }
+}

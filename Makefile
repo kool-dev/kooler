@@ -20,6 +20,7 @@ test: build
 	uv run --with boto3==1.45.9 python tests/acceleration_test.py
 	uv run --with boto3==1.45.9 python tests/directory_test.py
 	uv run --with boto3==1.45.9 python tests/torrent_test.py
+	uv run --with boto3==1.45.9 python tests/object_response_test.py
 	uv run --with boto3 python tests/buckets_test.py
 	uv run --with boto3 python tests/get_part_test.py
 	uv run --with boto3 --with awscrt python tests/checksum_test.py

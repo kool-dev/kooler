@@ -675,6 +675,98 @@ restore access to a previously public file whose grant you revoked.
 For rollback, restore a complete pre-upgrade backup to fresh storage and
 review public access before serving traffic.
 
+### Return a transformed object
+
+On `main`, an application can ask a worker to return a transformed
+response for the current object. For example, a worker could redact
+columns from a report. Kooler accepts the SDK's `WriteGetObjectResponse`
+call. Your application starts the job and delivers the route and token
+to the worker. Kooler has no AWS Lambda runtime or access points.
+
+Use HTTPS and separate credentials for the reader and worker. Grant the
+following actions on the source object ARN, such as
+`arn:aws:s3:::example/reports/item`:
+
+- The reader needs `s3:GetObject` and the local `s3:CreateObjectResponse`
+  grant. Ordinary read keys lack the second grant.
+- The worker needs `s3-object-lambda:WriteGetObjectResponse`. This grant
+  alone gives no access to the source bytes. If the worker must read the
+  source directly, grant `s3:GetObject` separately.
+
+The reader signs two local requests with the `s3` service scope. This
+example uses boto3 1.45.9, the usual AWS credential environment variables
+and an existing `example/reports/item` object:
+
+```python
+import base64, hashlib, json
+from urllib.request import Request, urlopen
+import boto3
+from botocore.auth import S3SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.config import Config
+
+endpoint = "http://localhost:9000"
+reader = boto3.Session()
+
+def handoff(method, route=""):
+    url = endpoint + "/example/reports/item?kooler-response=" + route
+    request = AWSRequest(method, url, data=b"")
+    creds = reader.get_credentials().get_frozen_credentials()
+    S3SigV4Auth(creds, "s3", "us-east-1").add_auth(request)
+    return urlopen(Request(url, headers=dict(request.headers), method=method),
+                   timeout=30)
+
+with handoff("POST") as response:
+    job = json.load(response)
+
+# Send job privately to the worker. In this local example the same
+# administrator credentials perform both roles.
+worker = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1",
+                      config=Config(inject_host_prefix=False))
+data = b"redacted report\n"
+worker.write_get_object_response(
+    RequestRoute=job["RequestRoute"], RequestToken=job["RequestToken"],
+    Body=data, StatusCode=200, ContentType="text/plain",
+    ChecksumSHA256=base64.b64encode(hashlib.sha256(data).digest()).decode(),
+)
+with handoff("GET", job["RequestRoute"]) as response:
+    assert response.status == 200
+    print(response.read().decode())
+```
+
+Keep the token out of logs and URLs. `inject_host_prefix=False` sends
+the signed `POST /WriteGetObjectResponse` to your existing host. The
+SDK signs it with the `s3-object-lambda` service scope. Provide a signed
+SHA-256 payload digest or the `ChecksumSHA256` argument above. Kooler
+also checks any supplied CRC32, CRC32C, CRC64NVME or SHA-1 checksum.
+
+The initiating credential can read the result until `Expires` (Unix
+seconds), five minutes after creation. A pending GET returns 202 with
+`Retry-After: 1`. To wait up to ten seconds, append `&wait=10` before
+signing the GET. Each waiting GET occupies a worker. Leave capacity for
+callbacks or use the default immediate GET. Replacing or deleting the
+source invalidates access. Restore archives before use. Directory
+buckets, byte ranges and historical versions are unavailable.
+
+For status 200 the worker can forward content type, disposition, encoding,
+language, ETag, last-modified time, user metadata and the checksums above.
+For 400, 403, 404, 500 or 503, send `ErrorCode`, an optional `ErrorMessage`
+and an empty body. Unsupported forwarded headers return 400.
+
+**Recovery:** An interrupted upload or failed checksum leaves the token
+available until expiry. After a lost acknowledgement, GET the route first.
+A successful callback consumes the token even when forwarding an error.
+Concurrent or repeated submissions return 403. Standalone restarts and
+HA failover preserve both pending and completed requests. Backups exclude
+them. After restoring a backup, open a new request.
+
+Each bucket allows 32 pending or completed requests, up to 64 MiB each.
+A full bucket returns `429 SlowDown` on new requests. Allow up to 2 GiB
+per bucket plus staging, headers and HA log space. These temporary files
+are outside the live object quota. Expiry blocks reads immediately.
+New requests, standalone maintenance and HA expiry scans remove expired
+files. The original object and its listing stay unchanged.
+
 ### Download a torrent file
 
 On `main`, `GetObjectTorrent` returns a trackerless BitTorrent v1 file.

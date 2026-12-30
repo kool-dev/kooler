@@ -42,6 +42,12 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                     if !file.name.ends_with(".tmp") { let _=journal_row(folder,file.name)? }
                 }
             }
+            if verify && entry.name==".responses" {
+                for file in std.sys.Fs.list("$folder/.responses")? {
+                    let (meta,_)=read_response(folder,file.name)?
+                    verify_payload("$folder/.responses/${file.name}",meta)?
+                }
+            }
             if verify && entry.name==".annotations" {
                 for generation in std.sys.Fs.list("$folder/.annotations")? {
                     let notes="$folder/.annotations/${generation.name}"

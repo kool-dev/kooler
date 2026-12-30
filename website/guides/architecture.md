@@ -33,6 +33,23 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
+On `main`, [transformed responses](OPERATIONS.md#return-a-transformed-object)
+use `.responses/<route>` inside a bucket. The initial record binds a
+random route and the hash of a 256-bit token to the reader credential,
+source generation and expiry. A signed callback must match the record
+and have permission on the source key. The worker checks these conditions
+before accepting a body and again under the publication lock.
+
+The server streams the body into a private stage using the store's
+encryption settings. It checks the supplied digests and reads the stage
+back before publication. One atomic rename replaces the pending record
+with the response and removes the token hash. The first successful
+writer wins. HA commits that replacement through Raft. A GET pins the
+file, releases the locks, verifies its SHA-256 and streams the body.
+Clients receive no partial callback data while the writer is uploading.
+The response never enters the listing index, external mirror queue or
+backups. As with objects, encryption leaves header metadata readable.
+
 On `main`, [GetObjectTorrent](OPERATIONS.md#download-a-torrent-file)
 pins the current generation under the same locks as GET. The worker
 releases the locks before reading up to 64 KiB at a time. It checks the
