@@ -23,6 +23,28 @@ and end, or failure of the voters to converge. Only use results from a
 successful run. `make` also prints build messages; `--output` saves just
 the settings and measurements.
 
+## HA worker memory
+
+On `main`, each HA worker pool loads its peer TLS configuration once
+before forking and asks Linux to disable transparent huge pages for
+that pool. Six rounds on one Docker host rotated the order of three
+builds. Each trial used four workers per pool, four client threads and
+20 requests per operation at 1 MiB and 16 MiB. All 18 clusters converged
+at commit 44. Each result below is the median of six trials at 16 MiB.
+
+| Build | PUT peak anonymous MiB | PUT p95 ms | PUT MiB/s | GET MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| C gateway (`06397ea`) | 52.66 | 504.76 | 141.15 | 1,270.38 |
+| Blood gateway (`21005b4`) | 70.32 | 483.73 | 144.72 | 1,270.34 |
+| Blood gateway with shared TLS configuration and smaller pages (`main`) | 49.98 | 546.53 | 133.25 | 1,204.55 |
+
+Peak anonymous memory includes all three voters. The host's transparent
+huge page policy was `always`. During PUTs, median peak `anon_thp` across
+the cluster fell from 30 MiB on `21005b4` to 14 MiB on `main`. This is
+part of the anonymous memory total. Savings will vary with kernel policy
+and page availability. The new build used less memory and uploaded more
+slowly than `21005b4` in every round.
+
 ## HA recovery with one million keys
 
 On `main`, run the [recovery benchmark](../tests/recovery_bench.py) on a

@@ -246,8 +246,7 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env
     defer { let _ = try std.sys.Net.close(move listener) }
     std.sys.Net.set_nonblocking(listener,true)?
     Native.signals()
-    let slot = Native.workers(count.to_i32(),listener.borrow().raw_fd(),5)
-    if slot<0 { fail std.sys.io(.Invalid,"gateway worker") }
+    let slot = start_workers(count.to_i32(),listener,5)?
     if slot==count.to_i32() { return }
     while Native.stopping()==0 {
         if Native.readable(listener.borrow().raw_fd(),200)<=0 { continue }
