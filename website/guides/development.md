@@ -23,12 +23,14 @@ from the [release checklist](ROADMAP.md#1-release-verification).
 
 Blood handles S3 requests, Raft messages, file transfers between voters
 and [signed replication and repair requests](transport.blood).
+The [Blood socket code](sockets.blood) resolves names, opens connections
+and relays signed S3 requests to the leader.
 The `bsqlite` package reads and writes each local catalog. Four C files
 remain in the executable:
 
 | File | What it handles |
 | --- | --- |
-| [channel.c](channel.c) | Child processes, monotonic time, DNS and sockets, OpenSSL mutual TLS between voters, outbound TLS verification and the gateway relay |
+| [channel.c](channel.c) | Child processes, monotonic time, socket options, mirror I/O, OpenSSL mutual TLS between voters and outbound TLS verification |
 | [native.c](native.c) | Worker supervision, signals, socket timeouts, shared counters, hard links, free space, file permissions, random IDs and incremental OpenSSL MD5 for ETags |
 | [storage_crypto.c](storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
 | [tls.c](tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |

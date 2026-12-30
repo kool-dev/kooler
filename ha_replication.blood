@@ -62,7 +62,7 @@ fn stage_copies() -> bool needs { std.sys.Fs, std.sys.Env, Native }
     true
 }
 
-fn publish_changes() -> bool needs { std.sys.Fs, std.sys.Env, Native } {
+fn publish_changes() -> bool needs { std.sys.Fs, std.sys.Env, Native, std.sys.Net, std.sys.Dns } {
     if !(stage_copies() ?? false) { return false }
     barrier("publish")
 }
@@ -70,7 +70,7 @@ fn publish_changes() -> bool needs { std.sys.Fs, std.sys.Env, Native } {
 // Pin the committed generation under the same lock as GET, then release it
 // before network I/O. A stale completion cannot clear a newer generation.
 fn send_pending(peer: Peer, hash: str) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base=root()
     let dir="$base/${peer.source}"
     let path="$dir/.outbox/$hash"
@@ -114,7 +114,7 @@ fn send_pending(peer: Peer, hash: str) -> bool
     true
 }
 
-fn ha_sender(peers: Vec<Peer>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native } {
+fn ha_sender(peers: Vec<Peer>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns } {
     std.sys.Stdio.eprintln("Kooler: HA external sender started term=${epoch()}")
     while Native.stopping()==0 {
         let failures=0u64

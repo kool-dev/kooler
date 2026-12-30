@@ -47,7 +47,7 @@ fn destinations(ha: bool = false) -> Vec<Peer> needs { std.sys.Env } fails { std
 // This is a single-writer acknowledgement policy. A failed quorum returns an
 // ambiguous 503 after local commit. The persistent queue still retries it.
 fn acknowledge(bucket: str, key: str) -> bool
-    needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     let quorum = std.num.parse_u64(std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1") ?? 0
     if quorum == 1 { return true }
     let peers = destinations() ?? []
@@ -88,7 +88,7 @@ fn selected_rule(peer: Peer, change: Change) -> Option<ReplicaRule>
     selected
 }
 
-fn send_change(peer: Peer, change: Change) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+fn send_change(peer: Peer, change: Change) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError } {
     let markers=true
     if !peer.source.is_empty() {
@@ -108,7 +108,7 @@ fn send_change(peer: Peer, change: Change) -> bool needs { Catalog, Native, std.
     true
 }
 
-fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !valid_bucket(change.bucket) || change.key.is_empty() { return false }
     let path = object_path("${root()}/${change.bucket}", change.key)
@@ -135,7 +135,7 @@ fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, N
 }
 
 fn send_payload(peer: Peer, file: std.os.Fd, meta: Metadata, remote: str, target: str, scoped: bool) -> bool
-    needs { Native, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     let physical = std.sys.Fs.size(file)?
     if physical < overhead(meta) { return false }
     let len = physical - overhead(meta)
@@ -161,7 +161,7 @@ fn send_payload(peer: Peer, file: std.os.Fd, meta: Metadata, remote: str, target
     false
 }
 
-fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
     let peers = destinations()?
@@ -173,7 +173,7 @@ fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock,
     provide { CatalogDB(move db,0) } { send_queue(base,peers,once)? }
 }
 
-fn send_queue(base: str,peers: Vec<Peer>,once: bool) needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+fn send_queue(base: str,peers: Vec<Peer>,once: bool) needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError } {
     let targets = Vec.new<str>()
     for peer in peers {

@@ -4,16 +4,17 @@ fn epoch() -> u64 needs { std.sys.Env } {
     std.num.parse_u64(std.sys.Env.var("KOOLER_EPOCH") ?? "0") ?? 0
 }
 
-fn barrier(op: str) -> bool needs { Native, std.sys.Env } {
+fn barrier(op: str) -> bool needs { Native, std.sys.Env, std.sys.Net, std.sys.Dns } {
     let term = epoch()
-    if term == 0 || Native.dial("127.0.0.1",9001,120000,1)!=1 { return false }
-    defer Native.hangup(1)
+    if term==0 { return false }
+    let .Some(fd)=(try open_channel("127.0.0.1",9001,1,120000)).ok() else { return false }
+    defer close_channel(move fd,1)
     if !send_message(1,std.json.encode(Rpc { op: op.clone(),term })) { return false }
     let reply = std.json.decode<Answer>(message(1)) ?? Answer { term:0 }
     reply.ok && reply.term == term
 }
 
-fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if req.id != 3 { return accept_rpc(mut voter,req)? }
     let no = Answer { term:voter.disk.term }
@@ -37,7 +38,7 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
     Answer { term:voter.disk.term,ok:true,base:voter.disk.base,commit:voter.disk.commit }
 }
 
-fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ElectionTransport }
+fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ElectionTransport, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let now = Native.millis()
     if voter.disk.learner { return }
@@ -95,7 +96,7 @@ fn survivor(state: HardState, id: u64, generation: str, previous: str, peer: str
         !generation.starts_with("$id-") && !state.peer.is_empty() && state.peer!=peer
 }
 
-fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
+fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let bootstrap = std.sys.Env.var("KOOLER_BOOTSTRAP")==.Some("1")
     let plan = std.sys.Env.var("KOOLER_REPLACEMENT") ?? ""
@@ -182,7 +183,7 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
     disk
 }
 
-fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, ElectionTransport }
+fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, ElectionTransport, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let group = std.sys.Env.var("KOOLER_GROUP") ?? ""
     let _ = site_endpoint()?
@@ -227,7 +228,8 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         if Native.readable(listener.borrow().raw_fd(),40)<=0 { continue }
         let .Some(conn) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move conn) }
-        if Native.incoming(conn.borrow().raw_fd())!=1 { continue }
+        let raw=conn.borrow().raw_fd()
+        if Native.timeout(raw,1500)!=1 || Native.handshake(raw,0)!=1 { continue }
         defer Native.hangup(0)
         let .Some(req) = (try std.json.decode<Rpc>(message(0))).ok() else { continue }
         let reply = serve_command(mut voter,req)?
@@ -236,7 +238,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     Native.reap(voter.backend)
 }
 
-fn gateway() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock }
+fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed } {
     let count = std.num.parse_u64(std.sys.Env.var("KOOLER_WORKERS") ?? "4") ?? 0
     if count==0 || count>128 { fail std.Malformed { at:0 } }
@@ -253,14 +255,16 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Clock
         defer { let _ = try std.sys.Net.close(move peer) }
         Native.timeouts(peer.borrow().raw_fd())
         let host = std.sys.Fs.read_text("/data/.raft/route") ?? ""
-        if !host.is_empty() && Native.dial(host,9002,120000,1)==1 {
-            Native.relay(peer.borrow().raw_fd())
-            Native.hangup(1)
-        } else {
-            let buf = std.bytes.Bytes.new()
-            if (std.sys.Net.recv_upto(peer,mut buf,65536) ?? 0) > 0 {
-                if (try send_reply(peer,error_response(503,"ServiceUnavailable"),false)).is_err() { continue }
+        if !host.is_empty() {
+            if (try open_channel(host,9002,1,120000)).ok() is .Some(leader) {
+                defer close_channel(move leader,1)
+                relay(peer,leader) ?? ()
+                continue
             }
+        }
+        let buf = std.bytes.Bytes.new()
+        if (std.sys.Net.recv_upto(peer,mut buf,65536) ?? 0) > 0 {
+            send_reply(peer,error_response(503,"ServiceUnavailable"),false) ?? ()
         }
     }
 }

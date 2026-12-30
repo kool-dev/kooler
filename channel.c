@@ -2,12 +2,9 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <netdb.h>
 #include <netinet/tcp.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -79,7 +76,6 @@ void ko_reap(int pid) {
 static SSL_CTX *ctx;
 // Slot zero accepts the command; each scoped outbound task owns one slot.
 static SSL *channels[3];
-static int sockets[3] = {-1, -1, -1};
 int ko_member(void) { return getenv("KOOLER_EPOCH") != NULL; }
 SSL_CTX *ko_peer_context(void) {
     if (ctx)
@@ -98,10 +94,10 @@ SSL_CTX *ko_peer_context(void) {
     ctx = c;
     return c;
 }
-static void timeout(int fd, int ms) {
+int ko_timeout(int fd, int ms) {
     struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    return !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) &&
+           !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 }
 void ko_hangup(int slot) {
     if (channels[slot]) {
@@ -109,61 +105,22 @@ void ko_hangup(int slot) {
         SSL_free(channels[slot]);
         channels[slot] = NULL;
     }
-    if (sockets[slot] >= 0)
-        close(sockets[slot]);
-    sockets[slot] = -1;
 }
-static int handshake(int fd, int outbound, int ms) {
+// SSL_set_fd borrows the descriptor; the Blood caller owns it throughout.
+int ko_handshake(int fd, int outbound) {
+    if (outbound < 0 || outbound > 2 || channels[outbound]) return 0;
     SSL_CTX *c = ko_peer_context();
     SSL *s = c ? SSL_new(c) : NULL;
     ERR_clear_error();
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &(int){1}, sizeof(int));
-    timeout(fd, ms > 1500 ? 1500 : ms);
     if (!s || !SSL_set_fd(s, fd) || !SSL_set1_host(s, "kooler-peer") ||
         (outbound ? SSL_connect(s) : SSL_accept(s)) != 1 ||
         X509_cmp(SSL_get0_peer_certificate(s), SSL_CTX_get0_certificate(c))) {
         SSL_free(s);
-        close(fd);
         return 0;
     }
     channels[outbound] = s;
-    sockets[outbound] = fd;
-    timeout(fd, ms);
     return 1;
-}
-int ko_incoming(int fd) {
-    int copy = dup(fd);
-    return copy >= 0 && handshake(copy, 0, 1500);
-}
-static int dial_tcp(const char *name, int port, int ms, int family) {
-    struct addrinfo hints = {.ai_family = family, .ai_socktype = SOCK_STREAM}, *res;
-    char service[16];
-    snprintf(service, sizeof service, "%d", port);
-    if (getaddrinfo(name, service, &hints, &res))
-        return -1;
-    int fd = -1;
-    uint64_t end = ko_millis() + ms;
-    for (struct addrinfo *a = res; a; a = a->ai_next) {
-        uint64_t now = ko_millis();
-        if (now >= end) break;
-        fd = socket(a->ai_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (fd < 0) continue;
-        timeout(fd, end - now);
-        if (!connect(fd, a->ai_addr, a->ai_addrlen)) break;
-        close(fd);
-        fd = -1;
-    }
-    freeaddrinfo(res);
-    return fd;
-}
-int ko_dial(const char *host, size_t len, int port, int ms, int slot) {
-    if (slot < 1 || slot > 2 || channels[slot])
-        return 0;
-    char *name = strndup(host, len);
-    if (!name) return 0;
-    int fd = dial_tcp(name, port, ms > 400 ? 400 : ms, AF_INET);
-    free(name);
-    return fd >= 0 && handshake(fd, slot, ms);
 }
 static int exact(SSL *s, void *buf, size_t n, int writing) {
     while (n) {
@@ -190,16 +147,14 @@ static SSL *client;
 void ko_out_close(void) {
     SSL_free(client);
     client = NULL;
-    if (outbound >= 0) close(outbound);
     outbound = -1;
 }
-int ko_out_open(const char *host, size_t len, int port, int secure) {
+int ko_out_open(const char *host, size_t len, int fd, int secure) {
     if (outbound >= 0 || !len || len > 255 || memchr(host, 0, len)) return 0;
     char name[256];
     memcpy(name, host, len);
     name[len] = 0;
-    outbound = dial_tcp(name, port, 5000, AF_UNSPEC);
-    if (outbound < 0) return 0;
+    outbound = fd;
     if (secure) {
         signal(SIGPIPE, SIG_IGN);
         ERR_clear_error();
@@ -218,7 +173,6 @@ int ko_out_open(const char *host, size_t len, int port, int secure) {
         } else if (!SSL_set_tlsext_host_name(client, name) || !SSL_set1_host(client, name)) goto fail;
         if (SSL_connect(client) != 1) goto fail;
     }
-    timeout(outbound, 30000);
     return 1;
 fail:
     ko_out_close();
@@ -246,34 +200,11 @@ int ko_out_read(void *p, size_t n) {
     return got;
 }
 
-// Transparent TCP/TLS relay. Never parse or re-encode signed S3 requests.
-void ko_relay(int client) {
-    SSL *s = channels[1];
-    unsigned char buf[65536];
-    struct pollfd p[2] = {{client, POLLIN, 0}, {sockets[1], POLLIN, 0}};
-    for (;;) {
-        int pending = SSL_pending(s);
-        int n = poll(p, 2, pending ? 0 : 120000);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n < 0 || (!n && !pending))
-            return;
-        if (pending || p[1].revents) {
-            size_t got;
-            if (!SSL_read_ex(s, buf, sizeof buf, &got))
-                return;
-            size_t sent = 0;
-            while (sent < got) {
-                ssize_t m = send(client, buf + sent, got - sent, MSG_NOSIGNAL);
-                if (m <= 0)
-                    return;
-                sent += m;
-            }
-        }
-        if (p[0].revents) {
-            ssize_t got = read(client, buf, sizeof buf);
-            if (got <= 0 || !exact(s, buf, got, 1))
-                return;
-        }
-    }
+int ko_peer_pending(void) {
+    return SSL_pending(channels[1]);
+}
+int ko_peer_recv(void *data, size_t cap) {
+    size_t got;
+    ERR_clear_error();
+    return SSL_read_ex(channels[1], data, cap, &got) ? (int)got : 0;
 }

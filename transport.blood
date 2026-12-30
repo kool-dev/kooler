@@ -34,19 +34,29 @@ fn mirror_head(peer: Peer, method: http.Method, url: http.Url, fields: Map<str,s
 }
 
 fn mirror_open(peer: Peer, method: http.Method, path: str, fields: Map<str,str>, size: u64)
-    -> bool needs { Native, std.sys.Clock } {
-    let .Some(url)=(try http.parse_url("${peer.url}$path")).ok() else { return false }
+    -> Option<std.os.Fd> from {} needs { Native, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let .Some(url)=(try http.parse_url("${peer.url}$path")).ok() else { return .None }
     let stamp=std.time.format_rfc3339(std.sys.Clock.wall())
     let date=stamp[0..19].clone().replace("-","").replace(":","")
     date.push("Z")
     let head=mirror_head(peer,method,url,fields,size,date)
-    if head.is_empty() { return false }
+    if head.is_empty() { return .None }
     let host=url.host.clone()
     if host.starts_with("[") { host=host[1..host.len()-1].clone() }
-    if Native.out_open(host,url.port.to_i32(),if url.scheme is .Https { 1 } else { 0 })!=1 { return false }
-    if Native.out_write(head)==1 { return true }
+    let .Some(fd)=(try dial_tcp(host,url.port,5000,false)).ok() else { return .None }
+    let raw=fd.borrow().raw_fd()
+    if Native.timeout(raw,5000)!=1 || Native.out_open(host,raw,if url.scheme is .Https { 1 } else { 0 })!=1 {
+        std.sys.Net.close(move fd) ?? ()
+        return .None
+    }
+    if Native.timeout(raw,30000)==1 && Native.out_write(head)==1 { return .Some(move fd) }
+    mirror_close(move fd)
+    .None
+}
+
+fn mirror_close(move fd: std.os.Fd) needs { Native, std.sys.Net } {
     Native.out_close()
-    false
+    std.sys.Net.close(move fd) ?? ()
 }
 
 // Keep any body bytes read with the head. Bound interim responses and
@@ -88,16 +98,16 @@ fn empty_fields() -> Map<str,str> {
     move fields
 }
 
-fn empty_call(peer: Peer, method: http.Method, path: str) -> u16 needs { Native, std.sys.Clock } {
-    if !mirror_open(peer,method,path,empty_fields(),0) { return 0 }
-    defer Native.out_close()
+fn empty_call(peer: Peer, method: http.Method, path: str) -> u16 needs { Native, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let .Some(fd)=mirror_open(peer,method,path,empty_fields(),0) else { return 0 }
+    defer mirror_close(move fd)
     mirror_status()
 }
 
 fn mirror_put(peer: Peer, path: str, fields: Map<str,str>, file: std.os.Fd, start: u64, size: u64)
-    -> u16 needs { Native, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
-    if !mirror_open(peer,.Put,path,fields,size) { return 0 }
-    defer Native.out_close()
+    -> u16 needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    let .Some(fd)=mirror_open(peer,.Put,path,fields,size) else { return 0 }
+    defer mirror_close(move fd)
     let buf=std.bytes.Bytes.new()
     let sent=0u64
     while sent<size {
@@ -110,9 +120,9 @@ fn mirror_put(peer: Peer, path: str, fields: Map<str,str>, file: std.os.Fd, star
 }
 
 fn mirror_get(peer: Peer, path: str, file: std.os.Fd, mut writer: PayloadWriter, expected: u64)
-    -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
-    if !mirror_open(peer,.Get,path,empty_fields(),0) { return false }
-    defer Native.out_close()
+    -> bool needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    let .Some(fd)=mirror_open(peer,.Get,path,empty_fields(),0) else { return false }
+    defer mirror_close(move fd)
     let rx=std.bytes.Bytes.new()
     let .Some(head)=mirror_reply(mut rx) else { return false }
     if head.status!=200 { return false }

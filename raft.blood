@@ -205,11 +205,11 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     yes
 }
 
-fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio }
+fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError } {
     let no = Answer { term: 0 }
-    if Native.dial(host,9001,600,slot)!=1 { return no }
-    defer Native.hangup(slot)
+    let .Some(fd)=(try open_channel(host,9001,slot,600)).ok() else { return no }
+    defer close_channel(move fd,slot)
     if !send_message(slot,std.json.encode(req)) { return no }
     let first = std.json.decode<Answer>(message(slot)) ?? no
     if first.term!=req.term || first.ok || first.want!=req.index || dir.is_empty() { return first }
@@ -248,7 +248,7 @@ fn prepare_replication(voter: Voter, at: u64) -> Replication needs { std.sys.Fs 
 }
 
 fn send_replication(host: str, plan: Replication, slot: i32) -> Answer
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     let start = if plan.profile { Native.millis() } else { 0u64 }
     let reply = contact(host,plan.req,plan.dir,plan.entry,slot)?
     if plan.profile && !plan.dir.is_empty() {
@@ -283,7 +283,7 @@ fn advance_peer(mut voter: Voter, id: u64, index: u64, reply: Answer) -> Progres
     .Retry
 }
 
-fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     // Bound catch-up per pass so a returning follower cannot monopolize the leader.
     for _ in 0..8 {
@@ -302,7 +302,7 @@ fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.s
 }
 
 fn send_pair(left: str, right: str, plan: Replication) -> (Answer,Answer)
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     scope {
         let task = fork { try send_replication(left,plan,1) }
         let second = try send_replication(right,plan,2)
@@ -324,7 +324,7 @@ test "either higher term fences a concurrent acknowledgement even if the other p
     assert pair_term(7,ack,Answer { term:0 })==7
 }
 
-fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let votes = 1u64
     let a = (voter.id+1)%3
@@ -368,7 +368,7 @@ service ElectionTransport {
     fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError }
 }
 
-layer PeerElection: ElectionTransport needs { Native, std.sys.Fs, std.sys.Stdio } {
+layer PeerElection: ElectionTransport needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } {
     fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError } {
         contact(host,req,"",LogEntry { epoch:0 })?
     }

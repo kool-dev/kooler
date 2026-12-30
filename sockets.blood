@@ -1,0 +1,81 @@
+namespace kooler
+
+// DNS is synchronous. Share one connection budget across the returned
+// addresses, and give the TLS handshake its own deadline.
+fn dial_tcp(host: str, port: u16, budget_ms: u64, ipv4_only: bool)
+    -> std.os.Fd from {} needs { std.sys.Dns, std.sys.Net, Native } fails { std.sys.IoError } {
+    let addresses: Vec<str> = if http.parse_ip(host).is_some() { [host.clone()] }
+        else { std.sys.Dns.resolve(host) ?? [] }
+    let deadline=Native.millis()+budget_ms
+    for ip in addresses {
+        let address=if (try std.sys.Ipv4Addr.parse_bytes(ip)).ok() is .Some(v4) {
+            std.sys.SocketAddr.v4(v4,port)
+        } else {
+            if ipv4_only { continue }
+            let .Some(v6)=(try std.sys.Ipv6Addr.parse_bytes(ip)).ok() else { continue }
+            std.sys.SocketAddr.v6(v6,port)
+        }
+        let now=Native.millis()
+        if now>=deadline { break }
+        let ms=deadline-now
+        let timeout=std.os.Timespec { sec:(ms/1000).to_i64(), nsec:((ms%1000)*1000000).to_i64() }
+        let .Some(fd)=(try std.sys.Net.connect(address,.Some(timeout))).ok() else { continue }
+        return move fd
+    }
+    fail std.sys.io(.Invalid,"connect peer")
+}
+
+fn open_channel(host: str, port: u16, slot: i32, timeout: i32)
+    -> std.os.Fd from {} needs { std.sys.Dns, std.sys.Net, Native } fails { std.sys.IoError } {
+    let fd=dial_tcp(host,port,400,true)?
+    errdefer { let _=try std.sys.Net.close(move fd) }
+    let raw=fd.borrow().raw_fd()
+    if Native.timeout(raw,if timeout<1500 { timeout } else { 1500 })!=1 ||
+        Native.handshake(raw,slot)!=1 { fail std.sys.io(.Invalid,"peer TLS") }
+    if Native.timeout(raw,timeout)!=1 {
+        Native.hangup(slot)
+        fail std.sys.io(.Invalid,"peer timeout")
+    }
+    move fd
+}
+
+fn close_channel(move fd: std.os.Fd, slot: i32) needs { Native, std.sys.Net } {
+    Native.hangup(slot)
+    std.sys.Net.close(move fd) ?? ()
+}
+
+// Pass through signed bytes unchanged. Read the leader first when both
+// ends are ready: it can send 100 Continue or reject an upload early.
+fn relay(client: std.os.Fd, leader: std.os.Fd)
+    needs { Native, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poll=std.sys.Poll.open()?
+    defer { let _=try std.sys.Poll.close(mut poll) }
+    std.sys.Poll.register_fd(mut poll,client.borrow(),std.sys.Token { raw:1 },std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poll,leader.borrow(),std.sys.Token { raw:2 },std.sys.Interest.of(.Readable))?
+    let events=Vec.new<std.sys.PollEvent>()
+    let request=std.bytes.Bytes.new()
+    // SSL_read_ex returns at most one TLS record per call.
+    let response: [u8;16384]=[0;16384]
+    while true {
+        let upload=false
+        let download=Native.peer_pending()>0
+        let wait=if download { 0u64 } else { 120000000000u64 }
+        events.clear()
+        let count=std.sys.Poll.wait(mut poll,mut events,.Some(wait))?
+        if count==0 && !download { return }
+        for ev in events {
+            if ev.token.raw==1 { upload=true }
+            if ev.token.raw==2 { download=true }
+        }
+        if download {
+            let n=Native.peer_recv(mut response)
+            if n<=0 { return }
+            std.sys.Net.send(client,response[0..n.to_u64()])?
+        }
+        if upload {
+            request.clear()
+            if std.sys.Net.recv_upto(client,mut request,65536)?==0 ||
+                Native.peer_write(1,request.view_of())!=1 { return }
+        }
+    }
+}
