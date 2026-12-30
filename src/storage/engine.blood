@@ -31,8 +31,8 @@ shareable extern service Native {
     fn signals() = "ko_signals"
     fn small_pages() = "ko_small_pages"
     fn shared_counters() -> i32 = "ko_shared_counters"
-    fn fork_worker() -> i32 = "ko_fork_worker"
-    fn drain() = "ko_drain"
+    fn fork_worker(listener: i32) -> i32 = "ko_fork_worker"
+    fn drain(listener: i32) = "ko_drain"
     fn stopping() -> i32 = "ko_stopping"
     fn count(index: u64, add: u64) -> u64 = "ko_count"
 }

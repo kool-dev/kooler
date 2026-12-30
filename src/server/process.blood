@@ -47,7 +47,8 @@ fn reap(pid: i32) needs { std.sys.ProcSys, std.sys.Stdio } {
 }
 
 fn drain_listener(listener: std.os.Fd) needs { Native, std.os.Libc, std.sys.Stdio } {
-    Native.drain()
+    Native.drain(listener.borrow().raw_fd())
+    if !std.os.linux() { return }
     // Linux SHUT_RDWR wakes accept across all inherited descriptors.
     if (try std.os.Libc.shutdown(listener.borrow().raw_fd(),2)).is_err() {
         std.sys.Stdio.eprintln("Kooler: listener shutdown failed; waiting for workers to drain")

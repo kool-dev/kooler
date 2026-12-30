@@ -60,18 +60,28 @@ int ko_stopping(void) { return stopping || (counters && atomic_load(&counters[DR
 #ifdef __APPLE__
 // Darwin has no PR_SET_PDEATHSIG. Only the supervisor keeps the write
 // end. EOF also stops a worker blocked inside a client or TLS read.
-static int lifetime[2];
+static int lifetime[2], drain[2], worker_listener;
+static void wait_for_close(int fd) {
+    char byte;
+    while (read(fd, &byte, 1) < 0 && errno == EINTR) {}
+}
+// Darwin rejects shutdown on a listening socket. Replace each copy
+// atomically so a later close of the owned Blood fd cannot hit a new file.
+static void retire_listener(int fd) {
+    if (dup2(drain[0], fd) < 0) _exit(1);
+}
 static void *watch_supervisor(void *unused) {
     (void)unused;
-    char byte;
-    while (read(lifetime[0], &byte, 1) < 0 && errno == EINTR) {}
+    wait_for_close(drain[0]);
+    retire_listener(worker_listener);
+    wait_for_close(lifetime[0]);
     _exit(1);
 }
 #endif
 
 int ko_shared_counters(void) {
 #ifdef __APPLE__
-    if (pipe(lifetime)) return 0;
+    if (pipe(lifetime) || pipe(drain)) return 0;
 #endif
     void *memory = mmap(NULL, (DRAINING + 1) * sizeof *counters, PROT_READ | PROT_WRITE,
                         MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -79,22 +89,30 @@ int ko_shared_counters(void) {
     counters = memory;
     return 1;
 }
-int ko_fork_worker(void) {
+int ko_fork_worker(int listener) {
     pid_t parent = getpid(), pid = fork();
     if (!pid) {
 #ifdef __APPLE__
         pthread_t watcher;
-        if (close(lifetime[1]) || getppid() != parent ||
+        worker_listener = listener;
+        if (close(lifetime[1]) || close(drain[1]) || getppid() != parent ||
             pthread_create(&watcher, NULL, watch_supervisor, NULL)) _exit(1);
         pthread_detach(watcher);
 #else
+        (void)listener;
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(1);
 #endif
     }
     return pid;
 }
-void ko_drain(void) {
+void ko_drain(int listener) {
     atomic_store(&counters[DRAINING], 1);
+#ifdef __APPLE__
+    retire_listener(listener);
+    close(drain[1]);
+#else
+    (void)listener;
+#endif
 }
 uint64_t ko_count(uint64_t index, uint64_t add) {
     if (index >= DRAINING) return 0;
