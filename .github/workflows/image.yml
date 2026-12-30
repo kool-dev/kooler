@@ -30,7 +30,8 @@ jobs:
           export PATH="$RUNNER_TEMP/blood:$PATH"
           sudo apt-get update
           sudo apt-get install -y libssl-dev
-          blood --frozen pkg fetch
+          blood pkg fetch
+          blood --frozen check
           make image
           docker run --rm kooler:local --version | grep -Fx "kooler $VERSION"
           python3 tests/docker_test.py

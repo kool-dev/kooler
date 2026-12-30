@@ -5,7 +5,8 @@ headers (`libssl-dev` on Ubuntu 24.04). For v0.9.0, also install
 `libsqlite3-dev` and `libcurl4-openssl-dev`.
 
 ```sh
-blood --frozen pkg fetch
+blood pkg fetch
+blood --frozen check
 blood build --release -o kooler
 export KOOLER_ACCESS_KEY=local
 export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
