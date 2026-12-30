@@ -125,7 +125,7 @@ voters over mutual TLS. A successful write requires a majority: the leader
 and at least one follower. Reads also require quorum confirmation, so an
 isolated former leader can't serve a stale copy of the photo.
 
-On `main`, [Blood](peer_stream.blood) reads and writes the Raft wire
+On `main`, [Blood](src/cluster/peer_stream.blood) reads and writes the Raft wire
 format. A four-byte big-endian length precedes each JSON message, which
 can contain up to 4,096 bytes. A file descriptor message gives the exact
 number of file bytes that follow. Voters transfer those bytes in chunks
@@ -191,7 +191,7 @@ lock before streaming. After delivery it checks quorum again and commits
 the receipt only if the token still matches. A new leader resumes pending
 copies from Raft. Each destination has its own receipt.
 
-On `main`, the [external S3 client](transport.blood) signs the escaped
+On `main`, the [external S3 client](src/replication/transport.blood) signs the escaped
 request path and headers with SigV4. It reads the open file in chunks of
 up to 64 KiB, decrypting each block locally when necessary. HTTPS uses a
 separate OpenSSL session so a synchronous mirror write can run while the
@@ -200,9 +200,9 @@ file and verifies the expected size and digest before replacing local data.
 
 ## Where to read the code
 
-The [server](server.blood) streams requests and takes locks.
-[Storage](engine.blood) publishes files, and [Raft](raft.blood) coordinates
-replication. On `main`, the [catalog](catalog.blood) uses Blood's `bsqlite`
+The [server](src/server/server.blood) streams requests and takes locks.
+[Storage](src/storage/engine.blood) publishes files, and [Raft](src/cluster/raft.blood) coordinates
+replication. On `main`, the [catalog](src/storage/catalog.blood) uses Blood's `bsqlite`
 package to read and write the existing SQLite tables. Each worker opens
 its own connection. A listing reads up to 64 rows at a time from one
 snapshot. Sockets, cryptography and some operating system calls still

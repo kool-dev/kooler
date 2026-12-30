@@ -35,12 +35,12 @@ tag identifies a build; production readiness requires the checks below.
 ## 2. S3 compatibility
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
-  defaults and lifecycle validation into [six direct Blood tests](bucket_controls_tests.blood).
-  `blood test bucket_controls_tests.blood` checks 34 method and subresource
+  defaults and lifecycle validation into [six direct Blood tests](src/buckets/bucket_controls_tests.blood).
+  `blood test src/buckets/bucket_controls_tests.blood` checks 34 method and subresource
   combinations across 13 bucket settings. Signed integration tests cover
   policy persistence, presigned POST, multipart completion and maintenance.
 - [x] Exercise ACL storage and all 12 combinations of ownership mode and
-  ACL blocks in [direct Blood tests](visibility_tests.blood). Run
+  ACL blocks in [direct Blood tests](src/auth/visibility_tests.blood). Run
   `blood test -k public` without starting a server. Keep signed requests,
   migration and failover checks in the integration suites.
 - [x] Change visibility without rewriting payloads on `main`. In a local
@@ -194,14 +194,14 @@ tag identifies a build; production readiness requires the checks below.
   1,000-key HA test recovered interrupted replay and publication. The VM
   test recovered 125 versions and a delete marker. KinD restored commit
   359 on fresh volumes. The executable no longer links `libsqlite3`.
-- [x] Move [external replication and repair](transport.blood) to Blood on
+- [x] Move [external replication and repair](src/replication/transport.blood) to Blood on
   `main`. Removing libcurl reduced the local Docker image from 39,245,243
   to 30,659,936 bytes. A 64 MiB + 17 byte encrypted object round-tripped
   over HTTPS. Peak RSS was 16,764 KiB for the sender and 16,632 KiB for
   repair. The SigV4 test matches botocore. KinD verified leader loss,
   minority refusal, overwrite coalescing, delete markers and revocation.
 - [x] [Inventory the native bindings](website/guides/development.md#native-dependencies-on-main)
-  and move [Raft framing and file streaming](peer_stream.blood) to Blood on
+  and move [Raft framing and file streaming](src/cluster/peer_stream.blood) to Blood on
   `main`. Mixed quorums with `0802350` accepted writes in both directions
   and converged at commit 7. Tests covered empty objects, a 128 KiB file
   boundary and a 5 MiB + 17 byte payload. KinD restored commit 359 and
@@ -240,7 +240,7 @@ tag identifies a build; production readiness requires the checks below.
   10.10 seconds. [KinD](tests/ha_test.py) verified 23 versions across
   partition and restart, then restored commit 359 on three fresh volumes.
 - [x] Reproduce a 45-second replacement election timeout with controlled
-  election timing. [Blood regressions](election_tests.blood) cover a paused
+  election timing. [Blood regressions](src/cluster/election_tests.blood) cover a paused
   leader, a lost ballot and a higher term. On `main`, the same replay
   elected the replacement in 6.39 seconds. Twelve local Docker failovers
   with normal timers took 3.50–5.01 seconds. Each recovered the last
