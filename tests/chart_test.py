@@ -72,6 +72,23 @@ assert {c["name"] for c in containers} == {"serve", "replicate", "maintain"}
 render(*replicated, reject=True)
 render(*replicated, "--set", "storageClass=block", version="1.28.0", reject=True)
 ha_args = ["-f", f"{chart}/values-ha.yaml"]
+render("--set", "objectKeysSecret=keys", reject=True)
+for profile in [small, ha_args]:
+    _, _, keyed = render(
+        *profile,
+        "--set",
+        "encryptionSecret=master,objectKeysSecret=keys",
+        ha=profile == ha_args,
+    )
+    for container in keyed:
+        assert {"name": "KOOLER_KMS_KEY_DIR", "value": "/run/kooler-keys"} in container[
+            "env"
+        ]
+        assert {
+            "name": "object-keys",
+            "mountPath": "/run/kooler-keys",
+            "readOnly": True,
+        } in container["volumeMounts"]
 docs, pvc, containers = render(*ha_args, ha=True)
 assert containers[0]["args"] == ["cluster"]
 assert len(containers) == 1

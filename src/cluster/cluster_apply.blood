@@ -174,7 +174,7 @@ test "follower replay accounts for replacements and deletes across a batch bound
     }
 }
 
-fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, mut catalog_ms: u64, mut batch: u64) needs { Catalog, Native, std.sys.Fs }
+fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, mut catalog_ms: u64, mut batch: u64) needs { std.sys.Env, Catalog, Native, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let name=file.name
     if !safe_file(name) { fail std.sys.io(.Invalid,name) }
@@ -211,7 +211,7 @@ fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, m
     if !key.is_empty() { replay_row(mut batch,parts[0],key,body,size)? }
 }
 
-fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.sys.Fs, std.sys.Stdio }
+fn replay_commits(state: HardState, applied: u64) needs { std.sys.Env, Catalog, Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let cold = !can_replay(state,applied)
     if setup_catalog(false)? && !cold { fail std.sys.io(.Invalid,"local catalog") }
@@ -247,7 +247,7 @@ fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.s
     if batch>0 { Catalog.batch("COMMIT")? }
 }
 
-fn apply_committed(applied: u64) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn apply_committed(applied: u64) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
     let base="/data/.work"

@@ -19,7 +19,7 @@ fn journal_notices(bucket: str, notices: Vec<Notice>, stage: str)
     }
 }
 
-fn journal_row(dir: str, id: str) -> Metadata needs { Native, std.sys.Fs }
+fn journal_row(dir: str, id: str) -> Metadata needs { std.sys.Env, Native, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let row=metadata("$dir/.journal/$id")?
     if row.key!=id || row.media!="application/x-kooler-journal" || row.size!=0 ||
@@ -51,7 +51,7 @@ fn due_rows(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock }
 }
 
 fn expire_rows(dir: str, mut rows: Vec<str>, limit: u64) -> bool
-    needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if rows.is_empty() || !std.sys.Fs.exists("$dir/.journal")? { rows=[]; return false }
     let days=read_tables(dir)?.days
@@ -88,7 +88,7 @@ struct TableRow {
 }
 
 priv fn report_generation(dir: str, path: str, current: bool, notes: bool)
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let meta=metadata(path)?
     let row=TableRow { bucket:leaf(dir),key:meta.key.clone(),version:meta.version.clone(),current,
         modified:meta.modified.clone(),size:meta.size,etag:meta.etag.clone(),storage_class:storage_class(meta),deleted:meta.deleted }

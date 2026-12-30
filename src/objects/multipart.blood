@@ -111,7 +111,7 @@ fn upload_order(a: PendingUpload, b: PendingUpload) -> std.Ordering {
     if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal }
 }
 
-fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs, Native }
+fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs { std.sys.Env, std.sys.Fs, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let limit = std.num.parse_u64(q.get("max-uploads") ?? "1000") ?? 1001
     if limit > 1000 { return error_response(400, "InvalidArgument") }
@@ -181,7 +181,7 @@ fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs 
     xml(out)
 }
 
-fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs { std.sys.Fs, Native }
+fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs { std.sys.Env, std.sys.Fs, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let numbers = Vec.new<u64>()
     let limit = std.num.parse_u64(q.get("max-parts") ?? "1000") ?? 1001
@@ -352,8 +352,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
                 let reply = completion_xml(bucket,meta)
                 reply = with_expiration(move reply,dir,meta)
                 if meta.version != "null" { reply = reply.with_header("x-amz-version-id", meta.version) }
-                if meta.encrypted { reply = reply.with_header("x-amz-server-side-encryption", "AES256") }
-                return reply
+                return encryption_headers(move reply,meta)
             }
         }
         if req.header("if-match") is .Some(expected) {

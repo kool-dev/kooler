@@ -55,6 +55,8 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/restore_test.py --ha
       - name: Recover encrypted metadata reports across leader failures
         run: uv run --with boto3==1.45.9 python tests/metadata_test.py --ha
+      - name: Rotate object keys and verify versions after leader failures
+        run: uv run --with boto3==1.45.9 python tests/update_encryption_test.py --ha
       - name: Query encrypted CSV and JSON through a follower and after failover
         run: uv run --with boto3==1.45.9 python tests/select_test.py --ha
       - name: Verify bucket tag grants and denies after encrypted HA failover

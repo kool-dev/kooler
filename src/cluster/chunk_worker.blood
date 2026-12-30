@@ -132,7 +132,7 @@ fn take_staged(file: LogFile, target: str) -> bool
     true
 }
 
-fn accept_stage(profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+fn accept_stage(profile: bool) -> bool needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let descriptor=message(0)
     if descriptor=="batch" { return accept_batch(profile)? }

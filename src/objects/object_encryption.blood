@@ -1,0 +1,65 @@
+namespace kooler
+
+fn valid_key_arn(arn: str) -> bool {
+    if arn.len()<20 || arn.len()>2048 { return false }
+    let parts=arn.split(":")
+    if parts.len()!=6 || parts[0]!="arn" || !parts[1].starts_with("aws") || parts[2]!="kms" ||
+        parts[3].is_empty() || parts[4].len()!=12 || !parts[5].starts_with("key/") || parts[5].len()<=4 { return false }
+    for c in parts[4].chars() { if c<48 || c>57 { return false } }
+    for text in [parts[1].clone(),parts[3].clone(),parts[5][4..parts[5].len()].clone()] {
+        for c in text.chars() {
+            if !(c>=97 && c<=122 || c>=65 && c<=90 || c>=48 && c<=57 || c==45) { return false }
+        }
+    }
+    parts[3]==std.text.ascii_lower_str(parts[3])
+}
+
+fn encryption_target(body: [u8]) -> str fails { std.Malformed } {
+    let fields=elements(body,"ObjectEncryption")?
+    let seen=Set.new<str>()
+    let arn=""
+    for field in fields {
+        if !seen.insert(field.name.clone()) { fail std.Malformed { at:0 } }
+        match field.name {
+            "ObjectEncryption" | "ObjectEncryption/SSE-KMS" => {
+                if !field.value.trim().is_empty() { fail std.Malformed { at:0 } }
+            },
+            "ObjectEncryption/SSE-KMS/KMSKeyArn" => { arn=field.value.clone() },
+            "ObjectEncryption/SSE-KMS/BucketKeyEnabled" => {
+                if field.value!="false" { fail std.Malformed { at:0 } }
+            },
+            _ => fail std.Malformed { at:0 },
+        }
+    }
+    if !valid_key_arn(arn) { fail std.Malformed { at:0 } }
+    arn
+}
+
+fn encryption_headers(move response: http.Response, meta: Metadata) -> http.Response {
+    if !meta.encrypted { return response }
+    if meta.kms_arn.is_empty() { return response.with_header("x-amz-server-side-encryption","AES256") }
+    response.with_header("x-amz-server-side-encryption","aws:kms")
+        .with_header("x-amz-server-side-encryption-aws-kms-key-id",meta.kms_arn)
+        .with_header("x-amz-server-side-encryption-bucket-key-enabled","false")
+}
+
+fn update_encryption(req: http.Request, dir: str, path: str, key: str, transfer: Transfer, version: Option<str>)
+    -> http.Response needs { std.sys.Env, Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let .Some(target)=(try encryption_target(req.body_bytes())).ok() else { return error_response(400,"InvalidRequest") }
+    if !std.sys.Fs.exists(path)? { return error_response(404,"NoSuchKey") }
+    let meta=metadata(path)?
+    if meta.key!=key { fail std.sys.io(.Invalid,path) }
+    if version is .Some(id) { if id!=meta.version { fail std.sys.io(.Invalid,path) } }
+    if meta.deleted { return error_response(if version.is_some() { 405 } else { 404 },"NoSuchKey") }
+    if !meta.encrypted || Native.encrypted()!=1 { return error_response(400,"InvalidRequest") }
+    if protected(meta) { return error_response(403,"AccessDenied") }
+    if !key_available(target) { return error_response(403,"AccessDenied") }
+    if meta.kms_arn==target {
+        verify_payload(path,meta)?
+        return http.Response.empty(200)
+    }
+    if meta.sha256.is_empty() { verify_payload(path,meta)? }
+    meta.kms_arn=target.clone()
+    replace_metadata(dir,path,transfer.stage,meta,true)?
+}

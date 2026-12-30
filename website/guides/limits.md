@@ -103,7 +103,9 @@ deletes in `0.9.0`.**
   trailing-wildcard resources, and secure transport conditions. On `main`,
   [bucket ABAC](OPERATIONS.md#bucket-tag-conditions) supports literal
   `StringEquals` comparisons for named principals. Disable ABAC to retag.
-  No KMS, SSE-C, general IAM, anonymous writes or live erasure coding.
+  On `main`, [UpdateObjectEncryption](OPERATIONS.md#change-an-object-encryption-key)
+  maps KMS key ARNs to local key files. It rewrites the full generation.
+  No AWS KMS, S3 Bucket Keys, SSE-C, general IAM, anonymous writes or live erasure coding.
   Automatic failover requires HA mode. Offline snapshots support 2+1
   erasure coding. Error semantics, multipart listing filters and optional headers
   have partial S3 coverage. Blood's cryptography is pre-alpha and unaudited.

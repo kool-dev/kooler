@@ -23,7 +23,7 @@ fn inventory_row(rule: Inventory, bucket: str, meta: Metadata, latest: bool) -> 
             "StorageClass" => storage_class(meta),
             "ETag" => meta.etag.replace("\"",""),
             "IsMultipartUploaded" => "${meta.etag.contains("-")}",
-            "EncryptionStatus" => if meta.encrypted { "SSE-S3" } else { "NOT-SSE" },
+            "EncryptionStatus" => if !meta.kms_arn.is_empty() { "SSE-KMS" } else if meta.encrypted { "SSE-S3" } else { "NOT-SSE" },
             "ObjectLockRetainUntilDate" => meta.until.clone(),
             "ObjectLockMode" => if meta.until.is_empty() { "" } else { meta.retention.clone() },
             "ObjectLockLegalHoldStatus" => if meta.legal { "ON" } else { "OFF" },
@@ -83,7 +83,7 @@ fn inventory_queue() -> Vec<InventoryTask> needs { std.sys.Fs, std.sys.Env, std.
 }
 
 fn stage_inventory(mut scan: InventoryScan, stage: str, key: str, body: [u8], media: str, reserve: u64)
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let file=new_stage("$stage/${scan.files.len()}")?
     defer close_file(move file)
     let free=Native.free(file.borrow().raw_fd())
@@ -173,7 +173,7 @@ fn commit_inventory(scan: InventoryScan, stage: str)
 
 // The catalog contains only live objects. For All, walk generation files
 // instead so delete markers and archived versions are also represented.
-fn inventory_batch(mut scan: InventoryScan, dir: str) needs { Native, Catalog, std.sys.Fs }
+fn inventory_batch(mut scan: InventoryScan, dir: str) needs { std.sys.Env, Native, Catalog, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     for i in 0..256 {
         if !scan.rule.versions {

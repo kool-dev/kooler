@@ -23,6 +23,7 @@ and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 | `KOOLER_WORKERS` | Prefork processes, 1–128, default 8 |
 | `KOOLER_TLS_CERT`, `KOOLER_TLS_KEY` | PEM chain and private key; set both to enable HTTPS |
 | `KOOLER_SSE_KEY_FILE` | Path to 32 raw random bytes. Encrypts new payloads with AES-256-GCM. See [key handling and migration](OPERATIONS.md#payload-encryption). |
+| `KOOLER_KMS_KEY_DIR` | On `main`, optional absolute directory for [local object keys](OPERATIONS.md#change-an-object-encryption-key). Requires `KOOLER_SSE_KEY_FILE`. Use the same files on all voters and recovery tools. |
 | `KOOLER_BUCKET_QUOTA` | Maximum current payload bytes per bucket; zero disables |
 | `KOOLER_MIN_FREE_BYTES` | Stop streamed uploads below this free-space threshold; zero disables |
 | `KOOLER_AUDIT` | Set to `1` for JSON events on stderr for S3 dispatch, authentication denials and rejected bodies |

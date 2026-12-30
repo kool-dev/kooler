@@ -57,7 +57,7 @@ test "metadata configuration permissions follow the S3 action for each API" {
 }
 
 test "metadata journal expiry uses elapsed days and rechecks retention before removal" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
         let end=604800000000001i64
         assert !journal_due("1-id",end-1,7)
         assert journal_due("1-id",end,7)

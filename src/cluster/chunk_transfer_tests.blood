@@ -58,7 +58,7 @@ test "legacy log descriptors and replies do not negotiate resumable transfers" {
 }
 
 test "multipart stage checks pinned parts, regenerated index and final manifest" {
-    provide { std.sys.MemFs, std.sys.Stdio.Null, Native } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Stdio.Null, Native } {
         let folder="bucket/upload-${std.text.repeat("a",48)}"
         std.sys.Fs.make_dir_all("/data/.work/$folder")?
         std.sys.Fs.make_dir_all("/data/.raft")?

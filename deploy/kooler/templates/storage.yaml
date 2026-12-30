@@ -1,4 +1,7 @@
 {{- $ha := eq .Values.mode "ha" }}
+{{- if and .Values.objectKeysSecret (not .Values.encryptionSecret) }}
+{{- fail "objectKeysSecret requires encryptionSecret" }}
+{{- end }}
 {{- if and (not $ha) .Values.haChunks }}
 {{- fail "haChunks requires mode ha" }}
 {{- end }}
@@ -132,6 +135,12 @@ spec:
               - key: key
                 path: key
         {{- end }}
+        {{- if .Values.objectKeysSecret }}
+        - name: object-keys
+          secret:
+            secretName: {{ .Values.objectKeysSecret | quote }}
+            defaultMode: 0440
+        {{- end }}
       {{- end }}
       containers:
         {{- range $mode, $enabled := dict "serve" true "replicate" .Values.replication "maintain" .Values.maintenance }}
@@ -182,6 +191,10 @@ spec:
             - name: KOOLER_SSE_KEY_FILE
               value: /run/kooler/key
             {{- end }}
+            {{- if $.Values.objectKeysSecret }}
+            - name: KOOLER_KMS_KEY_DIR
+              value: /run/kooler-keys
+            {{- end }}
           volumeMounts:
             - name: data
               mountPath: /data
@@ -198,6 +211,11 @@ spec:
             {{- if $.Values.encryptionSecret }}
             - name: encryption
               mountPath: /run/kooler
+              readOnly: true
+            {{- end }}
+            {{- if $.Values.objectKeysSecret }}
+            - name: object-keys
+              mountPath: /run/kooler-keys
               readOnly: true
             {{- end }}
           {{- if eq $mode "serve" }}

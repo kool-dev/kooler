@@ -8,7 +8,7 @@ fn archive_class(meta: Metadata) -> bool {
 // The grant follows the generation into history. A transition to a colder
 // class invalidates it even if the process stopped before sidecar cleanup.
 fn restore_record(dir: str, meta: Metadata) -> Option<Metadata>
-    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let name=acl_name(dir,meta)
     let path="$dir/.restores/$name"
     if !std.sys.Fs.exists(path)? { return .None }
@@ -28,7 +28,7 @@ fn remove_restore(dir: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, N
 }
 
 fn restore_expiry(dir: str, meta: Metadata, now: i64) -> i64
-    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !archive_class(meta) { return 0 }
     let .Some(record)=restore_record(dir,meta)? else { return 0 }
     let expiry=std.time.parse_rfc3339(record.until)?.ns
@@ -36,7 +36,7 @@ fn restore_expiry(dir: str, meta: Metadata, now: i64) -> i64
 }
 
 fn archive_locked(dir: str, meta: Metadata) -> bool
-    needs { std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     archive_class(meta) && restore_expiry(dir,meta,std.sys.Clock.wall().ns)?==0
 }
 
@@ -47,7 +47,7 @@ fn restore_header(move reply: http.Response, expiry: i64) -> http.Response fails
 }
 
 fn restore_status(dir: str, meta: Metadata) -> str
-    needs { std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let expiry=restore_expiry(dir,meta,std.sys.Clock.wall().ns)?
     if expiry==0 { return "" }
     let stamp=std.time.format_rfc3339(std.time.Timestamp { ns:expiry })
@@ -79,7 +79,7 @@ fn restore_days(body: [u8], deep: bool) -> i64 fails { std.Malformed } {
 }
 
 fn restore_object(req: http.Request, dir: str, meta: Metadata, stage: str)
-    -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
+    -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !archive_class(meta) { return error_response(403,"InvalidObjectState") }
     let .Some(days)=(try restore_days(req.body_bytes(),storage_class(meta)=="DEEP_ARCHIVE")).ok() else {

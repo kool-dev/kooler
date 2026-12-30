@@ -131,7 +131,7 @@ fn empty_call(peer: Peer, method: http.Method, path: str) -> u16 needs { Native,
 }
 
 fn mirror_put(peer: Peer, path: str, fields: Map<str,str>, file: std.os.Fd, start: u64, size: u64)
-    -> u16 needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    -> u16 needs { std.sys.Env, Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     let .Some(stream)=mirror_open(peer,.Put,path,fields,size) else { return 0 }
     defer mirror_close(move stream)
     let buf=std.bytes.Bytes.new()
@@ -146,7 +146,7 @@ fn mirror_put(peer: Peer, path: str, fields: Map<str,str>, file: std.os.Fd, star
 }
 
 fn mirror_get(peer: Peer, path: str, file: std.os.Fd, mut writer: PayloadWriter, expected: u64)
-    -> bool needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } {
+    -> bool needs { std.sys.Env, Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } {
     let .Some(stream)=mirror_open(peer,.Get,path,empty_fields(),0) else { return false }
     defer mirror_close(move stream)
     let rx=std.bytes.Bytes.new()

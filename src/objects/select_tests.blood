@@ -82,7 +82,7 @@ test "Select event frames carry the AWS prelude and message CRCs" {
 }
 
 test "Select opens only a live generation after validating the request" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, Native } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, Native } {
         std.sys.Fs.make_dir_all("/photos")?
         let transfer=Transfer { stage:"/unused" }
         let query="select&select-type=2"

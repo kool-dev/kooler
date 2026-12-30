@@ -8,7 +8,7 @@ fn acl_name(dir: str, meta: Metadata) -> str {
     std.enc.hex_32(std.crypto.sha256(std.json.encode(identity)))
 }
 
-fn acl_visible(dir: str, meta: Metadata) -> bool needs { std.sys.Fs, Native }
+fn acl_visible(dir: str, meta: Metadata) -> bool needs { std.sys.Env, std.sys.Fs, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let name=acl_name(dir,meta)
     let path="$dir/.acls/$name"
@@ -32,7 +32,7 @@ fn remove_acl(dir: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, Nativ
 // A tag update or repair can encrypt a plaintext generation before the
 // offline migration. Authenticate the generation's existing grants first.
 fn seal_sidecars(dir: str, meta: Metadata, stage: str)
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !meta.encrypted && Native.encrypted()==1 {
         if archive_class(meta) {
             if restore_record(dir,meta)? is .Some(record) {
@@ -47,7 +47,7 @@ fn seal_sidecars(dir: str, meta: Metadata, stage: str)
 // The caller owns the key lock. Reuse the authenticated header format
 // for encrypted stores; plaintext records need only one JSON line.
 fn store_acl(dir: str, meta: Metadata, visible: bool, stage: str)
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     if visible==meta.public_read { return remove_acl(dir,meta)? }
     let name=acl_name(dir,meta)
     let record=Metadata { key:name.clone(), size:0, media:"application/x-kooler-acl",
@@ -57,7 +57,7 @@ fn store_acl(dir: str, meta: Metadata, visible: bool, stage: str)
 }
 
 fn store_sidecar(dir: str, kind: str, input: Metadata, stage: str)
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let folder="$dir/$kind"
     if !std.sys.Fs.exists(folder)? {
         std.sys.Fs.make_dir_all(folder)?

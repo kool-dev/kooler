@@ -10,6 +10,7 @@ imagePullPolicy: IfNotPresent
 imagePullSecrets: []
 existingSecret: kooler-credentials
 encryptionSecret: ""
+objectKeysSecret: ""
 storage: 100Gi
 storageClass: ""
 # replicated requires an explicitly named CSI class with ReadWriteOncePod.

@@ -122,7 +122,7 @@ fn next_meta(mut page: CatalogPage,bucket: str,prefix: str) -> Option<Metadata> 
     .Some(move meta)
 }
 
-fn listing(bucket: str, q: Map<str, str>, dir: str, restores: bool) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Clock, Native }
+fn listing(bucket: str, q: Map<str, str>, dir: str, restores: bool) -> http.Response needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Clock, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let prefix = q.get("prefix") ?? ""
     let delimiter = q.get("delimiter") ?? ""

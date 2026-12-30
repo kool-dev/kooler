@@ -121,7 +121,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         req.header("x-amz-server-side-encryption").is_some()) { return error_response(400,"InvalidRequest") }
     if (annotation || params.contains("inventory") || params.contains("analytics") || params.contains("abac")) && (path=="/" || req.header("x-amz-copy-source").is_some()) { return error_response(400,"InvalidRequest") }
     if controls > 1 || (params.contains("versionId") && controls > 0 && !annotation && !restoring && !params.contains("tagging") &&
-        !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl") && !params.contains("attributes")) ||
+        !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl") && !params.contains("attributes") && !params.contains("encryption")) ||
         (params.contains("partNumber") && !params.contains("uploadId") &&
             (controls>0 || (method!=.Get && method!=.Head) || req.header("range").is_some())) ||
         (params.contains("attributes") && method!=.Get) { return error_response(400, "InvalidRequest") }
@@ -138,6 +138,12 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
+    if params.lookup("encryption") is .Some(value) {
+        if !has_key && params.contains("versionId") { return error_response(400,"InvalidRequest") }
+        if has_key && (method!=.Put || !value.is_empty() ||
+            req.header("x-amz-copy-source").is_some() || req.header("x-amz-server-side-encryption").is_some() ||
+            req.header("x-amz-acl").is_some() || req.header("range").is_some()) { return error_response(400,"InvalidRequest") }
+    }
     if (annotation || selecting || restoring) && !has_key { return error_response(400,"InvalidRequest") }
     if params.lookup("abac") is .Some(value) {
         if has_key || !value.is_empty() { return error_response(400,"InvalidRequest") }
@@ -265,8 +271,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         return object_acl()
     }
     if !has_key && params.contains("policy") { return policy_api(req, dir, bucket)? }
-    if params.contains("encryption") {
-        if has_key { return error_response(400,"InvalidRequest") }
+    if !has_key && params.contains("encryption") {
         return bucket_encryption(req,dir)?
     }
     if !has_key && params.contains("lifecycle") { return lifecycle(req, dir)? }
@@ -312,7 +317,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         if has_key && method == .Get && name.starts_with("response-") { continue }
         if name == "uploads" || name == "uploadId" || name == "partNumber" || name == "delete" { continue }
         if has_key && (name == "versionId" || name=="attributes" || name=="part") { continue }
-        if has_key && (name == "tagging" || name == "retention" || name == "legal-hold") { continue }
+        if has_key && (name == "tagging" || name == "retention" || name == "legal-hold" || name=="encryption") { continue }
         if !has_key && (name == "versioning" || name == "versions" || name == "version-id-marker") { continue }
         if method == .Get && params.contains("uploadId") && (name == "max-parts" || name == "part-number-marker") { continue }
         if method == .Get && params.contains("versions") && name == "key-marker" { continue }
@@ -375,7 +380,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         let response = if multi { multipart(req, dir, bucket, key, params, mut transfer)? }
             else { object(req, base, dir, key, params, mut transfer)? }
         let committed = if multi { method == .Post && params.contains("uploadId") && !params.contains("uploads") }
-            else { method == .Put || method == .Delete }
+            else { (method == .Put || method == .Delete) && !params.contains("encryption") }
         if committed && response.status < 300 && !acknowledge(bucket, key)? {
             return error_response(503, "ServiceUnavailable")
         }

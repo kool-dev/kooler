@@ -97,6 +97,14 @@ CSI replication. Restart the StatefulSet after changing Secret values.
 On `main`, use [filtered peer settings](https://kool-dev.github.io/kooler/replication/)
 in that Secret for prefix-based delivery.
 
+On `main`, [UpdateObjectEncryption](https://kool-dev.github.io/kooler/operations/#change-an-object-encryption-key)
+requires `encryptionSecret` and `objectKeysSecret`. The second Secret
+contains one entry per local key, named `<sha256-of-arn>.key`, with
+32 raw bytes per entry. The chart mounts it read-only at `/run/kooler-keys`
+and sets `KOOLER_KMS_KEY_DIR`. Upgrade every voter and confirm the new
+files are mounted before using an ARN. Keep old entries for retained
+versions and backups. Supply both Secrets when restoring a cluster.
+
 ## Three-voter HA
 
 Use Kubernetes 1.32+ with three schedulable Linux nodes and a StorageClass

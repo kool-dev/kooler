@@ -1,6 +1,6 @@
 namespace kooler
 
-fn file_sha256(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+fn file_sha256(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError } {
     let hash = std.crypto.Sha256.new()
     let buf = std.bytes.Bytes.with_capacity(262144)
     let read = 0u64
@@ -76,7 +76,7 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
     std.sys.Stdio.write_out("buckets=$buckets objects=$objects bytes=$bytes verified=$verify\n")?
 }
 
-fn verify_payload(path: str, meta: Metadata) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn verify_payload(path: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     if meta.deleted && meta.size == 0 { return }
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer close_file(move fd)

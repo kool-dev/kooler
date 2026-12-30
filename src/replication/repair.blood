@@ -1,16 +1,16 @@
 namespace kooler
 
 fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: str) -> bool
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if expected.sha256.len() != 64 || expected.deleted || expected.size > 5497558138880 { return false }
     if expected.encrypted && Native.encrypted() == 0 { return false }
     seal_sidecars(std.path.parent(path) ?? ".",expected,stage)?
     if std.sys.Fs.exists(stage)? { discard(stage) }
-    let fd = new_stage(stage)?
+    let fd = new_stage(stage,expected.kms_arn)?
     defer close_file(move fd)
     let remote = "/$bucket/${encode(expected.key).replace(".", "%2E")}"
     let writer=PayloadWriter {}
-    defer clear_pending(mut writer)
+    defer clear_writer(mut writer)
     if !mirror_get(peer,remote,fd,mut writer,expected.size) { return false }
     preserve_index(path,fd,mut writer,expected)?
     emit_record(fd,mut writer)?
@@ -18,7 +18,7 @@ fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: s
     meta.encrypted = Native.encrypted() == 1
     let header = std.json.encode(meta)
     if header.len() >= 16335 { return false }
-    write_header(fd, header)?
+    write_header(fd, header,meta.kms_arn)?
     std.sys.Fs.sync(fd, .Stable)?
     verify_payload(stage, metadata(stage)?)?
     std.sys.Fs.rename(stage, path)?
@@ -27,14 +27,14 @@ fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: s
 }
 
 fn compare_inventory(base: str, peers: Vec<Peer>) -> u64
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.json.Bad } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.json.Bad } {
     let db=try { bsqlite.Database.open("$base/.catalog.sqlite")? } catch { e=>fail catalog_error(e) }
     db.set_busy_timeout(std.time.seconds(30))
     provide { CatalogDB(move db,0) } { inspect_inventory(base,peers)? }
 }
 
 fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
-    needs { Native, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.json.Bad } {
+    needs { std.sys.Env, Native, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.json.Bad } {
     Catalog.batch("BEGIN")?
     let check=Catalog.query("PRAGMA integrity_check")?
     if check.len()!=1 || column(check.rows[0],0)?!="ok" || number("SELECT count(*) FROM pending")?!=0 {
@@ -63,7 +63,7 @@ fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
         let local: Option<Metadata> = try metadata(path)
         if local is .Some(meta) {
             if meta.key != expected.key || meta.version != expected.version || meta.sha256 != expected.sha256 ||
-                meta.deleted || meta.size != expected.size || meta.etag != expected.etag {
+                meta.deleted || meta.size != expected.size || meta.etag != expected.etag || meta.kms_arn!=expected.kms_arn {
                 // A valid but different generation may be newer than this catalog.
                 // Never overwrite it based on an ambiguous inventory.
                 fail std.sys.io(.Invalid, "catalog generation mismatch: $path")

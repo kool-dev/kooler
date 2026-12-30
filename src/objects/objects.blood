@@ -7,6 +7,7 @@ struct Metadata {
     completion: str = ""
     upload_id: str = ""
     encrypted: bool = false
+    kms_arn: str = ""
     key: str
     size: u64
     etag: str
@@ -44,23 +45,29 @@ fn object_path(dir: str, key: str) -> str {
 }
 
 // One JSON line and the raw body share an atomic rename. Listing only reads the header.
-fn metadata(path: str) -> Metadata needs { std.sys.Fs, Native }
+fn metadata(path: str) -> Metadata needs { std.sys.Env, std.sys.Fs, Native }
     fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer { let _ = try std.sys.Fs.close(move fd) }
     metadata_fd(fd, path)?
 }
 
-fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Fs, Native }
+fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Env, std.sys.Fs, Native }
     fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let buf = std.bytes.Bytes.new()
     let n = std.sys.Fs.read_at(fd, 0, 16384, mut buf)?
     let i = 0u64
     while i < n && buf.view_of()[i] != 10 { i += 1 }
     if i == n { fail std.Malformed { at: i } }
-    let encrypted = buf.view_of()[0] == 33
-    if encrypted && !valid_header(buf.view_of()) { fail std.sys.io(.Invalid, path) }
+    let named=buf.view_of()[0]==35
+    let encrypted = named || buf.view_of()[0] == 33
+    if named {
+        if !valid_named_header(buf.view_of()) { fail std.sys.io(.Invalid,path) }
+    } else if encrypted && !valid_header(buf.view_of()) { fail std.sys.io(.Invalid, path) }
     let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf.view_range(if encrypted { 1 } else { 0 }, i))?)?
+    if named {
+        if !matches_named_key(buf.view_of(),meta.kms_arn) { fail std.sys.io(.Invalid,path) }
+    } else if !meta.kms_arn.is_empty() { fail std.sys.io(.Invalid,path) }
     let length = std.sys.Fs.size(fd)?
     if meta.encrypted != encrypted || meta.size > 5497558138880 { fail std.sys.io(.Invalid, path) }
     if meta.index_size>1100000 || (meta.index_size==0)!=meta.index_sha256.is_empty() ||
@@ -78,7 +85,7 @@ fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Fs, Native 
 }
 
 fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, params: Map<str,str>, algorithm: str = "") -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if req.header("x-amz-copy-source").is_some() || (req.header("content-encoding") == .Some("aws-chunked") &&
         !stream_mode(req.header("x-amz-content-sha256") ?? "")) {
         return error_response(501, "NotImplemented")
@@ -164,7 +171,7 @@ fn byte_range(spec: str, size: u64) -> Option<(u64, u64)> {
 }
 
 fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: Transfer, part: bool, algorithm: str = "") -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let source = req.header("x-amz-copy-source") ?? ""
     let split = source.find("?") ?? source.len()
     let raw = std.text.from_utf8(std.enc.percent_decode_bytes(source[0..split])?)?
@@ -190,6 +197,8 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
         return error_response(400, "InvalidRequest")
     }
     let meta = metadata(src)?
+    // A copy uses the destination's encryption defaults.
+    meta.kms_arn=""
     meta.completion = ""
     meta.upload_id = ""
     if meta.deleted { return error_response(404, "NoSuchKey") }
@@ -288,10 +297,10 @@ fn read_condition(req: http.Request, meta: Metadata, prefix: str) -> u16 fails {
 }
 
 fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str>, mut transfer: Transfer) -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Clock, Native, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = object_path(dir, key)
     let method = req.method()
-    let control = params.contains("tagging") || params.contains("retention") || params.contains("legal-hold")
+    let control = params.contains("tagging") || params.contains("retention") || params.contains("legal-hold") || params.contains("encryption")
     if !control && method==.Delete {
         let conditions = delete_conditions(req.header("if-match"), req.header("x-amz-if-match-size"),
             req.header("x-amz-if-match-last-modified-time"),false)?
@@ -309,6 +318,9 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
             path = "${history(dir, key)}/$id.ver"
             if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchVersion") }
         }
+    }
+    if params.contains("encryption") {
+        return update_encryption(req,dir,path,key,transfer,params.lookup("versionId"))?
     }
     if control { return update_control(req, dir, path, params, transfer)? }
     if params.contains("restore") {
@@ -391,7 +403,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     let response = http.Response { status, content_type: meta.media.clone(), headers: "", body: .SizedEmpty(b-a) }
     response=restore_header(move response,expiry)?
     if path.ends_with(".obj") { response = with_expiration(move response,dir,meta) }
-    if meta.encrypted { response = response.with_header("x-amz-server-side-encryption", "AES256") }
+    response=encryption_headers(move response,meta)
     if meta.version != "null" || params.contains("versionId") { response = response.with_header("x-amz-version-id", meta.version) }
     if meta.tags.len() > 0 { response = response.with_header("x-amz-tagging-count", "${meta.tags.len()}") }
     if meta.legal { response = response.with_header("x-amz-object-lock-legal-hold", "ON") }

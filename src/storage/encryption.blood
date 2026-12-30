@@ -33,7 +33,7 @@ fn overhead(meta: Metadata) -> u64 {
 
 // Migrate one generation at a time. Never publish a replacement until the old
 // payload has verified and the newly encrypted copy has passed a readback.
-fn encrypt_generation(path: str, stage: str) -> u64 needs { std.sys.Fs, std.sys.Stdio, Native }
+fn encrypt_generation(path: str, stage: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let meta = metadata(path)?
     if meta.encrypted { return 0 }
@@ -120,14 +120,26 @@ test "encrypted generation format reserves the final nonce for metadata" {
     assert std.enc.hex_str(record_iv(std.u64.MAX))=="00000000ffffffffffffffff"
 }
 
-fn initialize_encrypted(file: std.os.Fd) needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+fn initialize_encrypted(file: std.os.Fd, arn: str) needs { Native, std.sys.Fs } fails { std.sys.IoError } {
     let salt: [u8;32]=[0;32]
-    if Native.salt(mut salt)!=1 || std.sys.Fs.write_at(file,0,"!")?!=1 ||
+    if !arn.is_empty() && std.sys.Fs.write_at(file,SALT_OFFSET-32,std.crypto.sha256(arn))?!=32 {
+        fail std.sys.io(.Invalid,"initialize named key")
+    }
+    let marker=if arn.is_empty() { "!" } else { "#" }
+    if Native.salt(mut salt)!=1 || std.sys.Fs.write_at(file,0,marker)?!=1 ||
         std.sys.Fs.write_at(file,SALT_OFFSET,salt)?!=32 { fail std.sys.io(.Invalid,"initialize encrypted stage") }
 }
 
-fn file_salt(file: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+fn file_salt(file: std.os.Fd, named: bool) -> std.bytes.Bytes needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let salt=std.bytes.Bytes.new()
+    if named {
+        let bytes=std.bytes.Bytes.new()
+        if std.sys.Fs.read_at(file,SALT_OFFSET-32,64,mut bytes)?!=64 { fail std.sys.io(.UnexpectedEof,"named key") }
+        let effective=named_salt(bytes.view_range(0,32),bytes.view_range(32,64))?
+        defer std.mem.volatile_zero(mut effective)
+        salt.push_bytes(effective)
+        return move salt
+    }
     if std.sys.Fs.read_at(file,SALT_OFFSET,32,mut salt)?!=32 { fail std.sys.io(.UnexpectedEof,"file salt") }
     move salt
 }
@@ -138,18 +150,25 @@ fn valid_header(header: [u8]) -> bool needs { Native } {
         header,mut empty[0..0],1,0)==1
 }
 
-fn write_header(file: std.os.Fd, header: str) needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+fn write_header(file: std.os.Fd, header: str, arn: str = "") needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError } {
     if Native.encrypted()==0 {
+        if !arn.is_empty() { fail std.sys.io(.Invalid,"encryption required") }
         if std.sys.Fs.write_at(file,0,"$header\n")?!=header.len()+1 { fail std.sys.io(.Invalid,"short header write") }
         return
     }
-    if header.len()>SALT_OFFSET-2 { fail std.sys.io(.Invalid,"oversized encrypted header") }
-    let salt=file_salt(file)?
+    let named=!arn.is_empty()
+    let end=if named { SALT_OFFSET-32 } else { SALT_OFFSET }
+    if header.len()>end-2 { fail std.sys.io(.Invalid,"oversized encrypted header") }
+    let salt=file_salt(file,named)?
+    defer wipe(mut salt)
     let bytes=std.bytes.Bytes.with_capacity(16384)
-    bytes.push_str("!$header\n")
+    bytes.push_str(if named { "#$header\n" } else { "!$header\n" })
     let zeros: [u8;16336]=[0;16336]
-    bytes.push_bytes(zeros[0..SALT_OFFSET-bytes.len()])
-    bytes.push_bytes(salt.view_of())
+    bytes.push_bytes(zeros[0..end-bytes.len()])
+    if named {
+        bytes.push_bytes(std.crypto.sha256(arn))
+        if std.sys.Fs.read_at(file,SALT_OFFSET,32,mut bytes)?!=32 { fail std.sys.io(.UnexpectedEof,"file salt") }
+    } else { bytes.push_bytes(salt.view_of()) }
     let tag: [u8;16]=[0;16]
     if Native.gcm(salt.view_of(),record_iv(std.u64.MAX),bytes.view_of(),mut tag,1,1)!=1 {
         fail std.sys.io(.Invalid,"seal header")
@@ -176,6 +195,11 @@ fn clear_pending(mut writer: PayloadWriter) {
     }
 }
 
+fn clear_writer(mut writer: PayloadWriter) {
+    clear_pending(mut writer)
+    wipe(mut writer.salt)
+}
+
 fn emit_record(file: std.os.Fd, mut writer: PayloadWriter) needs { Native, std.sys.Fs } fails { std.sys.IoError } {
     let n=writer.pending.len()
     if n==0 { return }
@@ -189,11 +213,13 @@ fn emit_record(file: std.os.Fd, mut writer: PayloadWriter) needs { Native, std.s
 }
 
 fn write_payload(file: std.os.Fd, mut writer: PayloadWriter, data: [u8])
-    needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError } {
     if Native.encrypted()==0 { return std.sys.Fs.write_all(file,data)? }
     if writer.salt.len()==0 {
         if std.sys.Fs.size(file)?!=16384 { fail std.sys.io(.Invalid,"nonempty encrypted stage") }
-        writer.salt=file_salt(file)?
+        let marker=std.bytes.Bytes.new()
+        if std.sys.Fs.read_at(file,0,1,mut marker)?!=1 { fail std.sys.io(.UnexpectedEof,"file marker") }
+        writer.salt=file_salt(file,marker.view_of()[0]==35)?
         writer.fd=file.borrow().raw_fd()
         writer.pending=std.bytes.Bytes.with_capacity(BLOCK_BYTES)
     }
@@ -208,13 +234,14 @@ fn write_payload(file: std.os.Fd, mut writer: PayloadWriter, data: [u8])
 }
 
 fn read_payload(file: std.os.Fd, at: u64, len: u64, mut buf: std.bytes.Bytes) -> u64
-    needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError } {
     if Native.encrypted()==0 { return std.sys.Fs.read_at(file,at,len,mut buf)? }
     if len==0 { return 0 }
     let input=std.bytes.Bytes.new()
     if std.sys.Fs.read_at(file,0,1,mut input)?!=1 { fail std.sys.io(.UnexpectedEof,"file marker") }
     // Mixed stores can still have plaintext generations awaiting migration.
-    if input.view_of()[0]!=33 { return std.sys.Fs.read_at(file,at,len,mut buf)? }
+    let named=input.view_of()[0]==35
+    if !named && input.view_of()[0]!=33 { return std.sys.Fs.read_at(file,at,len,mut buf)? }
     if at<16384 { fail std.sys.io(.Invalid,"encrypted offset") }
     let index=(at-16384)/BLOCK_BYTES
     let skip=(at-16384)%BLOCK_BYTES
@@ -224,7 +251,8 @@ fn read_payload(file: std.os.Fd, at: u64, len: u64, mut buf: std.bytes.Bytes) ->
     let n=std.num.min(size-pos-TAG_BYTES,BLOCK_BYTES)
     input.clear()
     if std.sys.Fs.read_at(file,pos,n+TAG_BYTES,mut input)?!=n+TAG_BYTES { fail std.sys.io(.UnexpectedEof,"encrypted block") }
-    let salt=file_salt(file)?
+    let salt=file_salt(file,named)?
+    defer wipe(mut salt)
     let plain: [u8;65536]=[0;65536]
     defer std.mem.volatile_zero(mut plain)
     if Native.gcm(salt.view_of(),record_iv(index),input.view_of(),mut plain[0..n],0,0)!=1 {

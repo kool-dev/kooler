@@ -30,7 +30,7 @@ fn annotation_name(name: str) -> bool {
     !name.is_empty() && name.len()<=512 && !lower.starts_with("aws") && !lower.starts_with("s3") && annotation_chars(name)
 }
 
-fn annotation_meta(folder: str, file: str) -> Metadata needs { Native, std.sys.Fs }
+fn annotation_meta(folder: str, file: str) -> Metadata needs { std.sys.Env, Native, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path="$folder/$file"
     let meta=metadata(path)?
@@ -89,7 +89,7 @@ fn annotation_headers(move reply: http.Response, meta: Metadata, checksum: bool)
 }
 
 fn put_annotation(req: http.Request, q: Map<str,str>, dir: str, parent: Metadata, name: str, transfer: Transfer) -> http.Response
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     if transfer.size==0 || transfer.size>1048576 { return error_response(400,"InvalidRequest") }
     let folder=annotation_dir(dir,parent)
     let path="$folder/${std.enc.hex_32(std.crypto.sha256(name))}"

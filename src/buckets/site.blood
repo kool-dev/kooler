@@ -108,7 +108,7 @@ fn site_redirect(site: Site, host: str, key: str, status: u16) -> Option<http.Re
 // The caller holds the bucket lock until the download descriptor is open.
 // Only public response headers cross from object storage to the web origin.
 fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: Transfer, direct: bool = false) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path=object_path(dir,key)
     if !std.sys.Fs.exists(path)? { return http.Response.empty(404) }
     let meta=metadata(path)?

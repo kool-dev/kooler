@@ -3,7 +3,7 @@ namespace kooler
 // Resolve the ID against this key only. A later PUT or delete marker can
 // move the completed upload into history without changing its upload ID.
 fn completed_part_path(dir: str, key: str, id: str, versions: bool) -> str
-    needs { std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let current=object_path(dir,key)
     if std.sys.Fs.exists(current)? && metadata(current)?.upload_id==id { return current }
     let archive=history(dir,key)
@@ -76,7 +76,7 @@ fn get_part(req: http.Request, dir: str, bucket: str, key: str, q: Map<str,str>,
     else if mode=="ENABLED" && !part.checksum.is_empty() {
         reply=reply.with_header(checksum_name(part.algorithm),part.checksum)
     }
-    if meta.encrypted { reply=reply.with_header("x-amz-server-side-encryption","AES256") }
+    reply=encryption_headers(move reply,meta)
     if meta.version!="null" { reply=reply.with_header("x-amz-version-id",meta.version) }
     if !pending && storage_class(meta)!="STANDARD" { reply=reply.with_header("x-amz-storage-class",storage_class(meta)) }
     reply

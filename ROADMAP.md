@@ -62,8 +62,15 @@ tag identifies a build; production readiness requires the checks below.
   journal rows, three versions including the delete marker and one annotation.
   With whole-file and chunked replication, deleting a V1 journal preserved
   its source object and removed the rows from the next backup.
-- [ ] The remaining eight unavailable operations cover directory buckets
-  (3), acceleration (2), encryption updates, BitTorrent
+- [x] Add [UpdateObjectEncryption](OPERATIONS.md#change-an-object-encryption-key)
+  with locally provisioned keys on `main`. [Signed tests](tests/update_encryption_test.py)
+  verified scoped authorization, Object Lock, archived current objects,
+  historical multipart versions, unchanged checksums and standalone
+  snapshot recovery. Damaged headers, payloads and final tags blocked
+  publication. Whole-file and chunked HA each survived two leader failures
+  and produced a verified encrypted backup.
+- [ ] The remaining seven unavailable operations cover directory buckets
+  (3), acceleration (2), BitTorrent
   and Object Lambda.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
@@ -234,7 +241,7 @@ tag identifies a build; production readiness requires the checks below.
   All 288 selected Ceph cases passed, including four digest cases.
   [Signed SDK tests](tests/headers_test.py) verified malformed SigV4 dates,
   clock skew in both directions and unchanged bytes after rejected overwrites.
-- [ ] Track unsupported features explicitly, including KMS, SSE-C and broader IAM.
+- [ ] Track unsupported features explicitly, including AWS KMS, SSE-C and broader IAM.
 
 ## 3. Lightweight Blood implementation
 

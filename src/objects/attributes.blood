@@ -11,7 +11,7 @@ struct ObjectPart {
 }
 
 fn index_bytes(fd: std.os.Fd, meta: Metadata) -> std.bytes.Bytes
-    needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError } {
     if meta.index_size>1100000 { fail std.sys.io(.Invalid,"multipart index too large") }
     let buf = std.bytes.Bytes.with_capacity(meta.index_size)
     while buf.len()<meta.index_size {
@@ -25,7 +25,7 @@ fn index_bytes(fd: std.os.Fd, meta: Metadata) -> std.bytes.Bytes
 }
 
 fn preserve_index(path: str, dest: std.os.Fd, mut writer: PayloadWriter, meta: Metadata)
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     if meta.index_size==0 { return }
     let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
     defer close_file(move fd)
@@ -34,7 +34,7 @@ fn preserve_index(path: str, dest: std.os.Fd, mut writer: PayloadWriter, meta: M
 }
 
 fn object_parts(path: str, meta: Metadata) -> Vec<ObjectPart>
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
     let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
     defer close_file(move fd)
     let buf = index_bytes(fd,meta)?
@@ -63,7 +63,7 @@ fn object_parts(path: str, meta: Metadata) -> Vec<ObjectPart>
 }
 
 fn attributes(req: http.Request, path: str, meta: Metadata, date: str) -> http.Response
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
     let selected = Set.new<str>()
     for name in (req.header("x-amz-object-attributes") ?? "").split(",") {
         let field = name.trim()

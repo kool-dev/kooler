@@ -16,6 +16,7 @@
     "imagePullSecrets": {"type": "array", "items": {"type": "object", "required": ["name"]}},
     "existingSecret": {"type": "string", "minLength": 1},
     "encryptionSecret": {"type": "string"},
+    "objectKeysSecret": {"type": "string"},
     "storage": {"type": "string", "minLength": 1},
     "storageClass": {"type": "string"},
     "storageMode": {"enum": ["single", "replicated"]},

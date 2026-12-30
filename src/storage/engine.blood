@@ -89,7 +89,7 @@ fn sync_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
     std.sys.Fs.sync(dir, .Stable)?
 }
 
-fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError } {
     if Native.md5_begin()!=1 { fail std.sys.io(.Invalid,"start ETag") }
     defer Native.md5_close()
     let buf=std.bytes.Bytes.new()
@@ -109,7 +109,7 @@ fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native, std.sys
 
 // Keep the existing JSON-line format. Reserve the first 16 KiB for metadata;
 // legacy objects still locate their payload by subtracting size from file length.
-fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Random, Native }
+fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Random, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let folder = std.path.parent(path) ?? "."
     let object_file=path.ends_with(".obj")
@@ -183,7 +183,7 @@ fn leaf(path: str) -> str {
     parts[parts.len()-1].clone()
 }
 
-fn erase(dir: str, key: str) needs { Catalog, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn erase(dir: str, key: str) needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = object_path(dir, key)
     if !std.sys.Fs.exists(path)? { return }
     let bucket = leaf(dir)
@@ -199,7 +199,7 @@ fn erase(dir: str, key: str) needs { Catalog, std.sys.Fs, std.sys.Stdio, Native 
 @derive(Copy)
 enum CatalogMode { Open, Track, Rebuild }
 
-fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Fs, std.sys.Stdio, Native }
+fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let db=catalog_db(base)?
     provide { CatalogDB(move db,0) } {
@@ -207,7 +207,7 @@ fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Fs, std.sys.Std
     }
 }
 
-fn rebuild_catalog(base: str) needs { Native, Catalog, std.sys.Fs, std.sys.Stdio }
+fn rebuild_catalog(base: str) needs { std.sys.Env, Native, Catalog, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     begin_rebuild()?
     for dir in std.sys.Fs.list(base)? {
@@ -227,20 +227,20 @@ fn rebuild_catalog(base: str) needs { Native, Catalog, std.sys.Fs, std.sys.Stdio
     std.sys.Stdio.eprintln("Kooler: catalog rebuilt")
 }
 
-fn append_range(src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64, length: u64, expected: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn append_range(src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64, length: u64, expected: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let unused = PayloadHash {}
     append_hashed(src,dest,mut writer,start,length,expected,mut unused,false)?
 }
 
 fn append_hashed(src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64, length: u64, expected: str, mut whole: PayloadHash, collect: bool = true)
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
     defer close_file(move input)
     append_pinned(input,src,dest,mut writer,start,length,expected,mut whole,collect)?
 }
 
 fn append_pinned(input: std.os.Fd, src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64, length: u64, expected: str, mut whole: PayloadHash, collect: bool)
-    needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError } {
     let block = std.bytes.Bytes.with_capacity(262144)
     let sent = 0u64
     let digest = std.crypto.Sha256.new()
@@ -256,10 +256,11 @@ fn append_pinned(input: std.os.Fd, src: str, dest: std.os.Fd, mut writer: Payloa
     if !expected.is_empty() && std.enc.hex_32(digest.finish()) != expected { fail std.sys.io(.Invalid, src) }
 }
 
-fn new_stage(path: str) -> std.os.Fd from {} needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn new_stage(path: str, arn: str = "") -> std.os.Fd from {} needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .ReadWriteCreateNew)?
     errdefer close_file(move file)
     std.sys.Fs.write_all(file, std.text.repeat(" ", 16384))?
-    if Native.encrypted()==1 { initialize_encrypted(file)? }
+    if Native.encrypted()==1 { initialize_encrypted(file,arn)? }
+    else if !arn.is_empty() { fail std.sys.io(.Invalid,"encryption required") }
     file
 }

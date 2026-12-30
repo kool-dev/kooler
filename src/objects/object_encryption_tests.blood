@@ -1,0 +1,37 @@
+namespace kooler
+
+test "object encryption accepts one key ARN and rejects ambiguous or unsupported targets" {
+    let arn="arn:aws:kms:us-east-1:123456789012:key/abc-123"
+    let field="<KMSKeyArn>$arn</KMSKeyArn>"
+    let body="<ObjectEncryption><SSE-KMS>$field</SSE-KMS></ObjectEncryption>"
+    assert encryption_target(body)?==arn
+    let option="<BucketKeyEnabled>false</BucketKeyEnabled>"
+    assert encryption_target(body.replace(field,"$field$option"))?==arn
+    for bad in [body.replace(field,""),body.replace(field,"$field$field"),body.replace("SSE-KMS","SSE-S3"),
+        body.replace(field,"$field$option$option"),body.replace(field,"$field$option").replace("false","true"),
+        body.replace("123456789012","123"),body.replace("key/","alias/"),body.replace("abc-123","../../other"),
+        body.replace("abc-123",""),body.replace("us-east-1",""),body.replace("kms:","s3:"),
+        body.replace("abc-123","ñ"),body.replace("abc-123",std.text.repeat("x",2048))] {
+        assert (try encryption_target(bad)).is_err()
+    }
+}
+
+test "object encryption is distinct from bucket configuration and object write access" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        std.sys.Fs.make_dir_all("/store/photos")?
+        for action in ["UpdateObjectEncryption","PutEncryptionConfiguration","PutObject","GetObjectVersion"] {
+            let rule=Statement { Effect:"Allow",Action:["s3:$action"],Resource:["arn:aws:s3:::photos*"] }
+            let users: Vec<Identity>=[Identity { access:"app",secret:"local",Statement:[rule] }]
+            std.sys.write_text("/store/.users.json",std.json.encode(users))?
+            for q in ["encryption","encryption&versionId=null"] {
+                let params=parse_query(q)?
+                assert allowed_request("app",note_request("PUT",q)?,params)==(action=="UpdateObjectEncryption")
+                assert !allowed_request("app",note_request("DELETE",q)?,params)
+                assert !allowed_request("",note_request("PUT",q)?,params)
+            }
+            assert allowed_request("app",bucket_request("PUT","encryption")?,parse_query("encryption")?)==(action=="PutEncryptionConfiguration")
+        }
+    }
+}

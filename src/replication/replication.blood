@@ -135,7 +135,7 @@ fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, N
 }
 
 fn send_payload(peer: Peer, file: std.os.Fd, meta: Metadata, remote: str, target: str, scoped: bool) -> bool
-    needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
     let physical = std.sys.Fs.size(file)?
     if physical < overhead(meta) { return false }
     let len = physical - overhead(meta)

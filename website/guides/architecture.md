@@ -47,7 +47,23 @@ buffer across part boundaries and the part index. OpenSSL authenticates
 each record separately. Even a one-byte range request verifies the entire
 record containing that byte before sending it to the client. The 16 KiB
 metadata header has its own authentication tag and remains readable on
-disk. The file format is unchanged.
+disk.
+
+On `main`, [UpdateObjectEncryption](OPERATIONS.md#change-an-object-encryption-key)
+uses a `#` header marker for objects with a second local key. Existing
+AES256 generations keep the `!` format. The new header holds the ARN
+and reserves 32 bytes before the salt for its SHA-256 digest. Blood uses
+that digest to locate the external key. HMAC-SHA256 with the local key
+and random salt supplies the input to the existing master-key derivation.
+Both external keys are required. The header tag covers the ARN, digest
+and salt. The keys remain outside the store and its backups.
+
+The worker reads and authenticates the source, writes a new generation
+with fresh salt, checks the multipart index and verifies the staged bytes
+before atomic replacement. The version ID stays fixed. The catalog changes
+only for current versions. Raft commits the full replacement. A failed
+integrity check leaves the source untouched. The new format still needs
+independent security review.
 
 On `main`, `GetPart` reads an unfinished upload directly from its part
 file. After completion, Kooler looks for the upload ID in the current

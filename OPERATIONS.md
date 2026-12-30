@@ -97,8 +97,9 @@ use filesystem encryption to protect those too. `GetBucketEncryption`
 reports the default for new objects. The server stores a key identifier in
 `.sse-key-id` and refuses a missing or mismatched key on subsequent starts.
 Snapshots include this identifier and ciphertext. **Losing the key loses the
-data.** Never replace the live file or remove the identifier. In-place key
-rotation is unsupported.
+data.** Never replace the live file or remove the identifier. You cannot
+rotate the installation master key in place. On `main`, you can
+[change an individual object's key](#change-an-object-encryption-key).
 
 To migrate old payloads, take and verify an independent backup, stop all
 Kooler processes sharing this directory, set the key path, then run
@@ -134,9 +135,75 @@ include it. A rule change affects new writes only. Deleting the rule
 restores the server-wide AES256 default, including for future uploads.
 
 Without a storage key, GET returns `404 ServerSideEncryptionConfigurationNotFoundError`
-and PUT returns `501 NotImplemented`. KMS and S3 Bucket Keys are unsupported.
+and PUT returns `501 NotImplemented`. Bucket defaults support only AES256.
 Blocking SSE-C returns `403 AccessDenied` on customer-key uploads. Setting
 the block to `NONE` leaves SSE-C unsupported (`501`).
+
+### Change an object encryption key
+
+On `main`, `UpdateObjectEncryption` lets you add a second, locally managed
+key to an encrypted object or switch that version to another local key.
+Kooler accepts the S3 `SSEKMS` request and reports `aws:kms` on HEAD and
+GET. **The ARN identifies a local key.** Kooler never contacts AWS KMS,
+checks AWS account ownership or evaluates KMS policies. S3 Bucket Keys
+are unsupported.
+
+Upgrade all servers and recovery tools before the first update. Older
+binaries cannot read the new header. Keep `KOOLER_SSE_KEY_FILE` set and
+point `KOOLER_KMS_KEY_DIR` at a trusted absolute directory outside the
+store. Each key file contains 32 independent random bytes. Its name is
+the lowercase SHA-256 hex digest of the exact ARN followed by `.key`.
+For example, run this once in a private directory:
+
+```python
+import hashlib, os, secrets
+from pathlib import Path
+
+arn = "arn:aws:kms:us-east-1:123456789012:key/records-2026"
+directory = Path(os.environ["KOOLER_KMS_KEY_DIR"])
+path = directory / (hashlib.sha256(arn.encode()).hexdigest() + ".key")
+with path.open("xb") as key:
+    os.fchmod(key.fileno(), 0o600)
+    key.write(secrets.token_bytes(32))
+```
+
+Distribute the **same bytes** to all voters, workers, maintenance jobs
+and backup tools. Mount the directory read-only. Only trusted operators
+should be able to change its contents or symlinks. Back up the keys
+separately. Before updating an object, verify the new file is present
+on every voter. A voter missing a key can fail replay or reads.
+
+Grant `s3:UpdateObjectEncryption` on the object ARN. This permission
+allows any key in the configured directory. Ordinary read/write keys
+and bucket encryption permissions do not include it. With a signed
+boto3 client and the `arn` above:
+
+```python
+item = {"Bucket": "example", "Key": "records/2026.csv"}
+s3.update_object_encryption(
+    **item, ObjectEncryption={"SSEKMS": {"KMSKeyArn": arn}}
+)
+print(s3.head_object(**item)["SSEKMSKeyId"])
+```
+
+Add `VersionId` to `item` to select a specific version. Use this for
+retries if another writer might replace the current object. An update
+preserves the version, ETag, modification time, checksums, tags, multipart
+index and storage class. Archives remain subject to their restore windows.
+The server rejects plaintext sources, active retention and legal holds.
+Copies use the destination's encryption defaults.
+
+Allow space for another complete generation. The rewrite holds the
+object lock and, in HA, the publication lock. Kooler verifies the staged
+file before renaming it and replicates the replacement in HA. Repeating
+the same key verifies the existing file without rewriting it.
+
+Never replace the bytes behind an ARN. For rotation, provision a new
+ARN and update each version. Keep earlier keys for historical versions,
+Raft recovery and backups. If a key is missing or incorrect, restore the
+original file and run `kooler verify` on standalone storage or
+`cluster-verify` on an HA backup before retrying. Generating a replacement
+under the old name cannot recover the data.
 
 ## Access and maintenance
 

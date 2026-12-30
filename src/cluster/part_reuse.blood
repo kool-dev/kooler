@@ -23,7 +23,7 @@ fn recent_parts(folder: str) -> Map<str,str> needs { std.sys.Fs }
 // authenticated header carries the original salt. For encrypted files
 // only use authenticated parts matching the leader's plaintext digests.
 fn compose_stage(path: str, file: LogFile, recipe: str, header: [u8]) -> bool
-    needs { Native, std.sys.Fs, std.sys.Stdio }
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !file.name.ends_with(".obj") || header.len!=16384 { return false }
     if Native.encrypted()==1 {

@@ -33,7 +33,7 @@ struct SelectPlan {
 }
 
 fn select_object(req: http.Request, dir: str, key: str, mut transfer: Transfer) -> http.Response
-    needs { Native, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path=object_path(dir,key)
     if !std.sys.Fs.exists(path)? { return error_response(404,"NoSuchKey") }
     let meta=metadata(path)?

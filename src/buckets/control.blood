@@ -106,7 +106,7 @@ fn protected(meta: Metadata, override_governance: bool = false) -> bool needs { 
 }
 
 fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>, transfer: Transfer) -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchKey") }
     let meta = metadata(path)?
     if meta.deleted { return error_response(404, "NoSuchKey") }
@@ -162,23 +162,29 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
 
 // Replace the complete generation atomically, including legacy variable
 // headers, without changing the object's LastModified or version ID.
-fn replace_metadata(dir: str, path: str, stage: str, input: Metadata) -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn replace_metadata(dir: str, path: str, stage: str, input: Metadata, verify: bool = false) -> http.Response
+    needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     seal_sidecars(dir,input,stage)?
     let meta = input.clone()
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
-    let fd = new_stage(stage)?
+    let fd = new_stage(stage,meta.kms_arn)?
     defer close_file(move fd)
+    if verify {
+        let free=Native.free(fd.borrow().raw_fd())
+        let floor=std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0") ?? 0
+        if free<floor || free-floor<meta.size+overhead(meta) { return error_response(507,"InsufficientStorage") }
+    }
     let writer=PayloadWriter {}
-    defer clear_pending(mut writer)
+    defer clear_writer(mut writer)
     append_range(path,fd,mut writer,length-meta.size,meta.size,meta.sha256)?
     preserve_index(path,fd,mut writer,meta)?
     emit_record(fd,mut writer)?
     meta.encrypted = Native.encrypted() == 1
     let header = std.json.encode(meta)
-    if header.len() >= 16335 { return error_response(400, "MetadataTooLarge") }
-    write_header(fd, header)?
+    if header.len() >= 16335 || (!meta.kms_arn.is_empty() && header.len()>=16303) { return error_response(400, "MetadataTooLarge") }
+    write_header(fd, header,meta.kms_arn)?
     std.sys.Fs.sync(fd, .Stable)?
+    if verify || !meta.kms_arn.is_empty() { verify_payload(stage,metadata(stage)?)? }
     let current = path.ends_with(".obj")
     if current && !reserve(leaf(dir),meta.key,meta.size)? { fail std.sys.io(.Invalid,path) }
     std.sys.Fs.rename(stage, path)?

@@ -1,0 +1,42 @@
+namespace kooler
+
+// Named generations start with '#' and reserve 32 bytes before the salt
+// for SHA-256(ARN). Neither the key nor the effective salt goes to disk.
+priv const KEY_OFFSET: u64 = 16304
+
+fn named_salt(id: [u8], salt: [u8]) -> [u8;32] needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let dir=std.sys.Env.var("KOOLER_KMS_KEY_DIR") ?? ""
+    if !dir.starts_with("/") || id.len!=32 || salt.len!=32 { fail std.sys.io(.Invalid,"local KMS configuration") }
+    // The operator controls this directory. Kubernetes Secret projections
+    // use symlinks to switch between complete revisions.
+    let key=std.sys.Fs.read_regular_bounded("$dir/${std.enc.hex_str(id)}.key",32)?
+    defer wipe(mut key)
+    if key.len()!=32 { fail std.sys.io(.Invalid,"local KMS key length") }
+    // The existing OpenSSL path derives the record key from this value
+    // and the installation master. Both external keys are required.
+    std.crypto.hmac_sha256(key.view_of(),salt)
+}
+
+fn wipe(mut buffer: std.bytes.Bytes) {
+    let bytes=buffer.slice_mut(0,buffer.len())
+    std.mem.volatile_zero(mut bytes)
+}
+
+fn key_available(arn: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let id=std.crypto.sha256(arn)
+    let .Some(probe)=(try named_salt(id,id)).ok() else { return false }
+    std.mem.volatile_zero(mut probe)
+    true
+}
+
+fn valid_named_header(header: [u8]) -> bool needs { std.sys.Fs, std.sys.Env, Native } {
+    if header.len!=16384 { return false }
+    let .Some(salt)=(try named_salt(header[KEY_OFFSET..16336],header[16336..16368])).ok() else { return false }
+    defer std.mem.volatile_zero(mut salt)
+    let empty: [u8;1]=[0;1]
+    Native.gcm(salt,record_iv(std.u64.MAX),header,mut empty[0..0],1,0)==1
+}
+
+fn matches_named_key(header: [u8], arn: str) -> bool {
+    valid_key_arn(arn) && std.enc.hex_str(header[KEY_OFFSET..16336])==std.enc.hex_32(std.crypto.sha256(arn))
+}

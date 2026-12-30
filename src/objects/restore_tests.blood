@@ -17,7 +17,7 @@ test "restore validates days and retrieval tiers before changing a grant" {
 }
 
 test "restore expires at midnight and cannot transfer across a generation or class" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
         let dir="/photos"
         std.sys.Fs.make_dir_all(dir)?
         let meta=Metadata { key:"a",acl_id:"first",size:3,media:"text/plain",etag:"same",modified:"",headers:Map.new<str,str>() }
