@@ -246,6 +246,77 @@ request ID and response status. They omit query strings, headers, early
 authentication and body failures, preflight, logging configuration calls
 and final transfer outcomes. Use `KOOLER_AUDIT` for early denials.
 
+### Bucket metadata reports
+
+On `main`, use a signed boto3 client to start a journal and enable two
+on-demand reports for an existing bucket:
+
+```python
+s3.create_bucket_metadata_configuration(
+    Bucket="example",
+    MetadataConfiguration={
+        "JournalTableConfiguration": {
+            "RecordExpiration": {"Expiration": "ENABLED", "Days": 30}
+        },
+        "InventoryTableConfiguration": {"ConfigurationState": "ENABLED"},
+        "AnnotationTableConfiguration": {"ConfigurationState": "ENABLED"},
+    },
+)
+print(s3.get_bucket_metadata_configuration(Bucket="example")
+      ["GetBucketMetadataConfigurationResult"])
+```
+
+Run the CLI against a standalone store or a verified backup. Set
+`KOOLER_DATA` to the directory containing the buckets and supply the
+original `KOOLER_SSE_KEY_FILE` for encrypted stores. For HA, use a
+`cluster-backup` export. A report locks the store until it finishes.
+Use a snapshot for large buckets or slow output streams.
+
+```sh
+kooler metadata example journal
+kooler metadata example inventory
+kooler metadata example annotations
+```
+
+Each command writes one JSON object per line in filesystem order.
+Protect the output like the source bucket. The CLI uses filesystem
+access and can see every version regardless of S3 policy.
+
+- `journal` starts at configuration time. It records S3 object creation
+  and removal events, including copies, completed uploads and delete
+  markers. Sort by `modified` for timestamps and use `id` to identify
+  distinct events. Tag edits, lifecycle jobs and internal writes are
+  outside its scope. On standalone, a crash or write error after object
+  publication can leave a gap. Check the object before retrying a 500.
+- `inventory` reads all stored versions and delete markers, including
+  older objects. For scheduled CSV delivery, use [bucket inventory](#bucket-inventory).
+- `annotations` lists each annotation's parent key and version, name,
+  timestamp, size and ETag. The report excludes annotation payloads.
+
+The journal accepts 7–2,147,483,647 whole days. To keep all records,
+set `Expiration` to `DISABLED` and omit `Days`. Reports hide expired
+rows immediately. Run `kooler maintain --once` or set
+`KOOLER_HA_EXPIRY_SECONDS` to remove them from disk. Increasing retention
+can reveal rows that haven't been removed yet. Encrypted stores use
+16 KiB per journal event per replica, outside the live object quota.
+The header stays readable on disk and carries an authentication tag.
+
+Grant `s3:CreateBucketMetadataTableConfiguration`,
+`s3:GetBucketMetadataTableConfiguration` or
+`s3:DeleteBucketMetadataTableConfiguration` on the bucket ARN for
+either API version. V2 updates require the corresponding
+`s3:UpdateBucketMetadataJournalTableConfiguration`,
+`s3:UpdateBucketMetadataInventoryTableConfiguration` or
+`s3:UpdateBucketMetadataAnnotationTableConfiguration` action.
+**Deleting the configuration removes its journal.** Export any history
+you need first. Object versions and annotations stay in place.
+
+Kooler accepts one configuration per bucket. The legacy V1 API stores
+the destination ARN and table name as local identifiers and supports
+only the journal. `ACTIVE` refers to the local report. Kooler sends
+no data to AWS and creates no Iceberg tables. It rejects IAM roles,
+KMS settings and explicit `AES256` on plaintext stores.
+
 ### Bucket analytics
 
 On `main`, use storage class analysis to see how much space current

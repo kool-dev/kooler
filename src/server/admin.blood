@@ -29,6 +29,12 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
         if !std.sys.Fs.exists("$folder/.created")? { fail std.sys.io(.Invalid, folder) }
         buckets += 1
         for entry in std.sys.Fs.list(folder)? {
+            if verify && entry.name==".metadata" { let _=read_tables(folder)? }
+            if verify && entry.name==".journal" {
+                for file in std.sys.Fs.list("$folder/.journal")? {
+                    if !file.name.ends_with(".tmp") { let _=journal_row(folder,file.name)? }
+                }
+            }
             if verify && entry.name==".annotations" {
                 for generation in std.sys.Fs.list("$folder/.annotations")? {
                     let notes="$folder/.annotations/${generation.name}"

@@ -1,0 +1,74 @@
+namespace kooler
+
+test "metadata tables reject malformed settings and isolate updates" {
+    let expiry="<RecordExpiration><Expiration>ENABLED</Expiration><Days>7</Days></RecordExpiration>"
+    let journal="<JournalTableConfiguration>$expiry</JournalTableConfiguration>"
+    let state="<ConfigurationState>ENABLED</ConfigurationState>"
+    let inventory="<InventoryTableConfiguration>$state</InventoryTableConfiguration>"
+    let body="<MetadataConfiguration>$journal$inventory</MetadataConfiguration>"
+    let op="metadataConfiguration"
+    let empty=MetadataTables {}
+    let config=parse_tables(body,op,empty,false)?
+    assert config.days==7 && config.inventory && !config.annotations
+    let changed=parse_tables(journal.replace("7","2147483647"),"metadataJournalTable",config,false)?
+    assert changed.days==2147483647 && changed.inventory
+    let aes="<EncryptionConfiguration><SseAlgorithm>AES256</SseAlgorithm></EncryptionConfiguration>"
+    let sealed=body.replace(state,"$state$aes")
+    assert parse_tables(sealed,op,empty,true)?.inventory
+    assert (try parse_tables(sealed,op,empty,false)).is_err()
+    for bad in [body.replace(journal,""),body.replace("7","6"),body.replace("7","2147483648"),
+        body.replace("ENABLED","DISABLED"),body.replace(state,"$state$state"),body.replace(expiry,""),
+        body.replace(state,"<Role>arn</Role>"),body.replace(state,"<ConfigurationState>ACTIVE</ConfigurationState>"),
+        body.replace(inventory,"$inventory$inventory"),sealed.replace("AES256","aws:kms")] {
+        assert (try parse_tables(bad,op,empty,true)).is_err()
+    }
+    assert table_control(parse_query("metadataTable&metadataConfiguration")?)=="invalid"
+    assert table_control(parse_query("metadataJournalTable=foo")?)=="invalid"
+    assert !table_destination("arn:aws:s3tables:us-east-1:123456789012:bucket/test","../test")
+}
+
+test "metadata configuration permissions follow the S3 action for each API" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        std.sys.Fs.make_dir_all("/store/photos")?
+        for (method,query,action) in [
+            ("POST","metadataTable","CreateBucketMetadataTableConfiguration"),
+            ("POST","metadataConfiguration","CreateBucketMetadataTableConfiguration"),
+            ("GET","metadataTable","GetBucketMetadataTableConfiguration"),
+            ("GET","metadataConfiguration","GetBucketMetadataTableConfiguration"),
+            ("DELETE","metadataTable","DeleteBucketMetadataTableConfiguration"),
+            ("DELETE","metadataConfiguration","DeleteBucketMetadataTableConfiguration"),
+            ("PUT","metadataJournalTable","UpdateBucketMetadataJournalTableConfiguration"),
+            ("PUT","metadataInventoryTable","UpdateBucketMetadataInventoryTableConfiguration"),
+            ("PUT","metadataAnnotationTable","UpdateBucketMetadataAnnotationTableConfiguration")
+        ] {
+            let q=parse_query(query)?
+            let req=bucket_request(method,query)?
+            for grant in [action.clone(),"GetBucketMetadataTableConfiguration","ListBucket"] {
+                let rule=Statement { Effect:"Allow",Action:["s3:$grant"],Resource:["arn:aws:s3:::photos"] }
+                let users: Vec<Identity>=[Identity { access:"app",secret:"local",Statement:[rule] }]
+                std.sys.write_text("/store/.users.json",std.json.encode(users))?
+                assert allowed_request("app",req,q)==(grant==action)
+                assert !allowed_request("app",note_request(method,query)?,q)
+            }
+        }
+    }
+}
+
+test "metadata journal expiry uses elapsed days and rechecks retention before removal" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        let end=604800000000001i64
+        assert !journal_due("1-id",end-1,7)
+        assert journal_due("1-id",end,7)
+        assert !journal_due("1-id",end,0)
+        assert !journal_due("1-id",end,2147483647)
+        let dir="/photos"
+        std.sys.Fs.make_dir_all("$dir/.journal")?
+        std.sys.write_text("$dir/.metadata",std.json.encode(MetadataTables {}))?
+        let rows: Vec<str>=["1-id"]
+        std.sys.write_text("$dir/.journal/1-id","kept")?
+        assert !expire_rows(dir,mut rows,16)?
+        assert std.sys.Fs.exists("$dir/.journal/1-id")?
+    }
+}

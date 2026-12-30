@@ -1,0 +1,189 @@
+namespace kooler
+
+// V1 identifies a customer destination. V2 uses the bucket's local namespace.
+@derive(std.Json)
+struct MetadataTables {
+    arn: str = ""
+    name: str = "journal"
+    days: u64 = 0
+    inventory: bool = false
+    annotations: bool = false
+}
+
+fn table_control(q: Map<str,str>) -> str {
+    if q.is_empty() { return "" }
+    let op=""
+    for name in ["metadataConfiguration","metadataTable","metadataJournalTable","metadataInventoryTable","metadataAnnotationTable"] {
+        let .Some(value)=q.lookup(name) else { continue }
+        if !op.is_empty() || !value.is_empty() { return "invalid" }
+        op=name.clone()
+    }
+    op
+}
+
+fn table_action(op: str, method: http.Method) -> str {
+    if op=="metadataConfiguration" || op=="metadataTable" {
+        return match method {
+            .Get => "s3:GetBucketMetadataTableConfiguration",
+            .Post => "s3:CreateBucketMetadataTableConfiguration",
+            .Delete => "s3:DeleteBucketMetadataTableConfiguration",
+            _ => "",
+        }
+    }
+    if method!=.Put { return "" }
+    match op {
+        "metadataJournalTable" => "s3:UpdateBucketMetadataJournalTableConfiguration",
+        "metadataInventoryTable" => "s3:UpdateBucketMetadataInventoryTableConfiguration",
+        "metadataAnnotationTable" => "s3:UpdateBucketMetadataAnnotationTableConfiguration",
+        _ => "",
+    }
+}
+
+fn table_enabled(state: str) -> bool fails { std.Malformed } {
+    if state!="ENABLED" && state!="DISABLED" { fail std.Malformed { at:0 } }
+    state=="ENABLED"
+}
+
+fn table_destination(arn: str, name: str) -> bool {
+    let parts=arn.split(":")
+    if parts.len()!=6 || parts[0]!="arn" || parts[1]!="aws" || parts[2]!="s3tables" ||
+        parts[3].is_empty() || parts[4].len()!=12 || !parts[5].starts_with("bucket/") ||
+        !valid_bucket(parts[5][7..parts[5].len()]) || name.is_empty() || name.len()>255 { return false }
+    for c in parts[4].chars() { if c<48 || c>57 { return false } }
+    for c in parts[3].chars() { if !(c>=97 && c<=122 || c>=48 && c<=57 || c==45) { return false } }
+    for c in name.chars() { if !(c>=97 && c<=122 || c>=48 && c<=57 || c==95) { return false } }
+    true
+}
+
+fn parse_tables(body: [u8], op: str, previous: MetadataTables, encrypted: bool) -> MetadataTables fails { std.Malformed } {
+    let root_name=match op {
+        "metadataTable" => "MetadataTableConfiguration",
+        "metadataConfiguration" => "MetadataConfiguration",
+        "metadataJournalTable" => "JournalTableConfiguration",
+        "metadataInventoryTable" => "InventoryTableConfiguration",
+        "metadataAnnotationTable" => "AnnotationTableConfiguration",
+        _ => fail std.Malformed { at:0 },
+    }
+    let config=previous.clone()
+    let fields=elements(body,root_name)?
+    if op=="metadataTable" {
+        let dest="MetadataTableConfiguration/S3TablesDestination"
+        config.arn=value_of(fields,"$dest/TableBucketArn")
+        config.name=value_of(fields,"$dest/TableName")
+        if fields.len()!=4 || !fields[2].value.trim().is_empty() || !fields[3].value.trim().is_empty() ||
+            !table_destination(config.arn,config.name) { fail std.Malformed { at:0 } }
+        return config
+    }
+    let values=Map.new<str,str>()
+    for field in fields {
+        let path=field.name.clone()
+        if op=="metadataConfiguration" {
+            if path==root_name {
+                if !field.value.trim().is_empty() { fail std.Malformed { at:0 } }
+                continue
+            }
+            path=path[root_name.len()+1..path.len()].clone()
+        }
+        if values.contains(path) { fail std.Malformed { at:0 } }
+        values.insert(path.clone(),field.value.clone())
+    }
+    let known=Set.new<str>()
+    for table in ["JournalTableConfiguration","InventoryTableConfiguration","AnnotationTableConfiguration"] {
+        if !values.contains(table) {
+            if table=="JournalTableConfiguration" && op=="metadataConfiguration" { fail std.Malformed { at:0 } }
+            continue
+        }
+        if !(values.get(table) ?? "").trim().is_empty() { fail std.Malformed { at:0 } }
+        known.insert(table.clone())
+        let enc="$table/EncryptionConfiguration"
+        if values.contains(enc) {
+            if !encrypted || op=="metadataJournalTable" || !(values.get(enc) ?? "").trim().is_empty() ||
+                values.lookup("$enc/SseAlgorithm")!=.Some("AES256") { fail std.Malformed { at:0 } }
+            known.insert(enc.clone())
+            known.insert("$enc/SseAlgorithm")
+        }
+        if table=="JournalTableConfiguration" {
+            let exp="$table/RecordExpiration"
+            if !(values.get(exp) ?? "").trim().is_empty() { fail std.Malformed { at:0 } }
+            known.insert(exp.clone())
+            known.insert("$exp/Expiration")
+            config.days=0
+            if table_enabled(values.get("$exp/Expiration") ?? "")? {
+                known.insert("$exp/Days")
+                config.days=std.num.parse_u64(values.get("$exp/Days") ?? "") ?? 0
+                if config.days<7 || config.days>2147483647 { fail std.Malformed { at:0 } }
+            }
+        } else {
+            known.insert("$table/ConfigurationState")
+            let enabled=table_enabled(values.get("$table/ConfigurationState") ?? "")?
+            if table=="InventoryTableConfiguration" { config.inventory=enabled }
+            else { config.annotations=enabled }
+        }
+    }
+    for path in values.keys_view() { if !known.contains(path) { fail std.Malformed { at:0 } } }
+    config
+}
+
+fn table_state_xml(kind: str, name: str, enabled: bool) -> str {
+    let state=if enabled { "<ConfigurationState>ENABLED</ConfigurationState><TableStatus>ACTIVE</TableStatus><TableName>$name</TableName>" }
+        else { "<ConfigurationState>DISABLED</ConfigurationState>" }
+    "<${kind}TableConfigurationResult>$state</${kind}TableConfigurationResult>"
+}
+
+fn tables_xml(bucket: str, config: MetadataTables, legacy: bool) -> http.Response {
+    let ns="xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\""
+    let name=escape(config.name)
+    let arn=escape(config.arn)
+    let dest="<TableNamespace>$bucket</TableNamespace>"
+    if !arn.is_empty() { dest.push("<TableBucketArn>$arn</TableBucketArn><TableBucketType>customer</TableBucketType>") }
+    if legacy {
+        let target="<TableBucketArn>$arn</TableBucketArn><TableName>$name</TableName><TableArn>$arn/table/$name</TableArn><TableNamespace>$bucket</TableNamespace>"
+        return xml("<GetBucketMetadataTableConfigurationResult $ns><MetadataTableConfigurationResult><S3TablesDestinationResult>$target</S3TablesDestinationResult></MetadataTableConfigurationResult><Status>ACTIVE</Status></GetBucketMetadataTableConfigurationResult>")
+    }
+    let expiry=if config.days==0 { "<Expiration>DISABLED</Expiration>" } else { "<Expiration>ENABLED</Expiration><Days>${config.days}</Days>" }
+    let journal="<JournalTableConfigurationResult><TableStatus>ACTIVE</TableStatus><TableName>$name</TableName><RecordExpiration>$expiry</RecordExpiration></JournalTableConfigurationResult>"
+    let inventory=table_state_xml("Inventory","inventory",config.inventory)
+    let notes=table_state_xml("Annotation","annotations",config.annotations)
+    xml("<GetBucketMetadataConfigurationResult $ns><MetadataConfigurationResult><DestinationResult>$dest</DestinationResult>$journal$inventory$notes</MetadataConfigurationResult></GetBucketMetadataConfigurationResult>")
+}
+
+fn read_tables(dir: str) -> MetadataTables needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<MetadataTables>(std.sys.Fs.read_text("$dir/.metadata")?)?
+}
+
+fn bucket_tables(req: http.Request, dir: str, op: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
+    let path="$dir/.metadata"
+    let exists=std.sys.Fs.exists(path)?
+    let legacy=op=="metadataTable"
+    let config=MetadataTables {}
+    if req.method()==.Post {
+        if exists { return error_response(409,"MetadataConfigurationAlreadyExists") }
+    } else {
+        if !exists {
+            if req.method()==.Delete { return http.Response.no_content() }
+            return error_response(404,"NoSuchMetadataConfiguration")
+        }
+        config=read_tables(dir)?
+        if legacy && config.arn.is_empty() { return error_response(404,"NoSuchMetadataTableConfiguration") }
+        if req.method()==.Get { return tables_xml(leaf(dir),config,legacy) }
+        if req.method()==.Delete {
+            if std.sys.Fs.exists("$dir/.journal")? {
+                std.sys.Fs.remove_tree("$dir/.journal")?
+                changed("$dir/.journal")?
+            }
+            std.sys.Fs.remove(path)?
+            changed(path)?
+            sync_dir(dir)?
+            return http.Response.no_content()
+        }
+        if !config.arn.is_empty() { return error_response(400,"InvalidRequest") }
+    }
+    let .Some(updated)=(try parse_tables(req.body_bytes(),op,config,Native.encrypted()==1)).ok() else {
+        return error_response(400,"InvalidRequest")
+    }
+    raft_write(dir,".metadata",std.json.encode(updated))?
+    changed(path)?
+    http.Response.empty(200)
+}

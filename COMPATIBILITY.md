@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates bucket metadata reports, archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -104,14 +104,14 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 
 | Operation | Status | Area |
 | --- | --- | --- |
-| CreateBucketMetadataConfiguration | No | Metadata tables |
-| CreateBucketMetadataTableConfiguration | No | Metadata tables |
+| CreateBucketMetadataConfiguration | Partial | Enables [local metadata reports](OPERATIONS.md#bucket-metadata-reports). No S3 Tables delivery, Iceberg, IAM roles or KMS. |
+| CreateBucketMetadataTableConfiguration | Partial | V1 journal only. The destination ARN and name identify a local report. |
 | CreateSession | No | Directory buckets |
 | DeleteBucketAnalyticsConfiguration | Core | Idempotent by ID. Delivered CSV files remain in the destination. |
 | DeleteBucketIntelligentTieringConfiguration | Core | Idempotent removal by ID. |
 | DeleteBucketInventoryConfiguration | Core | Idempotent by ID. Existing reports remain in the destination. |
-| DeleteBucketMetadataConfiguration | No | Metadata tables |
-| DeleteBucketMetadataTableConfiguration | No | Metadata tables |
+| DeleteBucketMetadataConfiguration | Partial | Removes the local configuration and journal, including V1. |
+| DeleteBucketMetadataTableConfiguration | Partial | Removes a V1 configuration and its local journal. |
 | DeleteBucketMetricsConfiguration | Core | Idempotent removal by ID. |
 | DeleteBucketReplication | Core | Idempotent removal. Leaves previously delivered objects in place. |
 | DeleteBucketWebsite | Core | Idempotent removal. Leaves objects and access settings intact. |
@@ -121,8 +121,8 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketIntelligentTieringConfiguration | Core | Returns the saved configuration or `404 NoSuchConfiguration`. |
 | GetBucketInventoryConfiguration | Core | Returns the saved schedule or `404 NoSuchConfiguration`. |
 | GetBucketLogging | Core | Reads the destination, prefix and key format. |
-| GetBucketMetadataConfiguration | No | Metadata tables |
-| GetBucketMetadataTableConfiguration | No | Metadata tables |
+| GetBucketMetadataConfiguration | Partial | Local namespace, table states and journal retention. No AWS-managed table ARNs. |
+| GetBucketMetadataTableConfiguration | Partial | V1 destination and local status. The table ARN is synthetic. |
 | GetBucketMetricsConfiguration | Core | Returns the saved rule or `404 NoSuchConfiguration`. |
 | GetBucketNotification | Partial | Legacy view of the local queue rule. |
 | GetBucketNotificationConfiguration | Partial | Reads a single local queue rule, including prefix and suffix filters. |
@@ -150,9 +150,9 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | RenameObject | No | Directory buckets |
 | RestoreObject | Partial | [Temporary access](OPERATIONS.md#restore-an-archived-object) to current or named `GLACIER` and `DEEP_ARCHIVE` generations. Local restores complete immediately. No offline tier, restore notifications, job upgrades or SELECT restore jobs. |
 | SelectObjectContent | Partial | [SQL subset](OPERATIONS.md#query-an-object) over CSV, JSON Lines and JSON documents, including gzip. Streams CSV or JSON with progress, statistics and terminal events. No Parquet, BZIP2 or `ScanRange`. |
-| UpdateBucketMetadataAnnotationTableConfiguration | No | Metadata tables |
-| UpdateBucketMetadataInventoryTableConfiguration | No | Metadata tables |
-| UpdateBucketMetadataJournalTableConfiguration | No | Metadata tables |
+| UpdateBucketMetadataAnnotationTableConfiguration | Partial | Enables or disables a local report of annotation names, sizes, ETags and timestamps by version. |
+| UpdateBucketMetadataInventoryTableConfiguration | Partial | Enables or disables an on-demand report of versions and delete markers. |
+| UpdateBucketMetadataJournalTableConfiguration | Partial | Changes local retention. Physical cleanup requires maintenance or HA expiry scans. |
 | UpdateObjectEncryption | No | In-place encryption API |
 | WriteGetObjectResponse | No | Object Lambda |
 

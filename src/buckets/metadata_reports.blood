@@ -1,0 +1,142 @@
+namespace kooler
+
+// One immutable record per successful object notice. Keep object keys out
+// of filenames and reuse the storage header's authentication and migration.
+fn journal_notices(bucket: str, notices: Vec<Notice>, stage: str)
+    needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let dir="${root()}/$bucket"
+    let now=std.sys.Clock.wall()
+    for event in notices {
+        let id="${now.ns}-${random_id()?}"
+        let row=Metadata { key:id.clone(),media:"application/x-kooler-journal",size:0,
+            modified:std.time.format_rfc3339(now),etag:event.etag.clone(),version:event.version.clone(),
+            sha256:std.enc.hex_32(std.crypto.sha256("")),headers:Map.new<str,str>() }
+        row.headers.insert("event",event.name.clone())
+        row.headers.insert("key",event.key.clone())
+        row.headers.insert("size","${event.size}")
+        store_sidecar(dir,".journal",row,stage)?
+    }
+}
+
+fn journal_row(dir: str, id: str) -> Metadata needs { Native, std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let row=metadata("$dir/.journal/$id")?
+    if row.key!=id || row.media!="application/x-kooler-journal" || row.size!=0 ||
+        !id.starts_with("${std.time.parse_rfc3339(row.modified)?.ns}-") ||
+        !row.headers.contains("key") || !row.headers.contains("event") || !row.headers.contains("size") {
+        fail std.sys.io(.Invalid,id)
+    }
+    row
+}
+
+fn journal_due(id: str, now: i64, days: u64) -> bool {
+    if days==0 { return false }
+    let .Some(end)=(try id.find("-")).ok() else { return false }
+    let .Some(stamp)=(try std.num.parse_u64(id[0..end])).ok() else { return false }
+    now>0 && stamp<=now.to_u64() && (now.to_u64()-stamp)/86400000000000>=days
+}
+
+fn due_rows(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let rows=Vec.new<str>()
+    if !std.sys.Fs.exists("$dir/.journal")? { return rows }
+    let config=read_tables(dir)?
+    if config.days==0 { return rows }
+    let now=std.sys.Clock.wall().ns
+    for file in std.sys.Fs.list("$dir/.journal")? {
+        if !file.name.ends_with(".tmp") && journal_due(file.name,now,config.days) { rows.push(file.name.clone()) }
+    }
+    rows
+}
+
+fn expire_rows(dir: str, mut rows: Vec<str>, limit: u64) -> bool
+    needs { Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if rows.is_empty() || !std.sys.Fs.exists("$dir/.journal")? { rows=[]; return false }
+    let days=read_tables(dir)?.days
+    let now=std.sys.Clock.wall().ns
+    let removed=false
+    for _ in 0..limit {
+        let .Some(id)=(try rows.pop()).ok() else { break }
+        if !journal_due(id,now,days) { continue }
+        let path="$dir/.journal/$id"
+        if !std.sys.Fs.exists(path)? { continue }
+        let _=journal_row(dir,id)?
+        std.sys.Fs.remove(path)?
+        changed(path)?
+        removed=true
+    }
+    if removed { sync_dir("$dir/.journal")? }
+    removed
+}
+
+@derive(std.Json)
+struct TableRow {
+    bucket: str
+    key: str
+    version: str
+    modified: str
+    size: u64
+    etag: str
+    event: str = ""
+    id: str = ""
+    annotation: str = ""
+    storage_class: str = ""
+    deleted: bool = false
+    current: bool = false
+}
+
+priv fn report_generation(dir: str, path: str, current: bool, notes: bool)
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let meta=metadata(path)?
+    let row=TableRow { bucket:leaf(dir),key:meta.key.clone(),version:meta.version.clone(),current,
+        modified:meta.modified.clone(),size:meta.size,etag:meta.etag.clone(),storage_class:storage_class(meta),deleted:meta.deleted }
+    if !notes { return std.sys.Stdio.write_out("${std.json.encode(row)}\n")? }
+    let folder=annotation_dir(dir,meta)
+    if meta.deleted || !std.sys.Fs.exists(folder)? { return }
+    for file in std.sys.Fs.list(folder)? {
+        let note=annotation_meta(folder,file.name)?
+        row.annotation=note.key.clone()
+        row.size=note.size
+        row.modified=note.modified.clone()
+        row.etag=note.etag.clone()
+        std.sys.Stdio.write_out("${std.json.encode(row)}\n")?
+    }
+}
+
+fn metadata_report(bucket: str, table: str)
+    needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !valid_bucket(bucket) { fail std.sys.io(.Invalid,bucket) }
+    let base=root()
+    let snapshot=std.sys.Fs.exists("$base/.snapshot")?
+    let lock=std.sys.Fs.open("$base/.lock",if snapshot { .ReadNonBlockNoFollow } else { .ReadWriteCreateNoFollow })?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.Exclusive)?
+    let dir="$base/$bucket"
+    let config=read_tables(dir)?
+    if table=="journal" {
+        if !std.sys.Fs.exists("$dir/.journal")? { return }
+        let now=std.sys.Clock.wall().ns
+        for file in std.sys.Fs.list("$dir/.journal")? {
+            if file.name.ends_with(".tmp") || journal_due(file.name,now,config.days) { continue }
+            let item=journal_row(dir,file.name)?
+            let row=TableRow { bucket:bucket.clone(),id:file.name.clone(),event:item.headers.get("event") ?? "",
+                key:item.headers.get("key") ?? "",size:std.num.parse_u64(item.headers.get("size") ?? "") ?? 0,
+                version:item.version.clone(),modified:item.modified.clone(),etag:item.etag.clone() }
+            std.sys.Stdio.write_out("${std.json.encode(row)}\n")?
+        }
+        return
+    }
+    let notes=table=="annotations"
+    if !(notes && config.annotations || table=="inventory" && config.inventory) { fail std.sys.io(.Invalid,table) }
+    for entry in std.sys.Fs.list(dir)? {
+        let path="$dir/${entry.name}"
+        if entry.kind==.File && entry.name.ends_with(".obj") {
+            report_generation(dir,path,true,notes)?
+        } else if entry.kind==.Dir && entry.name.starts_with("history-") {
+            for prior in std.sys.Fs.list(path)? { report_generation(dir,"$path/${prior.name}",false,notes)? }
+        }
+    }
+}

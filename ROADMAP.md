@@ -54,8 +54,16 @@ tag identifies a build; production readiness requires the checks below.
   readable after failover and reboot. An encrypted standalone snapshot
   preserved the deadline and bytes. Corrupting the restore record's
   authentication tag caused GET to fail.
-- [ ] The remaining 17 unavailable operations cover metadata tables (9),
-  directory buckets (3), acceleration (2), encryption updates, BitTorrent
+- [x] Implement all nine [bucket metadata operations](OPERATIONS.md#bucket-metadata-reports)
+  on `main` with local JSON Lines reports. [Blood tests](src/buckets/metadata_tables_tests.blood)
+  checked permissions, validation and retention. [Signed clients](tests/metadata_test.py)
+  verified standalone restart, expiry cleanup and encryption migration.
+  After two encrypted HA leader failures, a verified backup yielded three
+  journal rows, three versions including the delete marker and one annotation.
+  With whole-file and chunked replication, deleting a V1 journal preserved
+  its source object and removed the rows from the next backup.
+- [ ] The remaining eight unavailable operations cover directory buckets
+  (3), acceleration (2), encryption updates, BitTorrent
   and Object Lambda.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage

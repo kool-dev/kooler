@@ -75,6 +75,11 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    let tables=table_control(q)
+    if !tables.is_empty() {
+        let action=table_action(tables,req.method())
+        return !has_key && !action.is_empty() && permits(rules,action,arn)
+    }
     if q.contains("restore") {
         return has_key && req.method()==.Post && permits(rules,"s3:RestoreObject",arn)
     }

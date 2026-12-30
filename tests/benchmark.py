@@ -75,7 +75,7 @@ def profile_summary(nodes):
 
 
 @contextmanager
-def deployment(image, ha, workers, profile, volumes=None, encryption=None):
+def deployment(image, ha, workers, profile, volumes=None, encryption=None, backup=None):
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
     env = dict(os.environ, KOOLER_SECRET_KEY=secret)
@@ -121,6 +121,8 @@ def deployment(image, ha, workers, profile, volumes=None, encryption=None):
                 )
                 options = ["--user", f"{os.getuid()}:{os.getgid()}"]
             if ha:
+                if backup:
+                    options += ["-v", f"{backup}:/backup"]
                 if encryption:
                     options += [
                         "-v",

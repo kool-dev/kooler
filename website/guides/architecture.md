@@ -132,6 +132,15 @@ publishes separately. In HA, only the leader runs the scan. One Raft entry
 commits the files and completed period together. A new leader restarts
 unfinished scans. Large reports can delay other writes during publication.
 
+On `main`, [metadata reports](OPERATIONS.md#bucket-metadata-reports) use
+one `.metadata` configuration per bucket. Each S3 create or removal
+notice adds a file under `.journal/`. Standalone writes the object first,
+so a crash between those writes can leave an unrecorded change. HA commits
+the journal rows and object change in the same Raft entry. Backups include
+both. Expiry scans recheck retention before removing rows. The inventory
+and annotation reports read existing generation headers under the store
+lock and keep no extra index.
+
 On `main`, the bucket's `.tiering` file holds [archive settings](OPERATIONS.md#intelligent-tiering-configurations).
 Raft replicates the saved rules. Intelligent-Tiering does not track access
 or move objects automatically.

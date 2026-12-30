@@ -271,6 +271,9 @@ fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys
     for bucket in std.sys.Fs.list(base)? {
         if !valid_bucket(bucket.name) || bucket.kind != .Dir { continue }
         let dir = "$base/${bucket.name}"
+        let rows=due_rows(dir)?
+        let total=rows.len()
+        let _=expire_rows(dir,mut rows,total)?
         if !std.sys.Fs.exists("$dir/.lifecycle")? { continue }
         let names = expiry_names(dir)?
         let limit = names.len()
@@ -353,6 +356,7 @@ struct ExpiryScan {
     dirs: Vec<str> = []
     dir: str = ""
     names: Vec<str> = []
+    rows: Vec<str> = []
 }
 
 // Worker zero exists only on the active storage backend. Each new term
@@ -369,13 +373,14 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
             if bucket.kind==.Dir && valid_bucket(bucket.name) { scan.dirs.push("$base/${bucket.name}") }
         }
     }
-    if scan.names.is_empty() {
+    if scan.names.is_empty() && scan.rows.is_empty() {
         let .Some(dir) = (try scan.dirs.pop()).ok() else { return true }
         scan.dir = dir.clone()
+        scan.rows=due_rows(dir)?
         if std.sys.Fs.exists("$dir/.lifecycle")? { scan.names = expiry_names(dir)? }
     }
-    if scan.names.is_empty() || !std.sys.Fs.exists("${scan.dir}/.lifecycle")? {
-        scan.names = []
+    if !std.sys.Fs.exists("${scan.dir}/.lifecycle")? { scan.names=[] }
+    if scan.names.is_empty() && scan.rows.is_empty() {
         return scan.dirs.is_empty()
     }
     let journal = "$base/.changes"
@@ -386,11 +391,12 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
     defer { if !finished { let _ = barrier("abort") } }
     begin_publication(journal)?
     let stats=LifecycleStats {}
-    let count = expire_batch(scan.dir,mut scan.names,16,mut stats)?
-    let modified=count>0 || stats.transitioned>0
+    let count = if scan.names.is_empty() { 0u64 } else { expire_batch(scan.dir,mut scan.names,16,mut stats)? }
+    let pruned=expire_rows(scan.dir,mut scan.rows,16)?
+    let modified=pruned || count>0 || stats.transitioned>0
     if modified && !publish_changes() { fail std.sys.io(.Invalid,"expiry commit") }
     std.sys.Fs.remove(journal)?
     finished = true
     if modified { std.sys.Stdio.eprintln("Kooler: lifecycle_expired=$count lifecycle_transitioned=${stats.transitioned} term=${epoch()}") }
-    scan.names.is_empty() && scan.dirs.is_empty()
+    scan.names.is_empty() && scan.rows.is_empty() && scan.dirs.is_empty()
 }

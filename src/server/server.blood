@@ -517,20 +517,26 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let selecting=head.method==.Post && params.contains("select")
     let cluster_write = Native.member()!=0 && head.method!=.Get && !head_only && head.method!=.Options && !selecting
     let exclusive = cluster_write || req.header("x-amz-copy-source").is_some() ||
-        (!object_request && (head.method == .Put || head.method == .Delete))
+        (!object_request && (head.method == .Put || head.method == .Delete ||
+            (head.method==.Post && !table_control(params).is_empty())))
     let waiting = if profile { Native.millis() } else { 0u64 }
     std.sys.Fs.lock(lock, if exclusive { .Exclusive } else { .Shared })?
     // Logging writes a second bucket. Acquire the cross-bucket lock before
     // any narrower locks, then recheck the settings during delivery.
     let logging = !preflight && !params.contains("logging") && valid_bucket(bucket) &&
         std.sys.Fs.exists("${root()}/$bucket/.logging")?
-    transfer.notify = !selecting && (object_request || browser_post(req) || params.contains("delete")) &&
+    let capture = !selecting && (object_request || browser_post(req) || params.contains("delete")) &&
         (head.method==.Put || head.method==.Post || head.method==.Delete) &&
-        valid_bucket(bucket) && std.sys.Fs.exists("${root()}/$bucket/.notification")?
-    if (logging || transfer.notify) && !exclusive {
+        valid_bucket(bucket)
+    let subscribed=capture && std.sys.Fs.exists("${root()}/$bucket/.notification")?
+    if (logging || subscribed) && !exclusive {
         std.sys.Fs.lock(lock,.Unlock)?
         std.sys.Fs.lock(lock,.Exclusive)?
     }
+    // Configuration changes own the global lock exclusively. Recheck after
+    // the upgrade and allow independent journal files to publish in parallel.
+    let report=capture && std.sys.Fs.exists("${root()}/$bucket/.metadata")?
+    transfer.notify=report || subscribed
     let acquired = if profile { Native.millis() } else { 0u64 }
     let bucket_hash = std.enc.hex_32(std.crypto.sha256(bucket))
     let key_hash = std.enc.hex_32(std.crypto.sha256(target))
@@ -556,6 +562,11 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     } else if anonymous {
         public_object(req,bucket,target[bucket.len()+2..target.len()],mut transfer) ?? error_response(403,"AccessDenied")
     } else { handle(req, bucket, headers, params, mut transfer) }
+    if report && reply.status<300 && !transfer.notices.is_empty() &&
+        (try journal_notices(bucket,transfer.notices,stage)).is_err() {
+        std.sys.Stdio.eprintln("Kooler: metadata journal write failed for $bucket")
+        reply=error_response(500,"InternalError")
+    }
     let handled = if profile { Native.millis() } else { 0u64 }
     if cluster_write {
         if reply.status>=500 || !publish_changes(transfer.assembly,transfer.tail) {
@@ -578,7 +589,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             let _=Native.count(4,1)
         }
     }
-    let notify = reply.status<300 && !transfer.notices.is_empty()
+    let notify = subscribed && reply.status<300 && !transfer.notices.is_empty()
     let id = if logging || notify { random_id() ?? "" } else { "" }
     if !id.is_empty() {
         let event = LogEvent { bucket:bucket.clone(), id:id.clone(), stamp:std.time.format_rfc3339(std.sys.Clock.wall()) }

@@ -181,7 +181,7 @@ fn sweep_log(state: HardState) needs { std.sys.Fs } fails { std.sys.IoError } {
 // Replay and checkpoint folding must agree on which deletions cover children.
 fn removed_directory(name: str) -> bool {
     let last=leaf(name)
-    (!name.contains("/") && valid_bucket(name)) || last==".outbox" ||
+    (!name.contains("/") && valid_bucket(name)) || last==".outbox" || last==".journal" ||
         last.starts_with("upload-") || last.starts_with("history-") || last.starts_with("notes-")
 }
 
