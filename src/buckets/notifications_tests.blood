@@ -1,5 +1,45 @@
 namespace kooler
 
+test "transition recovery distinguishes a class rewrite from an unchanged version" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        let dir="${root()}/photos"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all("${root()}/.staging")?
+        let rule=Subscription { dest:LogDestination { bucket:"queue",prefix:"events/" },id:"cold",events:["s3:LifecycleTransition"] }
+        std.sys.write_text("$dir/.notification",std.json.encode(rule))?
+        let path=object_path(dir,"img")
+        let meta=Metadata { key:"img",media:"image/png",size:0,modified:"",etag:"etag",version:"original",headers:Map.new<str,str>() }
+        std.sys.write_text(path,"${std.json.encode(meta)}\n")?
+        let stats=LifecycleStats { queues:[rule.clone()],id:"one" }
+        lifecycle_change(dir,path,meta,mut stats,"GLACIER")?
+        assert seal_intents(dir)?.is_empty()
+        stats=LifecycleStats { queues:[rule.clone()],id:"two" }
+        lifecycle_change(dir,path,meta,mut stats,"GLACIER")?
+        meta.headers.insert("x-amz-storage-class","GLACIER")
+        std.sys.write_text(path,"${std.json.encode(meta)}\n")?
+        let paths=seal_intents(dir)?
+        assert paths.len()==1 && seal_intents(dir)?.is_empty()
+        let pending=std.json.decode<PendingEvent>(load_event(paths[0])?)?
+        assert pending.body.contains("\"destinationStorageClass\":\"GLACIER\"")
+        assert pending.body.contains("\"versionId\":\"original\"")
+        assert pending.body.contains("\"eventVersion\":\"2.3\"")
+    }
+}
+
+test "lifecycle expiration selectors never match user deletes or transitions" {
+    let rule=Subscription { dest:LogDestination {},events:["s3:LifecycleExpiration:*","s3:LifecycleExpiration:Delete"] }
+    let event=LogEvent { bucket:"photos",id:"id",stamp:"now" }
+    let body=queue_body(event,rule,[
+        Notice { key:"first",name:"ObjectRemoved:Delete" },
+        Notice { key:"second",name:"LifecycleExpiration:Delete",version:"old" },
+        Notice { key:"third",name:"LifecycleExpiration:DeleteMarkerCreated",version:"marker" },
+        Notice { key:"fourth",name:"LifecycleTransition",destination_class:"GLACIER" }
+    ])?
+    assert !body.contains("first") && !body.contains("fourth")
+    assert body.split("\"eventVersion\":\"2.3\"").len()==3
+    assert body.contains("\"versionId\":\"old\"") && body.contains("\"versionId\":\"marker\"")
+}
+
 test "unpublished notification intent is discarded and committed intent seals once" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
         let dir="${root()}/photos"

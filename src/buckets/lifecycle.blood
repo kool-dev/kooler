@@ -289,6 +289,7 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, tiers: Vec<Ar
     let newer = std.time.parse_rfc3339(current.modified)?.ns
     let count = 0u64
     for i in 0..versions.len() {
+        if stats.notices.len()>=16 { break }
         let meta = versions[i]
         let since = newer/86400000000000
         let created = std.time.parse_rfc3339(meta.modified)?.ns
@@ -297,6 +298,7 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, tiers: Vec<Ar
         let expired = for rule in rules {
             if protected(meta) { break false }
             if rule.noncurrent==0 || i<rule.keep || today<=since+rule.noncurrent.to_i64() || !expiry_matches(rule,meta) { continue }
+            lifecycle_change(dir,"$archive/${meta.version}.ver",meta,mut stats)?
             std.sys.Fs.remove("$archive/${meta.version}.ver")?
             changed("$archive/${meta.version}.ver")?
             // Persist deletion before dropping a legacy private override.
@@ -308,6 +310,7 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, tiers: Vec<Ar
         if !expired {
             let target=transition_target(meta,rules,today,since,true,i)
             if !target.is_empty() {
+                lifecycle_change(dir,"$archive/${meta.version}.ver",meta,mut stats,target)?
                 transition_object(dir,"$archive/${meta.version}.ver",meta,target)?
                 stats.transitioned+=1
             } else if archive_idle(dir,meta,tiers,std.sys.Clock.wall().ns)? {
@@ -323,9 +326,52 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, tiers: Vec<Ar
     count
 }
 
-@derive(Copy)
 struct LifecycleStats {
     transitioned: u64 = 0
+    id: str = ""
+    notices: Vec<Notice> = []
+    queues: Vec<Subscription> = []
+}
+
+fn lifecycle_stats(dir: str) -> LifecycleStats needs { std.sys.Fs, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let stats=LifecycleStats {}
+    if !std.sys.Fs.exists("$dir/.notification")? { return stats }
+    for rule in subscriptions("$dir/.notification")? {
+        for selector in rule.events {
+            if !selector.starts_with("s3:Lifecycle") { continue }
+            let queue=rule.clone()
+            queue.prefix=filter_text(rule.prefix)?
+            queue.suffix=filter_text(rule.suffix)?
+            stats.queues.push(move queue)
+            break
+        }
+    }
+    if !stats.queues.is_empty() { stats.id=random_id()? }
+    stats
+}
+
+// Filter before taking the standalone write-ahead path. A narrow queue
+// should not add file syncs for every other key in a large bucket.
+fn lifecycle_selected(stats: LifecycleStats, key: str, name: str) -> bool {
+    for queue in stats.queues {
+        if key.starts_with(queue.prefix) && key.ends_with(queue.suffix) && queue_selects(queue.events,name) { return true }
+    }
+    false
+}
+
+// Standalone records the before-image before unlink/rename. HA seals the
+// same notices with the source files in the current publication.
+fn lifecycle_change(dir: str, path: str, meta: Metadata, mut stats: LifecycleStats, target: str = "")
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let name=if target.is_empty() { "LifecycleExpiration:Delete" } else { "LifecycleTransition" }
+    if !lifecycle_selected(stats,meta.key,name) { return }
+    let notice=Notice { key:meta.key.clone(),name,
+        version:if meta.version=="null" && !std.sys.Fs.exists("$dir/.versioning")? { "" } else { meta.version.clone() },
+        size:meta.size,etag:meta.etag.replace("\"",""),destination_class:target.clone() }
+    event_intent(dir,path,stats.id,stats.notices.len(),[notice.clone()])?
+    stats.notices.push(move notice)
 }
 
 fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
@@ -336,7 +382,7 @@ fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys
     std.sys.Fs.lock(lock, .Exclusive)?
     if std.sys.Fs.exists("$base/.fenced")? { return }
     let count = 0u64
-    let stats=LifecycleStats {}
+    let transitioned=0u64
     for bucket in std.sys.Fs.list(base)? {
         if !valid_bucket(bucket.name) || bucket.kind != .Dir { continue }
         let dir = "$base/${bucket.name}"
@@ -352,10 +398,15 @@ fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys
         let _=expire_rows(dir,mut rows,total)?
         if !has_transitions(dir)? { continue }
         let names = expiry_names(dir)?
-        let limit = names.len()
-        count += expire_batch(dir,mut names,limit,mut stats)?
+        while !names.is_empty() {
+            let stats=lifecycle_stats(dir)?
+            let limit=names.len()
+            count+=expire_batch(dir,mut names,limit,mut stats)?
+            transitioned+=stats.transitioned
+            if !stats.notices.is_empty() { deliver_expiries(seal_intents(dir)?) }
+        }
     }
-    std.sys.Stdio.write_out("lifecycle_expired=$count\nlifecycle_transitioned=${stats.transitioned}\n")?
+    std.sys.Stdio.write_out("lifecycle_expired=$count\nlifecycle_transitioned=$transitioned\n")?
 }
 
 fn has_transitions(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -389,6 +440,7 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleS
     let versioned = std.sys.Fs.exists("$dir/.versioning")?
     let count = 0u64
     for _ in 0..limit {
+        if stats.notices.len()>=16 { break }
         let .Some(name) = (try names.pop()).ok() else { break }
         let upload = name.starts_with("upload-")
         let path = "$dir/$name"
@@ -396,6 +448,9 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleS
         let meta = metadata(if upload { "$path/info" } else { path.clone() })?
         if !upload && object_path(dir,meta.key)!=path { fail std.sys.io(.Invalid,path) }
         if prune && versioned && !upload { count+=expire_history(dir,meta,rules,tiers,today,mut stats)? }
+        // A single key may have more versions than fit in one message.
+        // Finish history before evaluating the current generation.
+        if stats.notices.len()>=16 { names.push(move name); break }
         let created = std.time.parse_rfc3339(meta.modified)?.ns / 86400000000000
         let expired = for rule in rules {
             if protected(meta) { break false }
@@ -411,12 +466,22 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleS
                     if !versioned || (!rule.marker && !due) { continue }
                     let archive = history(dir,meta.key)
                     if std.sys.Fs.exists(archive)? && !std.sys.Fs.list(archive)?.is_empty() { continue }
+                    lifecycle_change(dir,path,meta,mut stats)?
                     erase(dir,meta.key)?
                 } else if !due { continue }
                 else if versioned {
-                    let reply = delete_marker(dir, meta.key, "${root()}/.staging/expiry.partial")?
+                    let selected=lifecycle_selected(stats,meta.key,"LifecycleExpiration:DeleteMarkerCreated")
+                    let id=if selected { stats.id.clone() } else { "" }
+                    let reply = delete_marker(dir,meta.key,"${root()}/.staging/expiry.partial",stats.notices.len(),id,"LifecycleExpiration")?
                     if reply.status != 204 { fail std.sys.io(.Invalid, path) }
-                } else { erase(dir, meta.key)? }
+                    if selected {
+                        stats.notices.push(Notice { name:"LifecycleExpiration:DeleteMarkerCreated",key:meta.key.clone(),
+                            version:reply.header("x-amz-version-id") ?? "null" })
+                    }
+                } else {
+                    lifecycle_change(dir,path,meta,mut stats)?
+                    erase(dir, meta.key)?
+                }
                 if !acknowledge(leaf(dir), meta.key)? { fail std.sys.io(.Invalid, "replication") }
             }
             count += 1
@@ -425,6 +490,7 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleS
         if !upload && !expired {
             let target=transition_target(meta,rules,today,created,false,0)
             if !target.is_empty() {
+                lifecycle_change(dir,path,meta,mut stats,target)?
                 transition_object(dir,path,meta,target)?
                 stats.transitioned+=1
             } else if archive_idle(dir,meta,tiers,std.sys.Clock.wall().ns)? {
@@ -475,11 +541,14 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
     let finished = false
     defer { if !finished { let _ = barrier("abort") } }
     begin_publication(journal)?
-    let stats=LifecycleStats {}
+    let stats=lifecycle_stats(scan.dir)?
     if !std.sys.Fs.exists("${scan.dir}/.notification")? { scan.grants=[] }
     let notices=expire_restores(scan.dir,mut scan.grants)?
     let paths=if notices.is_empty() { Vec.new<str>() } else { enqueue_events(scan.dir,random_id()?,notices)? }
     let count = if scan.names.is_empty() { 0u64 } else { expire_batch(scan.dir,mut scan.names,16,mut stats)? }
+    if !stats.notices.is_empty() {
+        for path in enqueue_events(scan.dir,stats.id,stats.notices)? { paths.push(path.clone()) }
+    }
     let pruned=expire_rows(scan.dir,mut scan.rows,16)?
     let responses=prune_responses(scan.dir)?
     let modified=responses || pruned || count>0 || stats.transitioned>0 || !notices.is_empty()

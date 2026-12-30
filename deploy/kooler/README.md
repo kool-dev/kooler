@@ -249,6 +249,9 @@ off. Keep cleanup disabled during restore until you verify the restored data.
 On `main`, this interval also controls [Intelligent-Tiering archive scans](../../OPERATIONS.md#intelligent-tiering-configurations).
 Set a positive interval to deliver `s3:ObjectRestore:Delete` for expired
 restore windows. Access ends at the deadline even with scans disabled.
+The same scans emit [lifecycle expiration and transition events](https://kool-dev.github.io/kooler/notifications/#track-lifecycle-changes)
+on `main`. Upgrade all voters before adding these subscriptions. Pending
+deliveries survive leadership changes and continue if you disable scans.
 Review enabled rules before upgrading. The first scan uses modification
 time for versions with no recorded access. Older voters cannot enforce
 archive status, so finish the rollout before enabling scans.

@@ -54,6 +54,12 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Add [lifecycle expiration and transition notifications](website/guides/notifications.md#track-lifecycle-changes)
+  on `main`. [Standalone scans](tests/transitions_test.py) delivered 18
+  expired versions in two messages without duplicates. [Encrypted QEMU](tests/power/power.py)
+  verified 20 permanent deletions and two class transitions after denied
+  delivery, failover and reboot. One marker event survived scans and
+  leader changes on days 60, 91 and 181.
 - [x] Persist pending local notifications on `main`. [Signed tests](tests/notifications_test.py)
   recovered from two standalone SIGKILLs, replayed the pre-acknowledgement
   disk state and retried denied writes across two encrypted HA leader losses.

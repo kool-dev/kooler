@@ -1059,6 +1059,14 @@ after reviewing existing rules. Keep standalone maintenance off HA volumes.
 Standalone maintenance exits
 on error; monitor its exit status and schedule scans outside peak traffic.
 
+On `main`, subscribe to [lifecycle events](https://kool-dev.github.io/kooler/notifications/#track-lifecycle-changes)
+before enabling cleanup. Use `s3:LifecycleExpiration:*` for permanent
+deletions and new delete markers, and `s3:LifecycleTransition` for storage
+class changes. Run `kooler maintain --once` with the server's data directory,
+access key ID, encryption key, quota and free-space settings. If a destination
+denies writes, the change still takes effect. Restore the configuring
+principal's permission and keep the server running for [automatic retries](#bucket-notifications).
+
 #### Bucket default storage class
 
 On `main`, new buckets default to `STANDARD`. To change the default with

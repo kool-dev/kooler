@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
+from urllib.parse import unquote_plus
 
 import boto3
 import pexpect
@@ -308,11 +309,42 @@ def check_archives(s3):
     )
 
 
-def aged_cleanup():
+def aged_cleanup(first_boot=False):
     versions = {}
     uploads = {}
     expired = set()
     stale = set()
+    queue = "aged-events"
+
+    def check_events(s3):
+        wanted = {("LifecycleExpiration:Delete", k, v) for k, v, _ in expired}
+        wanted.update(
+            ("LifecycleTransition", k, v) for k, v, _ in versions if k == "outside"
+        )
+        deadline = time.monotonic() + 60
+        while True:
+            found = []
+            for item in s3.list_objects_v2(Bucket=queue).get("Contents", []):
+                msg = s3.get_object(Bucket=queue, Key=item["Key"])
+                assert msg["ServerSideEncryption"] == "AES256"
+                rows = json.load(msg["Body"])["Records"]
+                assert 1 <= len(rows) <= 16
+                for row in rows:
+                    assert row["eventVersion"] == "2.3"
+                    assert row["s3"]["bucket"]["name"] == AGED
+                    obj = row["s3"]["object"]
+                    if row["eventName"] == "LifecycleTransition":
+                        detail = row["lifecycleEventData"]["transitionEventData"]
+                        assert detail["destinationStorageClass"] == "GLACIER_IR"
+                    found.append(
+                        (row["eventName"], unquote_plus(obj["key"]), obj["versionId"])
+                    )
+            assert len(set(found)) == len(found) and set(found) <= wanted, found
+            if set(found) == wanted:
+                return
+            assert time.monotonic() < deadline, wanted - set(found)
+            time.sleep(0.3)
+
     locks = {
         "due/held": {"ObjectLockLegalHoldStatus": "ON"},
         "due/retained": {
@@ -337,11 +369,12 @@ def aged_cleanup():
         )
         uploads[key, uid] = (part["ETag"], body)
 
-    with boot() as vm:
+    with boot(first_boot) as vm:
         for i in range(3):
             command(vm, "start", i)
         s3 = client(ready())
         s3.create_bucket(Bucket="archive-expiry")
+        s3.create_bucket(Bucket=queue)
         # Bookworm's botocore serializes the boolean header as "True".
         s3.meta.events.register(
             "before-sign.s3.CreateBucket",
@@ -350,6 +383,37 @@ def aged_cleanup():
             ),
         )
         s3.create_bucket(Bucket=AGED, ObjectLockEnabledForBucket=True)
+        s3.put_bucket_notification_configuration(
+            Bucket=AGED,
+            NotificationConfiguration={
+                "QueueConfigurations": [
+                    {
+                        "QueueArn": f"arn:kooler:sqs:us-east-1:local:{queue}",
+                        "Events": [
+                            "s3:LifecycleExpiration:*",
+                            "s3:LifecycleTransition",
+                        ],
+                    }
+                ]
+            },
+        )
+        # Leave every message pending through the first leader loss.
+        s3.put_bucket_policy(
+            Bucket=queue,
+            Policy=json.dumps(
+                {
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        {
+                            "Effect": "Deny",
+                            "Principal": "*",
+                            "Action": "s3:PutObject",
+                            "Resource": f"arn:aws:s3:::{queue}/*",
+                        }
+                    ],
+                }
+            ),
+        )
         # Each kind alone exceeds the 16-name batch, regardless of directory order.
         due = [f"due/{i}" for i in range(20)]
         for key in due:
@@ -389,9 +453,18 @@ def aged_cleanup():
                 "NoncurrentVersionExpiration": {"NoncurrentDays": 1},
                 "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1},
             }
+            transition = {
+                "ID": "cooler",
+                "Status": "Enabled",
+                "Filter": {"And": {"Prefix": "outside", "ObjectSizeGreaterThan": 1}},
+                "Transitions": [{"Days": 0, "StorageClass": "GLACIER_IR"}],
+                "NoncurrentVersionTransitions": [
+                    {"NoncurrentDays": 1, "StorageClass": "GLACIER_IR"}
+                ],
+            }
             before = state(vm, leader)["commit"]
             s3.put_bucket_lifecycle_configuration(
-                Bucket=AGED, LifecycleConfiguration={"Rules": [rule]}
+                Bucket=AGED, LifecycleConfiguration={"Rules": [rule, transition]}
             )
             vm.expect(r"lifecycle_expired=(\d+) ")
             first = int(vm.match.group(1))
@@ -404,11 +477,14 @@ def aged_cleanup():
             assert successor != leader
             s3 = client(successor)
             check_archives(s3)
+            assert not s3.list_objects_v2(Bucket=queue)["KeyCount"]
+            s3.delete_bucket_policy(Bucket=queue)
             expected = (versions.keys() - expired, uploads.keys() - stale)
             deadline = time.monotonic() + 60
             while (found := inventory(s3)) != expected:
                 assert time.monotonic() < deadline, found
                 time.sleep(0.2)
+            check_events(s3)
             commit = state(vm, successor)["commit"]
             assert commit > cut
             print(
@@ -424,6 +500,10 @@ def aged_cleanup():
             s3 = client(ready())
             assert inventory(s3) == expected
             check_archives(s3)
+            check_events(s3)
+            print(
+                "Encrypted HA: exactly 20 lifecycle deletes and 2 version transitions after denied writes, failover and reboot"
+            )
             print(
                 "Encrypted HA archives after 3 days, failover and reboot: 1-day expired, 7-day readable"
             )
@@ -434,6 +514,8 @@ def aged_cleanup():
                     time.sleep(0.25)
             for key, version, latest in expected[0]:
                 obj = s3.get_object(Bucket=AGED, Key=key, VersionId=version)
+                if key == "outside":
+                    assert obj["StorageClass"] == "GLACIER_IR"
                 assert obj["Body"].read() == versions[key, version, latest]
                 if not latest:
                     assert locks.get(key, {}).items() <= obj.items()
@@ -568,7 +650,7 @@ def aged_tiering(first=False):
 
     def restore_events(s3, version, after_restore=False):
         deadline = time.monotonic() + 30
-        expected = 3 if after_restore else 2
+        expected = 4 if after_restore else 3
         while True:
             keys = s3.list_objects_v2(Bucket=queue, Prefix="events/")["Contents"]
             if len(keys) >= expected:
@@ -582,7 +664,15 @@ def aged_tiering(first=False):
             assert msg["ServerSideEncryption"] == "AES256"
             for row in json.load(msg["Body"])["Records"]:
                 item = row["s3"]["object"]
-                if item["versionId"] == version:
+                if item["key"] == "expires":
+                    [marker] = s3.list_object_versions(Bucket=bucket, Prefix="expires")[
+                        "DeleteMarkers"
+                    ]
+                    assert (
+                        marker["IsLatest"] and item["versionId"] == marker["VersionId"]
+                    )
+                    names.append(row["eventName"])
+                elif item["versionId"] == version:
                     assert item["key"] == "temporary"
                     names.append(row["eventName"])
                 else:
@@ -590,6 +680,7 @@ def aged_tiering(first=False):
                     assert item["versionId"] == s3.head_object(**cold)["VersionId"]
                     names.append("tier:" + row["eventName"])
         wanted = [
+            "LifecycleExpiration:DeleteMarkerCreated",
             "ObjectRestore:Post",
             "ObjectRestore:Completed",
             "ObjectRestore:Delete",
@@ -633,13 +724,31 @@ def aged_tiering(first=False):
                     "QueueConfigurations": [
                         {
                             "QueueArn": f"arn:kooler:sqs:us-east-1:local:{queue}",
-                            "Events": ["s3:ObjectRestore:*"],
+                            "Events": [
+                                "s3:ObjectRestore:*",
+                                "s3:LifecycleExpiration:DeleteMarkerCreated",
+                                "s3:LifecycleTransition",
+                            ],
                         }
                     ]
                 },
             )
             s3.put_bucket_versioning(
                 Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+            )
+            s3.put_object(Bucket=bucket, Key="expires", Body=b"expire")
+            s3.put_bucket_lifecycle_configuration(
+                Bucket=bucket,
+                LifecycleConfiguration={
+                    "Rules": [
+                        {
+                            "ID": "expire",
+                            "Status": "Enabled",
+                            "Filter": {"Prefix": "expires"},
+                            "Expiration": {"Days": 1},
+                        }
+                    ]
+                },
             )
             archived = s3.put_object(**temporary, StorageClass="GLACIER", Body=b"old")
             restored.append(archived["VersionId"])
@@ -728,7 +837,7 @@ def aged_tiering(first=False):
             assert successor != leader
             restore_events(client(successor), restored[1], days == 181)
             print(
-                f"Day {days}: one encrypted restore expiry for the historical version after failover"
+                f"Day {days}: one encrypted restore expiry and one lifecycle marker event after failover"
             )
             if days == 91:
                 assert status(client(successor), cold) == "ARCHIVE_ACCESS"

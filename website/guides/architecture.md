@@ -281,6 +281,14 @@ requests after a restart, Kooler checks the destination identity, key and
 payload digest to recognize a delivery interrupted before acknowledgement.
 Both directories use the object store's encryption settings.
 
+On `main`, [lifecycle notifications](/kooler/notifications/#track-lifecycle-changes)
+use the same outbox. The scanner checks the event and decoded key filters
+before writing an intent. A transition preserves the version and ETag,
+so recovery also compares the storage class. The scanner groups up to 16
+matching changes and revisits a key if it has more history to process.
+HA commits each batch with its pending notifications. The successor
+can retry delivery even when the original version has already expired.
+
 A [restore](src/objects/restore.blood) queues initiation and completion
 together when it opens access. Each temporary grant records its source key
 and version. Maintenance examines up to 16 grant names per batch, rechecks

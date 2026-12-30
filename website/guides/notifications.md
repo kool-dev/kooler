@@ -46,10 +46,32 @@ keys. On `main`, each PUT replaces the entire configuration with up to
 | `s3:ObjectCreated:*` | `Put`, `Post`, `Copy`, `CompleteMultipartUpload` |
 | `s3:ObjectRemoved:*` | `Delete`, `DeleteMarkerCreated` |
 | `s3:ObjectRestore:*` | `Post`, `Completed`, `Delete` |
+| `s3:LifecycleExpiration:*` | `Delete`, `DeleteMarkerCreated` |
 
 To select one event, replace the star with its name, for example
 `s3:ObjectCreated:Copy`. Multipart uploads produce a record at completion.
 Sending individual parts or retrying the same completed upload adds no record.
+
+## Track lifecycle changes
+
+On `main`, set `Events` to `["s3:LifecycleExpiration:*", "s3:LifecycleTransition"]`
+to track automatic expiration and storage class changes. `s3:LifecycleTransition`
+is an exact event name. Remove `Filter` to cover the whole bucket.
+
+| `eventName` in the record | What changed |
+| --- | --- |
+| `LifecycleExpiration:Delete` | A lifecycle rule permanently removed an unversioned object or a specific version. |
+| `LifecycleExpiration:DeleteMarkerCreated` | A current version expired. `s3.object.versionId` identifies the new delete marker. |
+| `LifecycleTransition` | A current or noncurrent version changed storage class. Read `lifecycleEventData.transitionEventData.destinationStorageClass` for the new class. |
+
+These records use event version `2.3`. Read every entry in `Records`.
+One message can contain up to 16 lifecycle changes, including several
+versions of the same key. A repeated scan skips changes already applied.
+
+Events arrive when [maintenance](OPERATIONS.md#storage-class-transitions)
+applies a rule. A date in `x-amz-expiration` alone produces no message.
+Manual deletions use `s3:ObjectRemoved:*`. Aborted multipart uploads and
+access-tier changes within `INTELLIGENT_TIERING` produce no lifecycle record.
 
 ## Route events to multiple queues
 

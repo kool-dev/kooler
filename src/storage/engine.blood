@@ -164,7 +164,7 @@ fn publish(stage: str, path: str, input: Metadata, event_id: str = "", kind: str
         if grant { store_acl(folder,meta,true,stage)? }
         if !event_id.is_empty() && !cluster_member() {
             let notice=if meta.deleted {
-                Notice { name:"ObjectRemoved:DeleteMarkerCreated",key:meta.key.clone(),version:meta.version.clone() }
+                Notice { name:"$kind:DeleteMarkerCreated",key:meta.key.clone(),version:meta.version.clone() }
             } else {
                 Notice { name:"ObjectCreated:$kind",key:meta.key.clone(),size:meta.size,etag:meta.etag.replace("\"",""),
                     version:if meta.version=="null" { "" } else { meta.version.clone() } }

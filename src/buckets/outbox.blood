@@ -55,12 +55,15 @@ fn load_event(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, 
     std.text.from_utf8_slice(buf.view_of())?
 }
 
-fn event_generation(path: str) -> str needs { std.sys.Fs, std.sys.Env, Native }
+fn event_generation(path: str, notices: Vec<Notice>) -> str needs { std.sys.Fs, std.sys.Env, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !std.sys.Fs.exists(path)? { return "" }
     let meta=metadata(path)?
     let fields: Vec<str>=[meta.version.clone(),meta.acl_id.clone(),meta.modified.clone(),meta.etag.clone(),
         meta.until.clone(),meta.headers.get("x-amz-archive-status") ?? ""]
+    // A transition preserves the version, modification time and ETag.
+    // Keep the original fingerprint for intents written by older servers.
+    if !notices.is_empty() && notices[0].name=="LifecycleTransition" { fields.push(storage_class(meta)) }
     std.enc.hex_32(std.crypto.sha256(std.json.encode(fields)))
 }
 
@@ -70,7 +73,7 @@ fn event_intent(dir: str, path: str, id: str, ordinal: u64, notices: Vec<Notice>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if id.is_empty() || cluster_member() { return }
-    let intent=EventIntent { target:path[dir.len()+1..path.len()].clone(),before:event_generation(path)?,notices:notices.clone() }
+    let intent=EventIntent { target:path[dir.len()+1..path.len()].clone(),before:event_generation(path,notices)?,notices:notices.clone() }
     save_event("$dir/.intents","$id-${10000+ordinal}",std.json.encode(intent))?
 }
 
@@ -113,7 +116,7 @@ fn seal_intents(dir: str) -> Vec<str>
         if !id.is_empty() && token!=id { fail std.sys.io(.Invalid,folder) }
         id=move token
         let intent=std.json.decode<EventIntent>(load_event("$folder/$name")?)?
-        if event_generation("$dir/${intent.target}")?!=intent.before {
+        if event_generation("$dir/${intent.target}",intent.notices)?!=intent.before {
             for item in intent.notices { notices.push(item.clone()) }
         }
     }

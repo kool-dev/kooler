@@ -6,11 +6,13 @@ import subprocess
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import unquote_plus
 
 from public_access_test import expect
 from s3 import server
 
 BUCKET = "transition-test"
+QUEUE = "lifecycle-events"
 OBJ = {"Bucket": BUCKET, "Key": "photos/cover"}
 DATA = b"cover image data" * 8192
 PAST = datetime(2000, 1, 1, tzinfo=UTC)
@@ -203,10 +205,54 @@ def verify(s3, before, tier="STANDARD_IA"):
 def maintain(root, settings, expected):
     result = subprocess.check_output(
         ["./kooler", "maintain", "--once"],
-        env=dict(os.environ, KOOLER_DATA=str(root), **settings),
+        env={
+            **os.environ,
+            "KOOLER_DATA": str(root),
+            "KOOLER_ACCESS_KEY": "local",
+            **settings,
+        },
         text=True,
     )
     assert f"lifecycle_transitioned={expected}\n" in result, result
+
+
+def subscribe(s3, bucket, selectors, prefix=None):
+    rule = {
+        "Id": bucket,
+        "QueueArn": f"arn:kooler:sqs:us-east-1:local:{QUEUE}",
+        "Events": selectors,
+    }
+    if prefix:
+        rule["Filter"] = {"Key": {"FilterRules": [{"Name": "prefix", "Value": prefix}]}}
+    config = {"QueueConfigurations": [rule]}
+    s3.put_bucket_notification_configuration(
+        Bucket=bucket, NotificationConfiguration=config
+    )
+    assert s3.get_bucket_notification_configuration(Bucket=bucket)[
+        "QueueConfigurations"
+    ] == [rule]
+
+
+def lifecycle_events(s3):
+    events = []
+    for key in s3.list_objects_v2(Bucket=QUEUE).get("Contents", []):
+        msg = s3.get_object(Bucket=QUEUE, Key=key["Key"])
+        assert msg["ServerSideEncryption"] == "AES256"
+        for row in json.load(msg["Body"])["Records"]:
+            obj = row["s3"]["object"]
+            assert row["eventVersion"] == "2.3"
+            assert row["s3"]["configurationId"] == row["s3"]["bucket"]["name"]
+            assert key["Key"].endswith(
+                row["responseElements"]["x-amz-request-id"] + ".json"
+            )
+            name = row["eventName"]
+            if name == "LifecycleTransition":
+                assert obj["eTag"] and obj["size"] > 0
+                name = row["lifecycleEventData"]["transitionEventData"][
+                    "destinationStorageClass"
+                ]
+            events.append((name, unquote_plus(obj["key"]), obj.get("versionId")))
+    return sorted(events)
 
 
 def multipart(s3, root, settings):
@@ -255,6 +301,16 @@ def standalone():
         root = Path(tmp, "store")
         with server(str(root), **settings) as (s3, _):
             before, saved = prepare(s3)
+            s3.create_bucket(Bucket=QUEUE)
+            subscribe(
+                s3,
+                BUCKET,
+                [
+                    "s3:LifecycleTransition",
+                    "s3:LifecycleExpiration:*",
+                    "s3:LifecycleExpiration:DeleteMarkerCreated",
+                ],
+            )
             maintain(root, settings, 1)
             check(s3, [saved])
             verify(s3, before)
@@ -324,6 +380,46 @@ def standalone():
             history = s3.list_object_versions(Bucket=BUCKET, Prefix="outside")
             assert history["DeleteMarkers"][0]["IsLatest"]
             assert history["Versions"][0]["StorageClass"] == "STANDARD"
+            subscribe(s3, MODE_BUCKET, ["s3:LifecycleExpiration:Delete"], "cold%2F")
+            s3.put_bucket_lifecycle_configuration(
+                Bucket=MODE_BUCKET,
+                LifecycleConfiguration={
+                    "Rules": [
+                        {
+                            "ID": "delete",
+                            "Filter": {"Prefix": "cold/"},
+                            "Status": "Enabled",
+                            "Expiration": {"Date": PAST},
+                        },
+                        {
+                            "ID": "filtered",
+                            "Filter": {"Prefix": "deep/"},
+                            "Status": "Enabled",
+                            "Expiration": {"Date": PAST},
+                        },
+                    ]
+                },
+            )
+            maintain(root, settings, 0)
+            assert (
+                s3.list_objects_v2(Bucket=MODE_BUCKET, Prefix="deep/")["KeyCount"] == 0
+            )
+            records = lifecycle_events(s3)
+            assert len(records) == 6, records
+            assert ("LifecycleExpiration:Delete", "cold/small", None) in records
+            assert (
+                "LifecycleExpiration:DeleteMarkerCreated",
+                "outside",
+                history["DeleteMarkers"][0]["VersionId"],
+            ) in records
+            for tier in ("STANDARD_IA", INTELLIGENT):
+                assert (tier, OBJ["Key"], before["VersionId"]) in records
+        maintain(root, settings, 0)
+        with server(str(root), **settings) as (s3, _):
+            assert lifecycle_events(s3) == records
+            print(
+                "Lifecycle: 4 transitions, 1 marker and 1 permanent delete stayed unique across encrypted restart"
+            )
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -399,6 +495,51 @@ def standalone():
                 zip(versions, classes, strict=True)
             )
             assert s3.get_object(**OBJ, VersionId=versions[2])["Body"].read() == DATA
+            s3.create_bucket(Bucket=QUEUE)
+            subscribe(s3, BUCKET, ["s3:LifecycleExpiration:Delete"])
+            old = [
+                s3.put_object(Bucket=BUCKET, Key="deep", Body=b"x")["VersionId"]
+                for _ in range(19)
+            ]
+            configure(
+                s3,
+                [
+                    {
+                        "ID": "deep",
+                        "Status": "Enabled",
+                        "Filter": {"Prefix": "deep"},
+                        "NoncurrentVersionExpiration": {"NoncurrentDays": 1},
+                    }
+                ],
+            )
+        for path in [
+            *Path(tmp, BUCKET).glob("history-*/*.ver"),
+            *Path(tmp, BUCKET).glob("*.obj"),
+        ]:
+            with path.open("r+b") as file:
+                meta = json.loads(file.readline())
+                if meta["key"] != "deep":
+                    continue
+                meta["modified"] = (
+                    f"2000-01-{old.index(meta['version']) + 1:02d}T00:00:00Z"
+                )
+                file.seek(0)
+                file.write(json.dumps(meta).encode() + b"\n")
+        maintain(root, {}, 0)
+        maintain(root, {}, 0)
+        with server(tmp) as (s3, _):
+            batches = []
+            for item in s3.list_objects_v2(Bucket=QUEUE)["Contents"]:
+                msg = s3.get_object(Bucket=QUEUE, Key=item["Key"])
+                rows = json.load(msg["Body"])["Records"]
+                assert all(
+                    row["eventName"] == "LifecycleExpiration:Delete" for row in rows
+                )
+                batches.append([row["s3"]["object"]["versionId"] for row in rows])
+            assert sorted(map(len, batches)) == [2, 16]
+            assert sorted(v for batch in batches for v in batch) == sorted(old[:-1])
+            assert s3.head_object(Bucket=BUCKET, Key="deep")["VersionId"] == old[-1]
+            print("Lifecycle: 18 expired versions in two messages with no duplicates")
     print(
         "INTELLIGENT_TIERING: encrypted metadata, restart, noncurrent version and repeated scans passed"
     )
