@@ -501,6 +501,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         let settings: Vec<str> = [".created",".responses",".directory",".rename-receipt",".versioning",".object-lock",".tags",".abac",".accelerate",".lifecycle",".acls",".annotations",".restores",".metadata",".journal",
             ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics",".tiering",".inventory",".analytics"]
         for entry in std.sys.Fs.list(dir)? {
+            if entry.name==".events" && std.sys.Fs.list("$dir/.events")?.is_empty() { continue }
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
             if !settings.contains(entry.name) {
                 return error_response(409, "BucketNotEmpty")

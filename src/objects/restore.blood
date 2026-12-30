@@ -96,8 +96,9 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Tra
         if (try restore_days(req.body_bytes(),tier=="DEEP_ARCHIVE_ACCESS",true)).is_err() {
             return error_response(400,"InvalidRequest")
         }
-        save_access(dir,meta,std.time.format_rfc3339(std.sys.Clock.wall()),"",transfer.stage)?
         restored_notice(mut transfer,meta,"")
+        event_intent(dir,"$dir/.restores/${acl_name(dir,meta)}",transfer.event_id,0,transfer.notices)?
+        save_access(dir,meta,std.time.format_rfc3339(std.sys.Clock.wall()),"",transfer.stage)?
         return http.Response.empty(202)
     }
     if !archive_class(meta) { return error_response(403,"InvalidObjectState") }
@@ -117,11 +118,15 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Tra
     // Find the generation from the grant without scanning every object.
     record.headers.insert("restore-key",meta.key.clone())
     record.version=meta.version.clone()
-    store_sidecar(dir,".restores",record,transfer.stage)?
-    if active { return http.Response.empty(200) }
+    if active {
+        store_sidecar(dir,".restores",record,transfer.stage)?
+        return http.Response.empty(200)
+    }
     // A fresh restore may replace an elapsed window before maintenance.
     if prior.is_some() && transfer.notify { transfer.notices.push(restore_notice("Delete",meta)) }
     restored_notice(mut transfer,meta,record.until)
+    event_intent(dir,"$dir/.restores/${record.key}",transfer.event_id,0,transfer.notices)?
+    store_sidecar(dir,".restores",record,transfer.stage)?
     http.Response.empty(202)
 }
 
@@ -146,7 +151,7 @@ fn restore_candidates(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std
 
 // Names can outlive a renewal, overwrite or move into history. Recheck
 // both the deadline and generation under the exclusive publication lock.
-fn expire_restores(dir: str, mut names: Vec<str>) -> Vec<Notice>
+fn expire_restores(dir: str, mut names: Vec<str>, id: str = "") -> Vec<Notice>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let notices=Vec.new<Notice>()
@@ -162,6 +167,7 @@ fn expire_restores(dir: str, mut names: Vec<str>) -> Vec<Notice>
             if !std.sys.Fs.exists(source)? { continue }
             let meta=metadata(source)?
             if meta.deleted || meta.key!=key || acl_name(dir,meta)!=name || restore_record(dir,meta)?.is_none() { continue }
+            event_intent(dir,path,id,notices.len(),[restore_notice("Delete",meta)])?
             remove_restore(dir,meta)?
             notices.push(restore_notice("Delete",meta))
             break
@@ -170,13 +176,8 @@ fn expire_restores(dir: str, mut names: Vec<str>) -> Vec<Notice>
     notices
 }
 
-// Consume each expired grant durably before best-effort delivery. In HA
-// the caller commits the removals before starting the queue publication.
-fn deliver_expiries(dir: str, notices: Vec<Notice>)
-    needs { Catalog, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
-    fails { std.sys.IoError } {
-    if notices.is_empty() || !std.sys.Fs.exists("$dir/.notification")? { return }
-    let event=LogEvent { bucket:leaf(dir),id:random_id()?,stamp:std.time.format_rfc3339(std.sys.Clock.wall()) }
+fn deliver_expiries(paths: Vec<str>)
+    needs { Catalog, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns, std.sys.Random } {
     let reserve=std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0") ?? std.u64.MAX
-    deliver_notifications(event,notices,"${root()}/.staging/restore-events.partial",reserve)
+    send_events(paths,reserve)
 }

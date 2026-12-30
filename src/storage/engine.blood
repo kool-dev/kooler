@@ -46,6 +46,7 @@ struct Transfer {
     tail: UploadTail = UploadTail {}
     assembly: str = ""
     notify: bool = false
+    event_id: str = ""
     notices: Vec<Notice> = []
     access: str = ""
     encrypted: bool = false
@@ -117,7 +118,7 @@ fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Env, Na
 
 // Keep the existing JSON-line format. Reserve the first 16 KiB for metadata;
 // legacy objects still locate their payload by subtracting size from file length.
-fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Random, Native }
+fn publish(stage: str, path: str, input: Metadata, event_id: str = "", kind: str = "", ordinal: u64 = 0) -> http.Response needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Random, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let folder = std.path.parent(path) ?? "."
     let object_file=path.ends_with(".obj")
@@ -161,6 +162,15 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
         // Prepare a grant before publishing its unique generation. Until
         // rename, readers of the old object cannot address the new grant.
         if grant { store_acl(folder,meta,true,stage)? }
+        if !event_id.is_empty() && !cluster_member() {
+            let notice=if meta.deleted {
+                Notice { name:"ObjectRemoved:DeleteMarkerCreated",key:meta.key.clone(),version:meta.version.clone() }
+            } else {
+                Notice { name:"ObjectCreated:$kind",key:meta.key.clone(),size:meta.size,etag:meta.etag.replace("\"",""),
+                    version:if meta.version=="null" { "" } else { meta.version.clone() } }
+            }
+            event_intent(folder,path,event_id,ordinal,[move notice])?
+        }
     }
     std.sys.Fs.rename(stage, path)?
     changed(path)?

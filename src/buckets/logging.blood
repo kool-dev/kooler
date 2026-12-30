@@ -118,6 +118,7 @@ fn bucket_logging(req: http.Request, bucket: str, access: str) -> http.Response
 
 // Format a single S3 access record. Never copy credentials, request headers
 // or a presigned query string to another bucket.
+@derive(std.Json)
 struct LogEvent {
     bucket: str
     id: str
@@ -166,7 +167,7 @@ fn deliver_log(event: LogEvent, line: str, stage: str, reserve: u64) -> bool
 
 // Internal delivery bypasses HTTP dispatch, so even reciprocal destinations
 // cannot recursively generate logs or notifications.
-fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, reserve: u64, media: str) -> bool
+fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, reserve: u64, media: str, pending: str = "") -> bool
     needs { Catalog, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
@@ -176,6 +177,14 @@ fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, 
     let key = log_key(dest,bucket,event.stamp,event.id)
     if media=="application/json" { key.push(".json") }
     let path = object_path(dir,key)
+    let cluster = cluster_member()
+    if !pending.is_empty() && !cluster && std.sys.Fs.exists(path)? && std.sys.Fs.read_text("$dir/.created")?==dest.created {
+        let saved=metadata(path)?
+        if !saved.deleted && saved.key==key && saved.sha256==std.enc.hex_32(std.crypto.sha256(line)) {
+            acknowledge_event(pending)?
+            return true
+        }
+    }
     if !can_deliver(dest,key) || std.sys.Fs.exists(path)? || std.sys.Fs.exists("$dir/.object-lock")? ||
         std.sys.Fs.read_text("$dir/.created")?!=dest.created { return false }
     defer discard(stage)
@@ -192,13 +201,13 @@ fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, 
     let meta = Metadata { key, size:line.len(), media:media.clone(), headers:Map.new<str,str>(),
         modified:event.stamp.clone(), sha256:std.enc.hex_32(std.crypto.sha256(line)), etag:"\"${std.enc.hex_str(std.crypto.md5(line))}\"" }
     let journal = "/data/.work/.changes"
-    let cluster = cluster_member()
     if cluster {
         if std.sys.Fs.exists(journal)? { return false }
         begin_publication(journal)?
     }
     errdefer { if cluster { let _ = barrier("abort") } }
     let result = publish(stage,path,meta)?
+    if result.status==200 && !pending.is_empty() { acknowledge_event(pending)? }
     if cluster {
         if result.status>=500 || !publish_changes() { fail std.sys.io(.Invalid,journal) }
         std.sys.Fs.remove(journal)?

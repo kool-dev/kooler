@@ -37,6 +37,10 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Persist pending local notifications on `main`. [Signed tests](tests/notifications_test.py)
+  recovered from two standalone SIGKILLs, replayed the pre-acknowledgement
+  disk state and retried denied writes across two encrypted HA leader losses.
+  Consumed messages stayed deleted with whole-file and chunk replication.
 - [x] Support [multiple local notification queues](website/guides/notifications.md)
   on `main`. [Signed tests](tests/notifications_test.py) verified 100 rules,
   rejection of a 101st rule and ambiguous filters, standalone restart and

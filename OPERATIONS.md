@@ -376,14 +376,23 @@ and bucket routing rules before testing again.
 On `main`, [route create, delete and restore events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).
 Upgrade all voters before saving multiple rules. Older builds can read
 only single-rule configurations. For a rollback, first replace the rules
-with one queue or clear the configuration. A failed destination leaves
-other queues active. The log identifies the destination and zero-based
-rule index in the saved configuration.
-If delivery stops, search stderr for `notification delivery failed` and the
-source request ID. Check destination quota, free disk space and the configuring
-principal's current `s3:PutObject` permission under `events/`. Reapply the rule
-if the destination was deleted and recreated. Reconcile missing events against
-the source bucket because Kooler does not retry failed deliveries.
+with one queue or clear the configuration and let pending messages drain.
+
+On `main`, search stderr for `notification pending` and the source request
+ID. The filename ends in the zero-based rule index. Check destination quota,
+free disk space and the configuring principal's current `s3:PutObject`
+permission under `events/`. The server retries up to eight messages at a
+time and waits three seconds between passes. A busy server can take longer.
+The HA leader runs retries even with lifecycle scans disabled.
+
+Pending messages use disk space until delivered. There is no retry limit.
+They block deletion of the source bucket. Changing a rule leaves its
+pending messages intact. Deleting the destination cancels deliveries to
+that bucket identity. Look for `notification cancelled`, reconcile those
+events against the source and reapply the rule for a replacement bucket.
+If standalone returns 500 while saving messages, check whether the source
+change took effect before repeating it. Restore free space and restart
+to recover any outstanding intents. Leave `.intents` and `.events` intact.
 
 ### Bucket access logs
 
@@ -1209,7 +1218,7 @@ Restoring one version leaves others unchanged.
 On `main`, subscribe to [`s3:ObjectRestore:Completed`](https://kool-dev.github.io/kooler/notifications/#wait-for-a-restore)
 to receive the version and its restore expiry when access begins. Extending
 an active window leaves the original event unchanged. Check `HeadObject`
-for the current expiry. Delivery is best effort.
+for the current expiry. [Notification retries](#bucket-notifications) apply.
 
 `s3:ObjectRestore:Post` signals initiation. `s3:ObjectRestore:Delete`
 signals expiry of temporary access. Reads stop at the deadline even if

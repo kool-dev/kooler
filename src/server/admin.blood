@@ -42,6 +42,11 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                     if !file.name.ends_with(".tmp") { let _=journal_row(folder,file.name)? }
                 }
             }
+            if verify && (entry.name==".events" || entry.name==".intents") {
+                for file in std.sys.Fs.list("$folder/${entry.name}")? {
+                    let _=load_event("$folder/${entry.name}/${file.name}")?
+                }
+            }
             if verify && entry.name==".responses" {
                 for file in std.sys.Fs.list("$folder/.responses")? {
                     let (meta,_)=read_response(folder,file.name)?

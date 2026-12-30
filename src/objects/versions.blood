@@ -39,14 +39,14 @@ fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Env,
     http.Response.empty(200)
 }
 
-fn delete_marker(dir: str, key: str, stage: str) -> http.Response
+fn delete_marker(dir: str, key: str, stage: str, ordinal: u64 = 0, event_id: str = "") -> http.Response
     needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let meta = Metadata { key: key.clone(), size: 0, deleted: true, etag: "\"\"",
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), media: "application/octet-stream",
         headers: Map.new<str, str>() }
     close_file(new_stage(stage)?)
-    let result = publish(stage, object_path(dir, key), meta)?
+    let result = publish(stage, object_path(dir, key), meta,event_id,"",ordinal)?
     if result.status != 200 { return result }
     http.Response.no_content().with_header("x-amz-delete-marker", "true")
         .with_header("x-amz-version-id", result.header("x-amz-version-id") ?? "null")
@@ -98,13 +98,14 @@ fn delete_current(dir: str, key: str, mut transfer: Transfer, conditions: Delete
         return http.Response.no_content()
     }
     if std.sys.Fs.exists("$dir/.versioning")? {
-        let marker = delete_marker(dir,key,transfer.stage)?
+        let marker = delete_marker(dir,key,transfer.stage,transfer.notices.len(),transfer.event_id)?
         if transfer.notify && marker.status==204 {
             transfer.notices.push(Notice { key:key.clone(), name:"ObjectRemoved:DeleteMarkerCreated",
                 version:marker.header("x-amz-version-id") ?? "null" })
         }
         return marker
     }
+    if existed { event_intent(dir,path,transfer.event_id,transfer.notices.len(),[Notice { key:key.clone(),name:"ObjectRemoved:Delete" }])? }
     erase(dir,key)?
     if existed && transfer.notify { transfer.notices.push(Notice { key:key.clone(),name:"ObjectRemoved:Delete" }) }
     http.Response.no_content()
@@ -122,6 +123,7 @@ fn remove_version(dir: str, key: str, id: str, override_governance: bool, condit
     if !delete_matches(meta,conditions)? { return error_response(412,"PreconditionFailed") }
     if protected(meta,override_governance) { return error_response(403, "AccessDenied") }
     if meta.deleted { result = result.with_header("x-amz-delete-marker", "true") }
+    event_intent(dir,target,transfer.event_id,transfer.notices.len(),[Notice { key:key.clone(),name:"ObjectRemoved:Delete",version:id.clone() }])?
     if !current {
         std.sys.Fs.remove(target)?
         changed(target)?

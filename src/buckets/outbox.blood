@@ -1,0 +1,225 @@
+namespace kooler
+
+@derive(std.Json)
+struct PendingEvent {
+    event: LogEvent
+    dest: LogDestination
+    body: str
+}
+
+@derive(std.Json)
+struct EventIntent {
+    target: str
+    before: str
+    notices: Vec<Notice>
+}
+
+// Use the object codec for both the write-ahead record and the queue
+// payload. Batch deletes can exceed the encrypted metadata header limit.
+fn save_event(parent: str, name: str, data: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(parent)? {
+        std.sys.Fs.make_dir_all(parent)?
+        sync_dir(std.path.parent(parent) ?? ".")?
+    }
+    let stage="${root()}/.staging/notification.partial"
+    if std.sys.Fs.exists(stage)? { std.sys.Fs.remove(stage)? }
+    let file=new_stage(stage)?
+    defer close_file(move file)
+    errdefer discard(stage)
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    write_payload(file,mut writer,data)?
+    emit_record(file,mut writer)?
+    let meta=Metadata { key:name.clone(),media:"application/json",modified:"",size:data.len(),
+        encrypted:Native.encrypted()==1,etag:"",sha256:std.enc.hex_32(std.crypto.sha256(data)),headers:Map.new<str,str>() }
+    write_header(file,std.json.encode(meta))?
+    std.sys.Fs.sync(file,.Stable)?
+    std.sys.Fs.rename(stage,"$parent/$name")?
+    sync_dir(parent)?
+    changed("$parent/$name")?
+}
+
+fn load_event(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let meta=metadata(path)?
+    if meta.key!=leaf(path) || meta.size>33554432 { fail std.sys.io(.Invalid,path) }
+    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer close_file(move fd)
+    let buf=std.bytes.Bytes.with_capacity(meta.size)
+    while buf.len()<meta.size {
+        let at=buf.len()
+        if read_payload(fd,16384+at,meta.size-at,mut buf)?==0 { fail std.sys.io(.UnexpectedEof,path) }
+    }
+    if std.enc.hex_32(std.crypto.sha256(buf.view_of()))!=meta.sha256 { fail std.sys.io(.Invalid,path) }
+    std.text.from_utf8_slice(buf.view_of())?
+}
+
+fn event_generation(path: str) -> str needs { std.sys.Fs, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    let meta=metadata(path)?
+    let fields: Vec<str>=[meta.version.clone(),meta.acl_id.clone(),meta.modified.clone(),meta.etag.clone(),
+        meta.until.clone(),meta.headers.get("x-amz-archive-status") ?? ""]
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(fields)))
+}
+
+// Standalone changes own the exclusive store lock. Record the old
+// generation before each atomic rename/unlink, in batch order.
+fn event_intent(dir: str, path: str, id: str, ordinal: u64, notices: Vec<Notice>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if id.is_empty() || cluster_member() { return }
+    let intent=EventIntent { target:path[dir.len()+1..path.len()].clone(),before:event_generation(path)?,notices:notices.clone() }
+    save_event("$dir/.intents","$id-${10000+ordinal}",std.json.encode(intent))?
+}
+
+fn enqueue_events(dir: str, id: str, notices: Vec<Notice>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let paths=Vec.new<str>()
+    if notices.is_empty() || id.is_empty() { return paths }
+    let event=LogEvent { bucket:leaf(dir),id:id.clone(),stamp:std.time.format_rfc3339(std.sys.Clock.wall()) }
+    let rules=subscriptions("$dir/.notification")?
+    for i in 0..rules.len() {
+        let body=queue_body(event,rules[i],notices)?
+        if body.is_empty() { continue }
+        if rules.len()>1 { rules[i].dest.prefix="events/$i-" }
+        let name="$id-$i"
+        let path="$dir/.events/$name"
+        if !std.sys.Fs.exists(path)? {
+            let pending=PendingEvent { event:event.clone(),dest:rules[i].dest.clone(),body }
+            save_event("$dir/.events",name,std.json.encode(pending))?
+        }
+        paths.push(move path)
+    }
+    paths
+}
+
+// No delivery starts until all rule files are stable and the intent
+// directory is gone. An interrupted cleanup keeps already sealed batches.
+fn seal_intents(dir: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let folder="$dir/.intents"
+    if !std.sys.Fs.exists(folder)? { return [] }
+    let names=Vec.new<str>()
+    for entry in std.sys.Fs.list(folder)? { names.push(entry.name.clone()) }
+    names.sort()
+    let notices=Vec.new<Notice>()
+    let id=""
+    for name in names {
+        let token=name.split("-")[0].clone()
+        if !id.is_empty() && token!=id { fail std.sys.io(.Invalid,folder) }
+        id=move token
+        let intent=std.json.decode<EventIntent>(load_event("$folder/$name")?)?
+        if event_generation("$dir/${intent.target}")?!=intent.before {
+            for item in intent.notices { notices.push(item.clone()) }
+        }
+    }
+    let paths=enqueue_events(dir,id,notices)?
+    std.sys.Fs.remove_tree(folder)?
+    sync_dir(dir)?
+    paths
+}
+
+fn acknowledge_event(path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    std.sys.Fs.remove(path)?
+    changed(path)?
+    sync_dir(std.path.parent(path) ?? ".")?
+}
+
+// Resolve the rename-to-ack window before a consumer can delete the
+// delivered object. Only standalone has a gap between these two writes.
+fn recover_events(base: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if cluster_member() { return }
+    let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.Exclusive)?
+    for bucket in std.sys.Fs.list(base)? {
+        if bucket.kind!=.Dir || !valid_bucket(bucket.name) { continue }
+        let dir="$base/${bucket.name}"
+        let _=seal_intents(dir)?
+        if !std.sys.Fs.exists("$dir/.events")? { continue }
+        for entry in std.sys.Fs.list("$dir/.events")? {
+            let path="$dir/.events/${entry.name}"
+            let item=std.json.decode<PendingEvent>(load_event(path)?)?
+            let target="$base/${item.dest.bucket}"
+            let key="${log_key(item.dest,item.event.bucket,item.event.stamp,item.event.id)}.json"
+            let object=object_path(target,key)
+            if !std.sys.Fs.exists(object)? || std.sys.Fs.read_text("$target/.created")?!=item.dest.created { continue }
+            let saved=metadata(object)?
+            if !saved.deleted && saved.key==key && saved.sha256==std.enc.hex_32(std.crypto.sha256(item.body)) {
+                sync_dir(target)?
+                acknowledge_event(path)?
+            }
+        }
+    }
+}
+
+fn send_event(path: str, reserve: u64) -> bool
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let item=std.json.decode<PendingEvent>(load_event(path)?)?
+    let created="${root()}/${item.dest.bucket}/.created"
+    if !std.sys.Fs.exists(created)? || std.sys.Fs.read_text(created)?!=item.dest.created {
+        // A deleted destination can never regain its creation identity.
+        let ha=cluster_member()
+        let journal="${root()}/.changes"
+        if ha {
+            if std.sys.Fs.exists(journal)? { return false }
+            begin_publication(journal)?
+        }
+        errdefer { if ha { let _=barrier("abort") } }
+        acknowledge_event(path)?
+        if ha {
+            if !publish_changes() { fail std.sys.io(.Invalid,journal) }
+            std.sys.Fs.remove(journal)?
+        }
+        std.sys.Stdio.eprintln("Kooler: notification cancelled: destination ${item.dest.bucket} deleted for $path")
+        return true
+    }
+    let stage="${root()}/.staging/delivery.partial"
+    if std.sys.Fs.exists(stage)? { std.sys.Fs.remove(stage)? }
+    deliver_record(item.event,item.dest,item.body,stage,reserve,"application/json",path)?
+}
+
+fn send_events(paths: Vec<str>, reserve: u64)
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random } {
+    for path in paths {
+        if !(send_event(path,reserve) ?? false) { std.sys.Stdio.eprintln("Kooler: notification pending: $path") }
+    }
+}
+
+fn retry_events(mut pending: Vec<str>, reserve: u64)
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
+    fails { std.sys.IoError } {
+    let base=root()
+    let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.Exclusive)?
+    if std.sys.Fs.exists("$base/.fenced")? { return }
+    if pending.is_empty() {
+        for bucket in std.sys.Fs.list(base)? {
+            if bucket.kind!=.Dir || !valid_bucket(bucket.name) { continue }
+            let dir="$base/${bucket.name}"
+            if !cluster_member() && std.sys.Fs.exists("$dir/.intents")? {
+                let sealed: Option<Vec<str>> = try seal_intents(dir)
+                if sealed.is_none() {
+                    std.sys.Stdio.eprintln("Kooler: notification intent recovery failed for $dir")
+                    continue
+                }
+            }
+            if !std.sys.Fs.exists("$dir/.events")? { continue }
+            for entry in std.sys.Fs.list("$dir/.events")? { pending.push("$dir/.events/${entry.name}") }
+        }
+    }
+    if pending.is_empty() { return }
+    if cluster_member() && (std.sys.Fs.exists("$base/.changes")? || !barrier("check")) { return }
+    for _ in 0..8 {
+        let .Some(path)=(try pending.pop()).ok() else { break }
+        if std.sys.Fs.exists(path)? { let _=send_event(path,reserve) ?? false }
+    }
+}

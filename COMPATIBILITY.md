@@ -143,7 +143,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketLogging | Partial | [Access logs](OPERATIONS.md#bucket-access-logs) with simple or partitioned prefixes. No target ACL grants. |
 | PutBucketMetricsConfiguration | Partial | [Prometheus request counts, transfer bytes and processing time](OPERATIONS.md#bucket-request-metrics) for a whole bucket or prefix. No CloudWatch, tag filters or access points. |
 | PutBucketNotification | Partial | Legacy queue configuration with a Kooler destination. |
-| PutBucketNotificationConfiguration | Partial | Up to 100 [local queue rules](https://kool-dev.github.io/kooler/notifications/) in 64 KiB for creation, removal and restore events. Rejects ambiguous filters. No AWS SQS, SNS, Lambda or EventBridge. |
+| PutBucketNotificationConfiguration | Partial | Up to 100 [local queue rules](https://kool-dev.github.io/kooler/notifications/) in 64 KiB for creation, removal and restore events. Rejects ambiguous filters. Durable per-rule retries on `main`. No AWS SQS, SNS, Lambda or EventBridge. |
 | PutBucketReplication | Partial | [Prefix rules](https://kool-dev.github.io/kooler/replication/) on versioned buckets. Standalone and HA copy current keys to configured peers. No IAM role assumption, tag filters, version history or replication time control. |
 | PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website and object requests. Administrator only. No cross-account billing or `RequestCharged` response. |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |

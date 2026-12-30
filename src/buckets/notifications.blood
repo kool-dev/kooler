@@ -9,6 +9,7 @@ struct Subscription {
     suffix: str = ""
 }
 
+@derive(std.Json)
 struct Notice {
     name: str
     key: str
@@ -189,27 +190,7 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
     http.Response.empty(200)
 }
 
-fn deliver_notifications(event: LogEvent, notices: Vec<Notice>, stage: str, reserve: u64)
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random } {
-    let path="${root()}/${event.bucket}/.notification"
-    let saved: Option<Vec<Subscription>> = try subscriptions(path)
-    let .Some(rules)=saved else {
-        std.sys.Stdio.eprintln("Kooler: notification delivery failed for ${event.bucket} request ${event.id}: unreadable configuration")
-        return
-    }
-    for i in 0..rules.len() {
-        // A batch can match several rules targeting the same bucket. Keep
-        // the original request ID in the record and the filename suffix.
-        if rules.len()>1 { rules[i].dest.prefix="events/$i-" }
-        if !(deliver_queue(event,rules[i],notices,stage,reserve) ?? false) {
-            std.sys.Stdio.eprintln("Kooler: notification delivery failed for ${event.bucket} queue ${rules[i].dest.bucket} rule $i request ${event.id}")
-        }
-    }
-}
-
-fn deliver_queue(event: LogEvent, rule: Subscription, notices: Vec<Notice>, stage: str, reserve: u64) -> bool
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn queue_body(event: LogEvent, rule: Subscription, notices: Vec<Notice>) -> str fails { std.Malformed } {
     let prefix=filter_text(rule.prefix)?
     let suffix=filter_text(rule.suffix)?
     let records=Vec.new<str>()
@@ -232,6 +213,6 @@ fn deliver_queue(event: LogEvent, rule: Subscription, notices: Vec<Notice>, stag
         }
         records.push("{\"eventVersion\":\"$version\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-east-1\",\"eventTime\":\"${event.stamp}\",\"eventName\":\"${item.name}\",\"responseElements\":{\"x-amz-request-id\":\"${event.id}\"},\"s3\":$s3$extra}")
     }
-    if records.is_empty() { return true }
-    deliver_record(event,rule.dest,"{\"Records\":[${std.text.join(records,",")}]}",stage,reserve,"application/json")?
+    if records.is_empty() { return "" }
+    "{\"Records\":[${std.text.join(records,",")}]}"
 }

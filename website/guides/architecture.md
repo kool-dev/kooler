@@ -259,14 +259,28 @@ single-rule record and stores multiple rules as an ordered JSON array.
 Each matching rule has its own queue write and, in HA, its own Raft commit.
 The rule index in multi-rule filenames keeps messages from the same
 request distinct when they share a destination.
+
+The [notification outbox](src/buckets/outbox.blood) stores the original
+message and destination identity in the source bucket's `.events` directory.
+HA commits these files with the source change. Each delivery commits the
+queue object and removal of its pending file together. A new leader resumes
+from the remaining files.
+
+Standalone writes `.intents` before changing a source generation. Under
+the publication lock, recovery compares the recorded generation with the
+current one and builds messages for changes that took effect. Before serving
+requests after a restart, Kooler checks the destination identity, key and
+payload digest to recognize a delivery interrupted before acknowledgement.
+Both directories use the object store's encryption settings.
+
 A [restore](src/objects/restore.blood) queues initiation and completion
 together when it opens access. Each temporary grant records its source key
 and version. Maintenance examines up to 16 grant names per batch, rechecks
 the deadline and generation under the publication lock and removes elapsed
 grants before delivery. A new restore can also replace an elapsed grant
 and report its expiry. Replicating these changes before queue delivery
-prevents another leader from reporting the same expiry. A crash between
-commits can lose the event. Restores leave the object metadata journal alone.
+prevents another leader from reporting the same expiry. Restores leave
+the object metadata journal alone.
 
 On `main`, [bucket request metrics](OPERATIONS.md#bucket-request-metrics)
 store rules in `.metrics` alongside other bucket settings. Raft and backups

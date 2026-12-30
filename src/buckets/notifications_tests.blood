@@ -1,5 +1,30 @@
 namespace kooler
 
+test "unpublished notification intent is discarded and committed intent seals once" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        let dir="${root()}/photos"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.make_dir_all("${root()}/.staging")?
+        let rule=Subscription { dest:LogDestination { bucket:"queue",prefix:"events/" },id:"original",events:["s3:ObjectRemoved:*"] }
+        std.sys.write_text("$dir/.notification",std.json.encode(rule))?
+        let target=object_path(dir,"img")
+        let meta=Metadata { key:"img",media:"image/png",size:0,modified:"",etag:"etag",headers:Map.new<str,str>() }
+        std.sys.write_text(target,"${std.json.encode(meta)}\n")?
+        let items: Vec<Notice>=[Notice { name:"ObjectRemoved:Delete",key:"img" }]
+        event_intent(dir,target,"one",0,items)?
+        assert seal_intents(dir)?.is_empty()
+        event_intent(dir,target,"two",0,items)?
+        std.sys.Fs.remove(target)?
+        let paths=seal_intents(dir)?
+        assert paths.len()==1 && seal_intents(dir)?.is_empty()
+        std.sys.Fs.remove("$dir/.notification")?
+        let pending=std.json.decode<PendingEvent>(load_event(paths[0])?)?
+        assert pending.event.id=="two" && pending.dest.bucket=="queue" && pending.body.contains("original")
+        acknowledge_event(paths[0])?
+        assert std.sys.Fs.list("$dir/.events")?.is_empty()
+    }
+}
+
 test "queue overlap requires a common event and compatible decoded prefixes and suffixes" {
     let a=Subscription { dest:LogDestination {},prefix:"my+photos/",suffix:"jpg",events:["s3:ObjectCreated:*"] }
     let b=Subscription { dest:LogDestination {},prefix:"my%20photos%2Fnew/",suffix:".jpg",events:["s3:ObjectCreated:Put"] }

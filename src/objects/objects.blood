@@ -111,7 +111,7 @@ fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, pa
     }
     let controls = apply_controls(req, std.path.parent(path) ?? "", mut meta)?
     if controls.status != 200 { return controls }
-    let result = publish(transfer.stage, path, meta)?
+    let result = publish(transfer.stage, path, meta,transfer.event_id,"Put")?
     if result.status==200 && !transfer.tail.hashes.is_empty() { transfer.tail.path=path.clone() }
     if result.status==200 && path.ends_with(".obj") { created_notice(mut transfer,"Put",meta,result) }
     if result.status==200 && !meta.sum_value.is_empty() {
@@ -250,7 +250,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
         let controls = apply_controls(req, std.path.parent(dest) ?? "", mut meta)?
         if controls.status != 200 { return controls }
     }
-    let saved = publish(transfer.stage, dest, meta)?
+    let saved = publish(transfer.stage, dest, meta,transfer.event_id,"Copy")?
     if saved.status != 200 { return saved }
     if !part { created_notice(mut transfer,"Copy",meta,saved) }
     let tag = if part { "CopyPartResult" } else { "CopyObjectResult" }

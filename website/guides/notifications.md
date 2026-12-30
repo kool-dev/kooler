@@ -120,16 +120,17 @@ in Python. A creation record includes `size` and `eTag`. Use `versionId` when
 present so the worker reads the photo that triggered the event, even if the
 client has already uploaded another photo under the same key.
 
-Delivery is synchronous and best effort. It takes an exclusive lock and,
-in HA, a separate Raft commit after the source write. A crash between commits
-can leave you with the photo and no event. Kooler logs delivery failures to
-stderr and doesn't retry. If every upload needs a thumbnail, periodically
-compare source keys with completed thumbnails. Multiple workers can read
-the same event, so make processing safe to repeat.
+On `main`, Kooler saves a pending message for each matching rule and tries
+delivery before replying. If the queue runs out of quota or denies writes,
+the server retries automatically, including after restart or a leader change.
+Other queues can still receive their messages. Later events can arrive first.
+Retries reuse the original request ID, object key and message body.
+Multiple workers can read the same event, so make processing safe to repeat.
 
 Protect the queue as you would the source bucket. Records contain object
 names. Kooler rechecks write permission on delivery. If you recreate the
-destination, submit the rule again to authorize the new bucket.
+destination, Kooler cancels outstanding deliveries to the old bucket.
+Submit the rule again to authorize future deliveries.
 
 ## Stop delivery
 
@@ -138,5 +139,7 @@ aws s3api put-bucket-notification-configuration --bucket photos \
   --notification-configuration '{}'
 ```
 
+Clearing the configuration stops new events. Pending messages keep their
+original destinations. See [retry recovery](OPERATIONS.md#bucket-notifications).
 Existing event objects remain until you delete them or a lifecycle rule
 expires them.

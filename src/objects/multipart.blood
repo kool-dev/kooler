@@ -280,7 +280,7 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
         sum_algorithm:algorithm.clone(), sum_value:sum.clone(), sum_type:if composite { "COMPOSITE" } else { "FULL_OBJECT" },
         sha256: hash.clone() }
     if !valid_completion(req,q,meta) { return error_response(400,"BadDigest") }
-    let result = publish(transfer.stage, object_path(dir, info.key), meta)?
+    let result = publish(transfer.stage, object_path(dir, info.key), meta,transfer.event_id,"CompleteMultipartUpload")?
     if result.status != 200 { return result }
     if reuse { transfer.assembly="${meta.index_sha256}\n$recipe" }
     created_notice(mut transfer,"CompleteMultipartUpload",meta,result)

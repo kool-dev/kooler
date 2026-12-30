@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import unquote_plus
 
@@ -331,6 +332,75 @@ def independent(client, first, encrypted=False):
     return second
 
 
+def deny_queue(client):
+    client.put_bucket_policy(
+        Bucket=QUEUE,
+        Policy=json.dumps(
+            {
+                "Version": "2012-10-17",
+                "Statement": [
+                    {
+                        "Effect": "Deny",
+                        "Principal": "*",
+                        "Action": "s3:PutObject",
+                        "Resource": f"arn:aws:s3:::{QUEUE}/*",
+                    }
+                ],
+            }
+        ),
+    )
+
+
+def await_event(client, rid):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        keys = [k for k in messages(client) if k.endswith(f"-{rid}.json")]
+        if keys:
+            [key] = keys
+            return key
+        time.sleep(0.15)
+    raise AssertionError(f"pending notification {rid} not delivered")
+
+
+def crash_recovery(root):
+    processes = []
+    folder = root / SOURCE / ".events"
+    with server(str(root), processes=processes) as (client, _):
+        start(client)
+        deny_queue(client)
+        # Block sealing after the source rename, leaving only the synced intent.
+        folder.rmdir()
+        folder.touch()
+        expect(500, "InternalError", client.put_object, **OBJ, Body=b"after rename")
+        [intent] = (root / SOURCE / ".intents").iterdir()
+        rid = intent.name.split("-")[0]
+        processes[-1].kill()
+    folder.unlink()
+    with server(str(root), processes=processes) as (client, _):
+        assert client.get_object(**OBJ)["Body"].read() == b"after rename"
+        [pending] = folder.iterdir()
+        saved = pending.read_bytes()
+        configure(client, {})
+        processes[-1].kill()
+    with server(str(root)) as (client, _):
+        check(client, {})
+        client.delete_bucket_policy(Bucket=QUEUE)
+        key = await_event(client, rid)
+        [obj] = receive(client, rid)
+        assert obj["size"] == len(b"after rename")
+        assert not list(folder.iterdir())
+    # Replay the exact disk state after queue publication and before ack.
+    pending.write_bytes(saved)
+    with server(str(root)) as (client, _):
+        assert not list(folder.iterdir())
+        client.delete_object(Bucket=QUEUE, Key=key)
+    with server(str(root)) as (client, _):
+        assert key not in messages(client)
+    print(
+        "Standalone: two SIGKILLs, source intent, policy retry and pre-ack recovery passed"
+    )
+
+
 def multi_ha(root):
     from benchmark import deployment, docker, ready
     from recovery_bench import seed
@@ -344,21 +414,41 @@ def multi_ha(root):
         clients, _ = connect()
         leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
         first = prepare_multi(clients[0])
+        deny_queue(clients[0])
+        blocked = batch(clients[0])
+        verify_batch(clients[0], blocked, True, missing=True)
+        assert not any(blocked in k for k in messages(clients[0]))
         docker("kill", nodes[leader])
         other = clients[(leader + 1) % 3]
         successor = int(ready(other.meta.endpoint_url).split("-")[-1])
         assert successor != leader
-        second = independent(other, first, True)
+        other.delete_bucket_policy(Bucket=QUEUE)
+        await_event(other, blocked)
+        verify_batch(other, blocked, True)
+        # Consumed messages must not reappear on another retry or election.
+        for queue in (QUEUE, OTHER):
+            for key in messages(other, queue):
+                if blocked in key:
+                    other.delete_object(Bucket=queue, Key=key)
+        deny_queue(other)
+        second = batch(other)
+        verify_batch(other, second, True, missing=True)
+        assert not any(second in k for k in messages(other))
         docker("start", nodes[leader])
         clients, _ = connect()
         ready(clients[leader].meta.endpoint_url)
         docker("kill", nodes[successor])
         ready(clients[leader].meta.endpoint_url)
         check(clients[leader], MULTI)
-        verify_batch(clients[leader], second, True, missing=True)
+        clients[leader].delete_bucket_policy(Bucket=QUEUE)
+        await_event(clients[leader], second)
+        verify_batch(clients[leader], second, True)
+        for queue in (QUEUE, OTHER):
+            assert not any(blocked in k for k in messages(clients[leader], queue))
+        independent(clients[leader], first, True)
         configure(clients[leader], {})
     print(
-        "Three queue rules, independent encrypted delivery and two leader losses passed"
+        "Three queue rules: two encrypted failover retries and no replay of consumed messages passed"
     )
 
 
@@ -368,6 +458,8 @@ if __name__ == "__main__":
             multi_ha(Path(data))
         else:
             standalone()
+            with tempfile.TemporaryDirectory() as store:
+                crash_recovery(Path(store))
             with server(data) as (client, _):
                 first = prepare_multi(client)
             with server(data) as (client, _):

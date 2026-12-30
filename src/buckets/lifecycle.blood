@@ -340,10 +340,11 @@ fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys
     for bucket in std.sys.Fs.list(base)? {
         if !valid_bucket(bucket.name) || bucket.kind != .Dir { continue }
         let dir = "$base/${bucket.name}"
+        let _=seal_intents(dir)?
         let grants=restore_candidates(dir)?
         while !grants.is_empty() {
-            let notices=expire_restores(dir,mut grants)?
-            deliver_expiries(dir,notices)?
+            let _=expire_restores(dir,mut grants,random_id()?)?
+            deliver_expiries(seal_intents(dir)?)
         }
         let rows=due_rows(dir)?
         let _=prune_responses(dir)?
@@ -475,7 +476,9 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
     defer { if !finished { let _ = barrier("abort") } }
     begin_publication(journal)?
     let stats=LifecycleStats {}
+    if !std.sys.Fs.exists("${scan.dir}/.notification")? { scan.grants=[] }
     let notices=expire_restores(scan.dir,mut scan.grants)?
+    let paths=if notices.is_empty() { Vec.new<str>() } else { enqueue_events(scan.dir,random_id()?,notices)? }
     let count = if scan.names.is_empty() { 0u64 } else { expire_batch(scan.dir,mut scan.names,16,mut stats)? }
     let pruned=expire_rows(scan.dir,mut scan.rows,16)?
     let responses=prune_responses(scan.dir)?
@@ -483,7 +486,7 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
     if modified && !publish_changes() { fail std.sys.io(.Invalid,"expiry commit") }
     std.sys.Fs.remove(journal)?
     finished = true
-    deliver_expiries(scan.dir,notices)?
+    deliver_expiries(paths)
     if modified { std.sys.Stdio.eprintln("Kooler: lifecycle_expired=$count lifecycle_transitioned=${stats.transitioned} term=${epoch()}") }
     scan.names.is_empty() && scan.rows.is_empty() && scan.grants.is_empty() && scan.dirs.is_empty()
 }
