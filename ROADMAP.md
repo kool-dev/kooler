@@ -1,15 +1,60 @@
-# Kooler development checklist
+# Kooler roadmap
 
 Goal: a simple, lightweight S3 replacement with full S3 compatibility,
 written in Blood. Run one server on Linux or Apple Silicon, or a highly available cluster
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
-requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
-**Next:** close remaining gaps in [partial S3 operations](COMPATIBILITY.md),
-move more native bindings into Blood, reduce the time large writes hold
-the publication lock and qualify recovery on deployment storage.
+**Current release:** [v0.10.0](https://github.com/kool-dev/kooler/releases/tag/v0.10.0)
+for Linux amd64 and arm64. `main` adds Apple Silicon standalone builds and
+lifecycle notifications. Both deployment modes still need production qualification.
+
+## Priorities and proposed releases
+
+The version numbers are planning targets. Each release needs the checks in
+[release verification](#1-release-verification). Work on Blood portability
+and failure testing continues throughout.
+
+| Priority | Target | Evidence needed |
+| --- | --- | --- |
+| 1. Practical S3 compatibility | v0.11.0 | Exercise versioned reads, copies and multipart retries with signed clients after standalone restart and encrypted HA failover. Verify all three native archives. |
+| 2. Storage and replication efficiency | v0.12.0 | Start chunk transfer before upload completion. Compare lock time, p95 latency and transferred bytes with the [baseline](benchmarks/README.md). Beat the 514.6 MiB cold recovery peak across three voters on the same million-key workload. |
+| 3. Move remaining application logic into Blood | Each release | Review the four native files (378 lines at the macOS port) against each Blood upgrade. Require process crash, shutdown, TLS and encrypted recovery tests for replacements. Keep maintained cryptographic libraries. |
+| 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
+| 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
+
+**Next:** test multipart retries after an intervening overwrite. Verify that
+retrying an old completion never replaces a newer version. Record the response
+and check version history, usage and notification counts in both modes.
+
+## Partial operation audit
+
+The [botocore 1.45.9 matrix](COMPATIBILITY.md) covers 119 operations on
+`main`: 62 Core and 57 Partial. The groups below assign each Partial operation
+one primary reason for follow-up. Some span both categories. For example,
+local queue filters matter to self-hosted clients even when AWS SQS is absent.
+
+### Client behavior to verify or extend (35)
+
+| Priority | Operations | What to check |
+| --- | --- | --- |
+| Reads and writes | `PutObject`, `GetObject`, `HeadObject`, `GetObjectAttributes`, `CopyObject` | Version selection, conditional requests, ranges and checksum headers. |
+| Multipart | `CreateMultipartUpload`, `ListMultipartUploads`, `CompleteMultipartUpload`, `GetPart` | Retry safety, deleted pagination markers and older part indexes. |
+| Access control | `GetBucketAcl`, `PutBucketAcl`, `PutBucketPolicy`, `PutPublicAccessBlock`, `GetObjectAcl`, `PutObjectAcl` | Policy conditions, XML grants and public access blocks. Preserve private defaults. |
+| Data protection | `PutObjectLockConfiguration`, `PutObjectRetention`, `GetBucketLifecycle`, `PutBucketLifecycle`, `PutBucketLifecycleConfiguration`, `PutBucketReplication` | Retention boundaries, legacy rules, tag filters and replication of version history. |
+| Reports and events | `GetBucketNotification`, `PutBucketNotification`, `PutBucketNotificationConfiguration`, `PutBucketAnalyticsConfiguration`, `PutBucketInventoryConfiguration`, `PutBucketLogging`, `PutBucketMetricsConfiguration` | Legacy queue responses, event coverage, report formats and tag filters. |
+| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, restore jobs and scan ranges. |
+
+### Local design or AWS service dependencies (22)
+
+| Boundary | Operations | Decision |
+| --- | --- | --- |
+| Accounts and placement | `CreateBucket`, `PutBucketVersioning`, `PutBucketAbac`, `PutBucketOwnershipControls`, `GetBucketPolicy`, `DeleteBucketPolicy`, `PutBucketRequestPayment` | Keep one local account and administrator controls. Document differences in regions, MFA Delete, S3 Control and billing. |
+| Encryption | `PutBucketEncryption`, `PutObjectAnnotation`, `UpdateObjectEncryption` | Keep local encryption usable without AWS KMS. Review SSE-C separately for key handling and recovery risks. |
+| Infrastructure | `GetBucketAccelerateConfiguration`, `PutBucketAccelerateConfiguration`, `WriteGetObjectResponse` | Explain the saved acceleration setting and external worker handoff. No AWS edge network or managed Lambda runtime. |
+| Metadata tables | `CreateBucketMetadataConfiguration`, `CreateBucketMetadataTableConfiguration`, `DeleteBucketMetadataConfiguration`, `DeleteBucketMetadataTableConfiguration`, `GetBucketMetadataConfiguration`, `GetBucketMetadataTableConfiguration`, `UpdateBucketMetadataAnnotationTableConfiguration`, `UpdateBucketMetadataInventoryTableConfiguration`, `UpdateBucketMetadataJournalTableConfiguration` | Keep local reports and journals. Document differences from S3 Tables and Iceberg. |
+
+## Verification checklist
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -54,6 +99,11 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Audit all 57 Partial operations. [The matrix test](tests/compatibility_test.py)
+  checks that each appears once in the audit.
+- [x] On `main`, [signed marker tests](tests/delete_marker_test.py) verified
+  GET, HEAD, CopyObject and UploadPartCopy after standalone restart and
+  encrypted HA leader loss. Failed copies left no destination version or part.
 - [x] Add [lifecycle expiration and transition notifications](website/guides/notifications.md#track-lifecycle-changes)
   on `main`. [Standalone scans](tests/transitions_test.py) delivered 18
   expired versions in two messages without duplicates. [Encrypted QEMU](tests/power/power.py)

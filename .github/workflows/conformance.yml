@@ -44,6 +44,8 @@ jobs:
       - run: uv run --with boto3 --with playwright python tests/console_test.py
       - run: make image
       - run: python3 tests/docker_test.py
+      - name: Check delete marker reads and copies after encrypted failover
+        run: uv run --with boto3==1.45.9 python tests/delete_marker_test.py --ha
       - run: uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
       - name: Resume encrypted chunks and verify multipart reuse across leader failures
         run: uv run --with boto3==1.45.9 python tests/chunk_recovery.py

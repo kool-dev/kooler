@@ -7,6 +7,9 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
+The [roadmap](https://github.com/kool-dev/kooler/blob/main/ROADMAP.md#partial-operation-audit)
+groups partial operations by client impact and AWS service dependencies.
+
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates local Object Lambda responses, BitTorrent metainfo, directory buckets, bucket acceleration settings, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
@@ -53,6 +56,13 @@ before switching to a newer build.
 | DeleteBucketEncryption | Core | Idempotently restores the installation default. Encrypted stores continue encrypting new objects. |
 
 ## Objects and multipart uploads
+
+On `main`, GET and HEAD return 404 when a delete marker is current. Request
+the marker by version ID and both return 405 with `Last-Modified`. Both
+cases include `x-amz-delete-marker: true` and `x-amz-version-id`. GET
+returns `NoSuchKey` or `MethodNotAllowed` respectively. `CopyObject` and
+`UploadPartCopy` return 404 for a deleted source and 400 for an explicitly
+selected marker. To copy a previous version, supply its data version ID.
 
 | Operation | Status | Behavior |
 | --- | --- | --- |

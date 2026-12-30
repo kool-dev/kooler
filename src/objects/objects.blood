@@ -191,17 +191,20 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
         }
     }
     if !std.sys.Fs.exists(src)? { return error_response(404, "NoSuchKey") }
+    let meta = metadata(src)?
+    if meta.deleted {
+        if split < source.len() { return error_response(400,"InvalidRequest") }
+        return error_response(404,"NoSuchKey")
+    }
     if src == dest && req.header("x-amz-metadata-directive") != .Some("REPLACE") &&
         req.header("x-amz-tagging-directive") != .Some("REPLACE") && req.header("x-amz-server-side-encryption").is_none() &&
         req.header("x-amz-storage-class").is_none() && req.header("x-amz-website-redirect-location").is_none() {
         return error_response(400, "InvalidRequest")
     }
-    let meta = metadata(src)?
     // A copy uses the destination's encryption defaults.
     meta.kms_arn=""
     meta.completion = ""
     meta.upload_id = ""
-    if meta.deleted { return error_response(404, "NoSuchKey") }
     if archive_locked("$base/$bucket",meta)? { return error_response(403,"InvalidObjectState") }
     meta.legal = false
     meta.until = ""
@@ -331,14 +334,8 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         return restore_object(req,dir,source,mut transfer)?
     }
     let exists = std.sys.Fs.exists(path)?
-    if exists && metadata(path)?.deleted {
-        if method == .Get || method == .Head {
-            return error_response(if params.contains("versionId") { 405 } else { 404 }, "NoSuchKey")
-                .with_header("x-amz-delete-marker", "true").with_header("x-amz-version-id", metadata(path)?.version)
-        }
-        exists = false
-    }
     if method == .Put {
+        if exists && metadata(path)?.deleted { exists = false }
         if req.header("if-match") is .Some(expected) {
             if !exists { return error_response(404,"NoSuchKey") }
             if !etag_matches(expected,metadata(path)?.etag) { return error_response(412,"PreconditionFailed") }
@@ -352,6 +349,13 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
     if !exists { return error_response(404, "NoSuchKey") }
     let meta = metadata(path)?
+    if meta.deleted {
+        let response = if params.contains("versionId") {
+            let date = std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
+            error_response(405,"MethodNotAllowed").with_header("Last-Modified",date[6..35].clone())
+        } else { error_response(404,"NoSuchKey") }
+        return response.with_header("x-amz-delete-marker","true").with_header("x-amz-version-id",meta.version)
+    }
     // An expired grant must not revalidate a cached payload with a 304.
     let expiry=0i64
     let (tier,_)=access_state(dir,meta)?
