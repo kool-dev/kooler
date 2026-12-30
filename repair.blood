@@ -1,18 +1,15 @@
 namespace kooler
 
 fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: str) -> bool
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if expected.sha256.len() != 64 || expected.deleted || expected.size > 5497558138880 { return false }
     if expected.encrypted && Native.encrypted() == 0 { return false }
     seal_acl(std.path.parent(path) ?? ".",expected,stage)?
     if std.sys.Fs.exists(stage)? { discard(stage) }
     let fd = new_stage(stage)?
     defer close_file(move fd)
-    let remote = "${peer.url}/$bucket/${encode(expected.key).replace(".", "%2E")}"
-    let hash = std.enc.hex_32(std.crypto.sha256(""))
-    let code = Native.transfer("GET", remote, "${peer.access}:${peer.secret}", "x-amz-content-sha256: $hash",
-        fd.borrow().raw_fd(), 0, expected.size)
-    if code != 200 { return false }
+    let remote = "/$bucket/${encode(expected.key).replace(".", "%2E")}"
+    if !mirror_get(peer,remote,fd,expected.size) { return false }
     preserve_index(path,fd,expected)?
     finish_payload(fd)?
     let meta = expected.clone()
@@ -28,14 +25,14 @@ fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: s
 }
 
 fn compare_inventory(base: str, peers: Vec<Peer>) -> u64
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.json.Bad } {
     let db=try { bsqlite.Database.open("$base/.catalog.sqlite")? } catch { e=>fail catalog_error(e) }
     db.set_busy_timeout(std.time.seconds(30))
     provide { CatalogDB(move db,0) } { inspect_inventory(base,peers)? }
 }
 
 fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
-    needs { Native, Catalog, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    needs { Native, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.json.Bad } {
     Catalog.batch("BEGIN")?
     let check=Catalog.query("PRAGMA integrity_check",[])?
     if check.len()!=1 || column(check.rows[0],0)?!="ok" || number("SELECT count(*) FROM pending")?!=0 {
@@ -88,7 +85,7 @@ fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
     count
 }
 
-fn repair() needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+fn repair() needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
     let peers = destinations()?

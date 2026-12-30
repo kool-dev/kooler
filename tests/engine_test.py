@@ -10,39 +10,14 @@ from pathlib import Path
 import boto3
 from botocore.config import Config
 from s3 import denied as rejected
-from s3 import server
+from s3 import server, tls_settings
 
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
-    cert = str(root / "cert.pem")
-    key = str(root / "key.pem")
-    subprocess.run(
-        [
-            "openssl",
-            "req",
-            "-new",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-x509",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=IP:127.0.0.1",
-            "-keyout",
-            key,
-            "-out",
-            cert,
-        ],
-        check=True,
-    )
+    tls = tls_settings(root)
+    cert = tls["KOOLER_TLS_CERT"]
     settings = {
-        "KOOLER_TLS_CERT": cert,
-        "KOOLER_TLS_KEY": key,
+        **tls,
         "KOOLER_BUCKET_QUOTA": "32",
         "KOOLER_WORKERS": "4",
     }

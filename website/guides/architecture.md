@@ -191,6 +191,13 @@ lock before streaming. After delivery it checks quorum again and commits
 the receipt only if the token still matches. A new leader resumes pending
 copies from Raft. Each destination has its own receipt.
 
+On `main`, the [external S3 client](transport.blood) signs the escaped
+request path and headers with SigV4. It reads the open file in chunks of
+up to 64 KiB, decrypting each block locally when necessary. HTTPS uses a
+separate OpenSSL session so a synchronous mirror write can run while the
+original client stays connected. Repair streams the response into a staging
+file and verifies the expected size and digest before replacing local data.
+
 ## Where to read the code
 
 The [server](server.blood) streams requests and takes locks.
@@ -198,6 +205,6 @@ The [server](server.blood) streams requests and takes locks.
 replication. On `main`, the [catalog](catalog.blood) uses Blood's `bsqlite`
 package to read and write the existing SQLite tables. Each worker opens
 its own connection. A listing reads up to 64 rows at a time from one
-snapshot. Transport, cryptography and some operating system calls still
+snapshot. Sockets, cryptography and some operating system calls still
 use native code.
 See the [build guide](/kooler/development/) for dependencies and tests.

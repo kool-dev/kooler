@@ -25,6 +25,36 @@ def denied(call, code="AccessDenied"):
         raise AssertionError(f"expected {code}")
 
 
+def tls_settings(root):
+    cert = str(root / "cert.pem")
+    key = str(root / "key.pem")
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-new",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-x509",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=test.invalid",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            key,
+            "-out",
+            cert,
+        ],
+        check=True,
+    )
+    return {"KOOLER_TLS_CERT": cert, "KOOLER_TLS_KEY": key}
+
+
 @contextmanager
 def server(directory, *, processes=None, **extra):
     with socket.socket() as sock:

@@ -88,7 +88,7 @@ fn copy_tree(from_dir: str, to_dir: str, depth: u64, cluster_copy: bool = false)
 }
 
 fn snapshot(source: str, destination: str, restore: bool)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let src = std.sys.Fs.resolve(source)?
     let dst = std.sys.Fs.resolve(destination)?

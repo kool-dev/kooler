@@ -48,7 +48,7 @@ fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.S
     point
 }
 
-fn verify_point(dir: str, point: BackupPoint) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+fn verify_point(dir: str, point: BackupPoint) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if point.term==0 || point.commit==0 { fail std.sys.io(.Invalid,"checkpoint position") }
     check_store_key(dir,false)?
@@ -67,7 +67,7 @@ fn verify_point(dir: str, point: BackupPoint) needs { Native, std.sys.Fs, std.sy
     }
 }
 
-fn cluster_backup(name: str) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+fn cluster_backup(name: str) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if root()!="/data" || !valid_bucket(name) || name.ends_with(".partial") {
         fail std.sys.io(.Invalid,"backup name")
@@ -118,7 +118,7 @@ fn verify_backup(name: str, digest: str) needs { Native, std.sys.Fs, std.sys.Std
 // Build an independent initial checkpoint. Never import the old group's
 // votes, terms, membership or TLS identity. Publish the complete directory
 // atomically, only after verifying the local copy against the external digest.
-fn seed_cluster(name: str, digest: str, initial: HardState) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+fn seed_cluster(name: str, digest: str, initial: HardState) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     verify_backup(name,digest)?
     let stage = "/data/.seed"

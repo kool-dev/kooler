@@ -194,7 +194,13 @@ tag identifies a build; production readiness requires the checks below.
   1,000-key HA test recovered interrupted replay and publication. The VM
   test recovered 125 versions and a delete marker. KinD restored commit
   359 on fresh volumes. The executable no longer links `libsqlite3`.
-- [x] [Inventory the five C files](website/guides/development.md#native-dependencies-on-main)
+- [x] Move [external replication and repair](transport.blood) to Blood on
+  `main`. Removing libcurl reduced the local Docker image from 39,245,243
+  to 30,659,936 bytes. A 64 MiB + 17 byte encrypted object round-tripped
+  over HTTPS. Peak RSS was 16,764 KiB for the sender and 16,632 KiB for
+  repair. The SigV4 test matches botocore. KinD verified leader loss,
+  minority refusal, overwrite coalescing, delete markers and revocation.
+- [x] [Inventory the native bindings](website/guides/development.md#native-dependencies-on-main)
   and move [Raft framing and file streaming](peer_stream.blood) to Blood on
   `main`. Mixed quorums with `0802350` accepted writes in both directions
   and converged at commit 7. Tests covered empty objects, a 128 KiB file

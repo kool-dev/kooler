@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from s3 import bucket, obj, server
+from s3 import bucket, obj, server, tls_settings
 
 
 def run(*args, success=True):
@@ -24,7 +24,8 @@ for encrypted in [False, True]:
         path = Path(
             data, bucket, hashlib.sha256(obj["Key"].encode()).hexdigest() + ".obj"
         )
-        with server(dst) as (replica, url):
+        tls = tls_settings(Path(dst)) if encrypted else {}
+        with server(dst, **tls) as (replica, url):
             peers = [{"url": url, "access": "local", "secret": "test-secret"}]
             env = dict(
                 os.environ, KOOLER_DATA=data, KOOLER_PEERS=json.dumps(peers), **settings
@@ -38,6 +39,17 @@ for encrypted in [False, True]:
                     Metadata={"test": "keep"},
                     ObjectLockLegalHoldStatus="ON",
                 )["VersionId"]
+                if encrypted:
+                    env["KOOLER_PEER_CA"] = str(Path(dst, "missing.pem"))
+                    run("replicate", "--once", success=False)
+                    assert not replica.list_buckets()["Buckets"]
+                    env["KOOLER_PEER_CA"] = tls["KOOLER_TLS_CERT"]
+                    env["KOOLER_PEERS"] = json.dumps(peers).replace(
+                        "127.0.0.1", "localhost"
+                    )
+                    run("replicate", "--once", success=False)
+                    assert not replica.list_buckets()["Buckets"]
+                    env["KOOLER_PEERS"] = json.dumps(peers)
                 run("replicate", "--once")
                 run("repair", success=False)
             path.unlink()

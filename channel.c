@@ -135,31 +135,35 @@ int ko_incoming(int fd) {
     int copy = dup(fd);
     return copy >= 0 && handshake(copy, 0, 1500);
 }
+static int dial_tcp(const char *name, int port, int ms, int family) {
+    struct addrinfo hints = {.ai_family = family, .ai_socktype = SOCK_STREAM}, *res;
+    char service[16];
+    snprintf(service, sizeof service, "%d", port);
+    if (getaddrinfo(name, service, &hints, &res))
+        return -1;
+    int fd = -1;
+    uint64_t end = ko_millis() + ms;
+    for (struct addrinfo *a = res; a; a = a->ai_next) {
+        uint64_t now = ko_millis();
+        if (now >= end) break;
+        fd = socket(a->ai_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) continue;
+        timeout(fd, end - now);
+        if (!connect(fd, a->ai_addr, a->ai_addrlen)) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(res);
+    return fd;
+}
 int ko_dial(const char *host, size_t len, int port, int ms, int slot) {
     if (slot < 1 || slot > 2 || channels[slot])
         return 0;
-    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res;
-    char service[16], *name = strndup(host, len);
-    if (!name)
-        return 0;
-    snprintf(service, sizeof service, "%d", port);
-    int rc = getaddrinfo(name, service, &hints, &res);
+    char *name = strndup(host, len);
+    if (!name) return 0;
+    int fd = dial_tcp(name, port, ms > 400 ? 400 : ms, AF_INET);
     free(name);
-    if (rc)
-        return 0;
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        freeaddrinfo(res);
-        return 0;
-    }
-    timeout(fd, ms > 400 ? 400 : ms);
-    rc = connect(fd, res->ai_addr, res->ai_addrlen);
-    freeaddrinfo(res);
-    if (rc) {
-        close(fd);
-        return 0;
-    }
-    return handshake(fd, slot, ms);
+    return fd >= 0 && handshake(fd, slot, ms);
 }
 static int exact(SSL *s, void *buf, size_t n, int writing) {
     while (n) {
@@ -177,6 +181,69 @@ int ko_peer_write(int slot, const void *data, size_t n) {
 }
 int ko_peer_read(int slot, void *data, size_t n) {
     return slot >= 0 && slot < 3 && channels[slot] && exact(channels[slot], data, n, 0);
+}
+
+// A worker can hold an incoming TLS session during a synchronous mirror
+// write. Keep the outbound socket separate from it and the Raft channels.
+static int outbound = -1;
+static SSL *client;
+void ko_out_close(void) {
+    SSL_free(client);
+    client = NULL;
+    if (outbound >= 0) close(outbound);
+    outbound = -1;
+}
+int ko_out_open(const char *host, size_t len, int port, int secure) {
+    if (outbound >= 0 || !len || len > 255 || memchr(host, 0, len)) return 0;
+    char name[256];
+    memcpy(name, host, len);
+    name[len] = 0;
+    outbound = dial_tcp(name, port, 5000, AF_UNSPEC);
+    if (outbound < 0) return 0;
+    if (secure) {
+        signal(SIGPIPE, SIG_IGN);
+        ERR_clear_error();
+        SSL_CTX *c = SSL_CTX_new(TLS_client_method());
+        const char *ca = getenv("KOOLER_PEER_CA");
+        if (!c) goto fail;
+        SSL_CTX_set_verify(c, SSL_VERIFY_PEER, NULL);
+        if (SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION) &&
+            (ca ? SSL_CTX_load_verify_locations(c, ca, NULL) : SSL_CTX_set_default_verify_paths(c)))
+            client = SSL_new(c);
+        SSL_CTX_free(c);
+        if (!client || !SSL_set_fd(client, outbound)) goto fail;
+        unsigned char ip[16];
+        if (inet_pton(AF_INET, name, ip) || inet_pton(AF_INET6, name, ip)) {
+            if (!X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(client), name)) goto fail;
+        } else if (!SSL_set_tlsext_host_name(client, name) || !SSL_set1_host(client, name)) goto fail;
+        if (SSL_connect(client) != 1) goto fail;
+    }
+    timeout(outbound, 30000);
+    return 1;
+fail:
+    ko_out_close();
+    return 0;
+}
+int ko_out_write(const char *p, size_t n) {
+    if (client) return exact(client, (void *)p, n, 1);
+    while (n) {
+        ssize_t m = send(outbound, p, n, MSG_NOSIGNAL);
+        if (m < 0 && errno == EINTR) continue;
+        if (m <= 0) return 0;
+        p += m;
+        n -= m;
+    }
+    return 1;
+}
+int ko_out_read(void *p, size_t n) {
+    if (client) {
+        ERR_clear_error();
+        int got = SSL_read(client, p, (int)n);
+        return got > 0 || SSL_get_error(client, got) == SSL_ERROR_ZERO_RETURN ? got : -1;
+    }
+    ssize_t got;
+    do { got = recv(outbound, p, n, 0); } while (got < 0 && errno == EINTR);
+    return got;
 }
 
 // Transparent TCP/TLS relay. Never parse or re-encode signed S3 requests.

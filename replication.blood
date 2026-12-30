@@ -47,7 +47,7 @@ fn destinations(ha: bool = false) -> Vec<Peer> needs { std.sys.Env } fails { std
 // This is a single-writer acknowledgement policy. A failed quorum returns an
 // ambiguous 503 after local commit. The persistent queue still retries it.
 fn acknowledge(bucket: str, key: str) -> bool
-    needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let quorum = std.num.parse_u64(std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1") ?? 0
     if quorum == 1 { return true }
     let peers = destinations() ?? []
@@ -88,7 +88,7 @@ fn selected_rule(peer: Peer, change: Change) -> Option<ReplicaRule>
     selected
 }
 
-fn send_change(peer: Peer, change: Change) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn send_change(peer: Peer, change: Change) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
     fails { std.sys.IoError } {
     let markers=true
     if !peer.source.is_empty() {
@@ -108,12 +108,7 @@ fn send_change(peer: Peer, change: Change) -> bool needs { Catalog, Native, std.
     true
 }
 
-fn empty_call(peer: Peer, method: str, path: str) -> i32 needs { Native } {
-    let hash = std.enc.hex_32(std.crypto.sha256(""))
-    Native.transfer(method, "${peer.url}$path", "${peer.access}:${peer.secret}", "x-amz-content-sha256: $hash", -1, 0, 0)
-}
-
-fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !valid_bucket(change.bucket) || change.key.is_empty() { return false }
     let path = object_path("${root()}/${change.bucket}", change.key)
@@ -127,7 +122,7 @@ fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, N
             if !marker.deleted || marker.key != change.key { return false }
             if scoped && (!peer.delete_markers || !markers) { return true }
         } else if scoped { return true }
-        let code = empty_call(peer, "DELETE", remote)
+        let code = empty_call(peer, .Delete, remote)
         return code == 204 || (!scoped && code == 404)
     }
     let expected = std.json.decode<Metadata>(header)?
@@ -140,29 +135,27 @@ fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, N
 }
 
 fn send_payload(peer: Peer, file: std.os.Fd, meta: Metadata, remote: str, target: str, scoped: bool) -> bool
-    needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let physical = std.sys.Fs.size(file)?
     if physical < overhead(meta) { return false }
     let len = physical - overhead(meta)
     if len < meta.size || meta.size > 5497558138880 { return false }
     let digest = if meta.sha256.is_empty() { file_sha256(file, len-meta.size, meta.size)? } else { meta.sha256.clone() }
-    let headers = "x-amz-content-sha256: $digest\nContent-Type: ${meta.media}\n"
+    let headers=meta.headers.clone()
+    headers.insert("x-amz-content-sha256",digest)
+    headers.insert("content-type",meta.media.clone())
     if meta.tags.len() > 0 {
         let tags = Vec.new<str>()
         for name in meta.tags.keys_view() {
             tags.push("${encode(name)}=${encode(meta.tags.get(name) ?? "")}")
         }
-        headers.push("x-amz-tagging: ${std.text.join(tags, "&")}\n")
-    }
-    for name in meta.headers.keys_view() {
-        headers.push("$name: ${meta.headers.get(name) ?? ""}\n")
+        headers.insert("x-amz-tagging",std.text.join(tags,"&"))
     }
     for attempt in 0..2 {
-        let code = Native.transfer("PUT", "${peer.url}$remote", "${peer.access}:${peer.secret}", headers,
-            file.borrow().raw_fd(), len-meta.size, meta.size)
+        let code=mirror_put(peer,remote,headers,file,len-meta.size,meta.size)?
         if code == 200 { return true }
         if scoped || code != 404 || attempt == 1 { return false }
-        let created = empty_call(peer, "PUT", "/$target")
+        let created = empty_call(peer, .Put, "/$target")
         if created != 200 && created != 409 { return false }
     }
     false

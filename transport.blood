@@ -1,0 +1,188 @@
+namespace kooler
+
+// Sign the exact escaped target sent on the wire. Never follow redirects
+// or forward credentials to a different authority.
+fn mirror_head(peer: Peer, method: http.Method, url: http.Url, fields: Map<str,str>,
+    size: u64, date: str) -> str {
+    let host=url.host.clone()
+    if url.port!=http.default_port(url.scheme) { host.push(":${url.port}") }
+    let headers=fields.clone()
+    headers.insert("host",host)
+    headers.insert("x-amz-date",date.clone())
+    let names=Vec.new<str>()
+    for name in headers.keys_view() { names.push(name.clone()) }
+    names.sort()
+    let wire=""
+    let canonical=""
+    for name in names {
+        let raw=headers.get(name) ?? ""
+        if name.contains("\r") || name.contains("\n") || name.contains(":") ||
+            raw.contains("\r") || raw.contains("\n") { return "" }
+        if name!="host" { wire.push("$name: $raw\r\n") }
+        canonical.push("$name:${signed_value(raw)}\n")
+    }
+    if peer.access.contains("\r") || peer.access.contains("\n") { return "" }
+    let signed=std.text.join(names,";")
+    let hash=headers.get("x-amz-content-sha256") ?? ""
+    let request="${http.method_name(method)}\n${url.target}\n\n$canonical\n$signed\n$hash"
+    let day=date[0..8].clone()
+    let scope="$day/us-east-1/s3/aws4_request"
+    let text="AWS4-HMAC-SHA256\n$date\n$scope\n${std.enc.hex_32(std.crypto.sha256(request))}"
+    let tag=std.enc.hex_32(std.crypto.hmac_sha256(signing_key(peer.secret,day,"us-east-1"),text))
+    wire.push("Authorization: AWS4-HMAC-SHA256 Credential=${peer.access}/$scope, SignedHeaders=$signed, Signature=$tag\r\n")
+    http.format_request_head(method,url,"*/*",wire,size,false) ?? ""
+}
+
+fn mirror_open(peer: Peer, method: http.Method, path: str, fields: Map<str,str>, size: u64)
+    -> bool needs { Native, std.sys.Clock } {
+    let .Some(url)=(try http.parse_url("${peer.url}$path")).ok() else { return false }
+    let stamp=std.time.format_rfc3339(std.sys.Clock.wall())
+    let date=stamp[0..19].clone().replace("-","").replace(":","")
+    date.push("Z")
+    let head=mirror_head(peer,method,url,fields,size,date)
+    if head.is_empty() { return false }
+    let host=url.host.clone()
+    if host.starts_with("[") { host=host[1..host.len()-1].clone() }
+    if Native.out_open(host,url.port.to_i32(),if url.scheme is .Https { 1 } else { 0 })!=1 { return false }
+    if Native.out_write(head)==1 { return true }
+    Native.out_close()
+    false
+}
+
+// Keep any body bytes read with the head. Bound interim responses and
+// incomplete headers independently of the size of a repair.
+fn mirror_reply(mut rx: std.bytes.Bytes) -> Option<http.ReplyHeadSpan> needs { Native } {
+    let buf: [u8;8192]=[0;8192]
+    let start=0u64
+    let interim=0u64
+    while rx.len()<65536 {
+        let got=Native.out_read(mut buf)
+        if got<=0 { return .None }
+        rx.push_bytes(buf[0..got.to_u64()])
+        while interim<8 {
+            let .Some(head)=(try http.parse_reply_head_span(rx.view_range(start,rx.len()),false)).ok() else { break }
+            if head.status>=200 {
+                head.body_start+=start
+                return .Some(move head)
+            }
+            if head.status==101 { return .None }
+            start+=head.body_start
+            interim+=1
+        }
+        if interim==8 { return .None }
+    }
+    .None
+}
+
+fn mirror_status() -> u16 needs { Native } {
+    let rx=std.bytes.Bytes.new()
+    let .Some(head)=mirror_reply(mut rx) else { return 0 }
+    // A truncated success reply must not clear the durable queue.
+    if !mirror_body(head,mut rx,.None,|_bytes: [u8]| -> bool { true }) { return 0 }
+    head.status
+}
+
+fn empty_fields() -> Map<str,str> {
+    let fields=Map.new<str,str>()
+    fields.insert("x-amz-content-sha256",std.enc.hex_32(std.crypto.sha256("")))
+    move fields
+}
+
+fn empty_call(peer: Peer, method: http.Method, path: str) -> u16 needs { Native, std.sys.Clock } {
+    if !mirror_open(peer,method,path,empty_fields(),0) { return 0 }
+    defer Native.out_close()
+    mirror_status()
+}
+
+fn mirror_put(peer: Peer, path: str, fields: Map<str,str>, file: std.os.Fd, start: u64, size: u64)
+    -> u16 needs { Native, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !mirror_open(peer,.Put,path,fields,size) { return 0 }
+    defer Native.out_close()
+    let buf=std.bytes.Bytes.new()
+    let sent=0u64
+    while sent<size {
+        buf.clear()
+        let n=read_payload(file,start+sent,std.num.min(size-sent,65536),mut buf)?
+        if n==0 || Native.out_write(buf.view_of())!=1 { return 0 }
+        sent+=n
+    }
+    mirror_status()
+}
+
+fn mirror_get(peer: Peer, path: str, file: std.os.Fd, expected: u64)
+    -> bool needs { Native, std.sys.Fs, std.sys.Clock } {
+    if !mirror_open(peer,.Get,path,empty_fields(),0) { return false }
+    defer Native.out_close()
+    let rx=std.bytes.Bytes.new()
+    let .Some(head)=mirror_reply(mut rx) else { return false }
+    if head.status!=200 { return false }
+    mirror_body(head,mut rx,.Some(expected),|part: [u8]| -> bool {
+        (try write_payload(file,part)).is_ok()
+    })
+}
+
+fn mirror_body(head: http.ReplyHeadSpan, mut rx: std.bytes.Bytes, expected: Option<u64>,
+    consume: |[u8]| -> bool from { consume }) -> bool needs { Native } {
+    let left=expected ?? std.u64.MAX
+    if head.framing is .Sized(n) {
+        if expected.is_some() && n!=left { return false }
+        left=n
+    }
+    if head.framing is .Empty { return expected.is_none() || left==0 }
+    let chunks=http.ChunkedDecoder.new()
+    let data=std.bytes.Bytes.new()
+    let buf: [u8;65536]=[0;65536]
+    let offset=head.body_start
+    while true {
+        data.clear()
+        let bytes=rx.view_range(offset,rx.len())
+        if head.framing is .Chunked {
+            if (chunks.feed_bounded(bytes,mut data,left) ?? std.u64.MAX)!=bytes.len { return false }
+        } else { data.push_bytes(bytes) }
+        if data.len()>left { return false }
+        if data.len()>0 && !consume(data.view_of()) { return false }
+        left-=data.len()
+        if head.framing is .Chunked {
+            if chunks.is_done() { return expected.is_none() || left==0 }
+        } else if !(head.framing is .UntilClose) && left==0 { return true }
+        let got=Native.out_read(mut buf)
+        if got<=0 { return got==0 && (expected.is_none() || left==0) && head.framing is .UntilClose }
+        rx.clear()
+        rx.push_bytes(buf[0..got.to_u64()])
+        offset=0
+    }
+    false
+}
+
+test "mirror PUT matches botocore S3SigV4Auth with escaped path and metadata" {
+    let peer=Peer { url:"https://mirror.test:9443",access:"example",secret:"secret" }
+    let url=http.parse_url("${peer.url}/bucket/a%2Fb%20c%2E")?
+    let fields=Map.new<str,str>()
+    fields.insert("content-type","application/octet-stream")
+    fields.insert("x-amz-content-sha256",std.enc.hex_32(std.crypto.sha256("abc")))
+    fields.insert("x-amz-meta-test","one  two")
+    let head=mirror_head(peer,.Put,url,fields,3,"20261229T010203Z")
+    assert head.starts_with("PUT /bucket/a%2Fb%20c%2E HTTP/1.1\r\nHost: mirror.test:9443\r\n")
+    assert head.contains("Signature=97203d6cdf495c1b5094adbd59500bc1207e811e51feb666b4b48bd37c6c8991\r\n")
+    assert head.contains("Content-Length: 3\r\n")
+    fields.insert("x-amz-meta-test","unsafe\r\nextra: header")
+    assert mirror_head(peer,.Put,url,fields,3,"20261229T010203Z").is_empty()
+}
+
+test "repair accepts exactly the expected decoded bytes and rejects incomplete responses" {
+    provide { Native } {
+        let rx=std.bytes.Bytes.new()
+        rx.push_bytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n")
+        let head=http.parse_reply_head_span(rx.view_of(),false)?
+        assert mirror_body(head,mut rx,.Some(3),|part: [u8]| -> bool {
+            (std.text.from_utf8_slice(part) ?? "")=="abc"
+        })
+        assert !mirror_body(head,mut rx,.Some(2),|_part: [u8]| -> bool { true })
+        assert !mirror_body(head,mut rx,.Some(4),|_part: [u8]| -> bool { true })
+        rx.clear()
+        rx.push_bytes("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc")
+        let short=http.parse_reply_head_span(rx.view_of(),false)?
+        assert !mirror_body(short,mut rx,.None,|_part: [u8]| -> bool { true })
+        assert !mirror_body(short,mut rx,.Some(3),|_part: [u8]| -> bool { true })
+    }
+}

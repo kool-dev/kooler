@@ -76,11 +76,7 @@ fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> boo
     let headers = ""
     for name in names {
         let .Some(value) = req.header(name) else { return false }
-        let words = Vec.new<str>()
-        for word in value.replace("\t", " ").split(" ") {
-            if !word.is_empty() { words.push(word.clone()) }
-        }
-        headers.push("$name:${std.text.join(words, " ")}\n")
+        headers.push("$name:${signed_value(value)}\n")
     }
     let path = std.text.from_utf8_slice(req.path()) ?? ""
     let method = match req.method() {
@@ -106,6 +102,14 @@ fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> boo
         ctx.enabled = true
     }
     true
+}
+
+fn signed_value(value: str) -> str {
+    let words = Vec.new<str>()
+    for word in value.replace("\t", " ").split(" ") {
+        if !word.is_empty() { words.push(word.clone()) }
+    }
+    std.text.join(words, " ")
 }
 
 fn signing_key(secret: str, day: str, zone: str) -> [u8; 32] {

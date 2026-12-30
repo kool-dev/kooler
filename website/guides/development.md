@@ -1,8 +1,8 @@
 # Build from source
 
-On `main`, install Blood 0.0.26, Clang 16+ and the OpenSSL 3 and libcurl
-development headers (`libssl-dev libcurl4-openssl-dev` on Ubuntu 24.04).
-For v0.9.0, also install `libsqlite3-dev`.
+On `main`, install Blood 0.0.26, Clang 16+ and the OpenSSL 3 development
+headers (`libssl-dev` on Ubuntu 24.04). For v0.9.0, also install
+`libsqlite3-dev` and `libcurl4-openssl-dev`.
 
 ```sh
 blood pkg fetch
@@ -21,17 +21,17 @@ from the [release checklist](ROADMAP.md#1-release-verification).
 
 ## Native dependencies on main
 
-Blood handles S3 requests, Raft messages and file transfers between voters.
-The `bsqlite` package reads and writes each local catalog. Five C files
+Blood handles S3 requests, Raft messages, file transfers between voters
+and [signed replication and repair requests](transport.blood).
+The `bsqlite` package reads and writes each local catalog. Four C files
 remain in the executable:
 
 | File | What it handles |
 | --- | --- |
-| [channel.c](channel.c) | Child processes, monotonic time, peer connections, OpenSSL mutual TLS and the gateway relay |
+| [channel.c](channel.c) | Child processes, monotonic time, DNS and sockets, OpenSSL mutual TLS between voters, outbound TLS verification and the gateway relay |
 | [native.c](native.c) | Worker supervision, signals, socket timeouts, shared counters, hard links, free space, file permissions, random IDs and file MD5 |
 | [storage_crypto.c](storage_crypto.c) | Loading the storage key, deriving file keys, buffering encrypted blocks and authenticating headers and payloads with OpenSSL |
 | [tls.c](tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
-| [transport.c](transport.c) | libcurl request signing and streaming callbacks for external replication and repair |
 
 ## Verify
 

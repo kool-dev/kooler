@@ -642,6 +642,14 @@ under their original names.
 Configure only the primary and its sender with the same `KOOLER_PEERS`, a
 JSON array like `[{"url":"https://replica.example.test","access":"writer","secret":"REPLACE"}]`.
 Supply it through a secret manager. Use `KOOLER_PEER_CA` for a private CA.
+On `main`, the sender and repair command connect directly to each peer
+over HTTP/1.1. They ignore proxy environment variables and refuse redirects.
+If you previously used a proxy, check that the primary and each HA voter
+can reach the destination directly. Prefer HTTPS: Kooler verifies the
+certificate chain and the hostname or IP address in the URL. Allow five
+seconds for TCP connection attempts after DNS resolution. The socket
+timeout for reads and writes during transfer is 30 seconds per operation.
+
 Use dedicated targets with no other writers. Never configure circular peers.
 Start `kooler replicate` separately against the primary data directory after
 initialization. `--once` drains one pass and exits nonzero on failed delivery.

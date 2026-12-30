@@ -70,7 +70,7 @@ fn publish_changes() -> bool needs { std.sys.Fs, std.sys.Env, Native } {
 // Pin the committed generation under the same lock as GET, then release it
 // before network I/O. A stale completion cannot clear a newer generation.
 fn send_pending(peer: Peer, hash: str) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base=root()
     let dir="$base/${peer.source}"
     let path="$dir/.outbox/$hash"
@@ -94,7 +94,7 @@ fn send_pending(peer: Peer, hash: str) -> bool
     std.sys.Fs.lock(lock,.Unlock)?
     if active {
         if meta.deleted {
-            if empty_call(peer,"DELETE",remote)!=204 { return false }
+            if empty_call(peer,.Delete,remote)!=204 { return false }
         } else if !send_payload(peer,file,meta,remote,peer.destination,true)? { return false }
     }
     std.sys.Fs.lock(lock,.Exclusive)?
