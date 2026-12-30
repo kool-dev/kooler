@@ -9,11 +9,14 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 #include <sys/time.h>
 #include <unistd.h>
 
 int ko_child(const char *cmd, const char *first, const char *second) {
+#ifdef __linux__
     // The coordinator can have idle task-pool threads. Build argv and envp
     // before fork so the child never needs allocator or environment locks.
     const char *a = strchr(first, '='), *b = strchr(second, '=');
@@ -41,6 +44,11 @@ int ko_child(const char *cmd, const char *first, const char *second) {
         _exit(1);
     execve("/proc/self/exe", argv, env);
     _exit(1);
+#else
+    // The cluster coordinator is Linux-only.
+    (void)cmd; (void)first; (void)second;
+    return -1;
+#endif
 }
 
 static SSL_CTX *ctx;

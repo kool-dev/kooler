@@ -23,16 +23,16 @@ fn worker_exited() -> bool needs { std.sys.ProcSys } {
 // children. Never pass a process group or the no-child sentinel to waitid.
 fn collect_child(pid: i32, block: bool) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
     if pid<=0 { return .Some(.Unknown) }
-    let flags=if block { std.sys.WEXITED } else { std.sys.WEXITED | std.sys.WNOHANG }
+    let flags=if block { 0i32 } else { std.sys.WNOHANG }
     loop {
-        let info=std.sys.WaitSigInfo.zero()
-        let result=try std.sys.ProcSys.waitid(std.sys.P_PID,pid.to_u32(),mut info,flags)
+        let status=std.sys.SpawnStatus { value:0 }
+        let result=try std.sys.ProcSys.wait(pid,mut status,flags)
         if result is .Err { error:std.os.Errno { code } } {
             if code==std.os.EINTR { continue }
             return .Some(.Unknown)
         }
-        let .Some(status)=std.sys.decode_waitid_siginfo(std.os.linux(),info) else { return .None }
-        return .Some(status.exit)
+        if result.ok()==.Some(0) { return .None }
+        return .Some(std.sys.wait_exit(status.value))
     }
 }
 

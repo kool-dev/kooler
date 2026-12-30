@@ -540,6 +540,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
         std.sys.Process.ignore_sigpipe()
         Native.private_files()
         let args = std.os.args()
+        if !std.os.linux() && (cluster_member() || (!args.is_empty() && args[0].starts_with("cluster"))) {
+            fail std.sys.io(.Invalid,"cluster mode requires Linux")
+        }
         let port = std.num.parse_u64(std.sys.Env.var("KOOLER_PORT") ?? "9000")?
         if port == 0 || port > 65535 || root().is_empty() { fail std.Malformed { at: 0 } }
         if !args.is_empty() && args[0] != "serve" {

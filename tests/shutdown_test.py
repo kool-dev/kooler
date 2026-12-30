@@ -44,3 +44,38 @@ with tempfile.TemporaryDirectory() as data:
             assert s3.get_object(**obj)["Body"].read() == b"abcdef"
             assert not list(Path(data, ".staging").glob("*.partial"))
 print("Graceful drain, stalled upload deadline and restart passed")
+
+with tempfile.TemporaryDirectory() as data:
+    processes = []
+    with server(data, processes=processes, KOOLER_WORKERS="3") as (s3, _):
+        s3.create_bucket(Bucket=bucket)
+        s3.put_object(**obj, Body=b"committed")
+        link = urlsplit(s3.generate_presigned_url("put_object", Params=obj))
+        with socket.create_connection((link.hostname, link.port), timeout=4) as conn:
+            conn.sendall(
+                f"PUT {link.path}?{link.query} HTTP/1.1\r\nHost: {link.netloc}\r\n"
+                "Content-Length: 1000000\r\nExpect: 100-continue\r\n\r\nabc".encode()
+            )
+            assert b"100 Continue" in conn.recv(512)
+            processes[0].kill()
+            processes[0].wait(timeout=4)
+            try:
+                assert not conn.recv(512), "orphan worker answered after parent death"
+            except ConnectionResetError:
+                pass
+    # Wait for all workers to release the ownership lock, including idle ones.
+    import fcntl
+
+    deadline = time.monotonic() + 4
+    with Path(data, ".owner").open("r+b") as owner:
+        while True:
+            try:
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                assert time.monotonic() < deadline, "orphan retained the volume"
+                time.sleep(0.01)
+    with server(data) as (s3, _):
+        assert s3.get_object(**obj)["Body"].read() == b"committed"
+        assert not list(Path(data, ".staging").glob("*.partial"))
+print("Supervisor SIGKILL during PUT, worker exit and committed object recovery passed")

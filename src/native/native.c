@@ -5,7 +5,12 @@
 #include <unistd.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#else
+#include <errno.h>
+#include <pthread.h>
+#endif
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
@@ -16,7 +21,11 @@ uint64_t ko_free(int fd) {
 }
 
 void ko_private_files(void) { umask(0077); }
-void ko_small_pages(void) { (void)prctl(PR_SET_THP_DISABLE, 1L, 0L, 0L, 0L); }
+void ko_small_pages(void) {
+#ifdef __linux__
+    (void)prctl(PR_SET_THP_DISABLE, 1L, 0L, 0L, 0L);
+#endif
+}
 
 // One incremental ETag digest per synchronous worker.
 static _Thread_local EVP_MD_CTX *md5;
@@ -48,7 +57,22 @@ void ko_signals(void) {
 }
 int ko_stopping(void) { return stopping || (counters && atomic_load(&counters[DRAINING])); }
 
+#ifdef __APPLE__
+// Darwin has no PR_SET_PDEATHSIG. Only the supervisor keeps the write
+// end. EOF also stops a worker blocked inside a client or TLS read.
+static int lifetime[2];
+static void *watch_supervisor(void *unused) {
+    (void)unused;
+    char byte;
+    while (read(lifetime[0], &byte, 1) < 0 && errno == EINTR) {}
+    _exit(1);
+}
+#endif
+
 int ko_shared_counters(void) {
+#ifdef __APPLE__
+    if (pipe(lifetime)) return 0;
+#endif
     void *memory = mmap(NULL, (DRAINING + 1) * sizeof *counters, PROT_READ | PROT_WRITE,
                         MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (memory == MAP_FAILED) return 0;
@@ -57,7 +81,16 @@ int ko_shared_counters(void) {
 }
 int ko_fork_worker(void) {
     pid_t parent = getpid(), pid = fork();
-    if (!pid && (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)) _exit(1);
+    if (!pid) {
+#ifdef __APPLE__
+        pthread_t watcher;
+        if (close(lifetime[1]) || getppid() != parent ||
+            pthread_create(&watcher, NULL, watch_supervisor, NULL)) _exit(1);
+        pthread_detach(watcher);
+#else
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(1);
+#endif
+    }
     return pid;
 }
 void ko_drain(void) {
