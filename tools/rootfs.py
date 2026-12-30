@@ -30,13 +30,17 @@ shutil.copyfile("/etc/os-release", root / "etc/os-release")
 packages = {"ca-certificates"}
 for library in libraries:
     # dpkg lists merged-/usr libraries under either /lib or /usr/lib.
-    for path in (library, "/usr" + library, library.removeprefix("/usr")):
-        found = subprocess.run(["dpkg", "-S", path], capture_output=True, text=True)
-        if found.returncode == 0:
-            packages.add(found.stdout.split(": ")[0])
-            break
-    else:
+    names = {library, "/usr" + library, library.removeprefix("/usr")}
+    found = subprocess.run(["dpkg", "-S", *names], capture_output=True, text=True)
+    # On amd64 the loader also prints "diversion by libc6 from: ..." lines.
+    owners = {
+        line.split(": ")[0]
+        for line in found.stdout.splitlines()
+        if not line.startswith("diversion by ")
+    }
+    if not owners:
         raise RuntimeError(f"no package owns {library}")
+    packages |= owners
 for package in packages:
     record = subprocess.check_output(["dpkg", "-s", package], text=True)
     (status / package.split(":")[0]).write_text(record)
