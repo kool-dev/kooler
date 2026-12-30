@@ -34,13 +34,13 @@ with separate amd64 and arm64 runners. The release workflow checks the
 extracted version and runs the S3 image smoke test on both architectures.
 
 Download the matching `.tar.gz` and `.tar.gz.sha256` from the same
-[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.10.0).
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.11.0).
 For example, on Linux amd64 (use `arm64` on AArch64):
 
 ```sh
-sha256sum --check kooler-0.10.0-linux-amd64.tar.gz.sha256
-tar -xzf kooler-0.10.0-linux-amd64.tar.gz
-cd kooler-0.10.0-linux-amd64
+sha256sum --check kooler-0.11.0-linux-amd64.tar.gz.sha256
+tar -xzf kooler-0.11.0-linux-amd64.tar.gz
+cd kooler-0.11.0-linux-amd64
 ./kooler --version
 ```
 
@@ -50,13 +50,13 @@ the executable. The v0.9.0 release has only a Helm chart.
 
 ## macOS on Apple Silicon
 
-On `main`, `kooler serve` runs natively on Apple Silicon. Cluster commands
-require Linux. The v0.10.0 release predates the port.
+Since v0.11.0, `kooler serve` runs natively on Apple Silicon. Cluster commands
+require Linux.
 
 Install Homebrew OpenSSL in the standard `/opt/homebrew` prefix. Download
-the `macos-arm64` artifact from a successful [macOS standalone run](https://github.com/kool-dev/kooler/actions/workflows/macos.yml).
-GitHub requires sign-in for workflow downloads. Unzip the artifact into
-an empty directory, then run:
+the `macos-arm64` archive and its `.sha256` file from the
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.11.0)
+into an empty directory, then run:
 
 ```sh
 brew install openssl

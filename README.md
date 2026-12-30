@@ -22,15 +22,15 @@ run the same image on a [three-node cluster](https://kool-dev.github.io/kooler/a
 
 ## Run locally
 
-Download [Linux binaries and checksums](https://github.com/kool-dev/kooler/releases/tag/v0.10.0)
-for amd64 or arm64. See [installation instructions](website/guides/development.md#linux-release-archives).
-On `main`, [run standalone on Apple Silicon](website/guides/development.md#macos-on-apple-silicon)
+See the [v0.11.0 release notes, binaries and checksums](https://github.com/kool-dev/kooler/releases/tag/v0.11.0).
+Choose [Linux amd64 or arm64](website/guides/development.md#linux-release-archives)
+or [standalone on Apple Silicon](website/guides/development.md#macos-on-apple-silicon)
 with Homebrew OpenSSL.
 
 To run the Linux amd64 or arm64 image with a persistent Docker volume:
 
 ```sh
-export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.10.0
+export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.11.0
 export KOOLER_ACCESS_KEY=local
 export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
 

@@ -5,9 +5,9 @@ written in Blood. Run one server on Linux or Apple Silicon, or a highly availabl
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Current release:** [v0.10.0](https://github.com/kool-dev/kooler/releases/tag/v0.10.0)
-for Linux amd64 and arm64. `main` adds Apple Silicon standalone builds and
-lifecycle notifications. Both deployment modes still need production qualification.
+**Current release:** [v0.11.0](https://github.com/kool-dev/kooler/releases/tag/v0.11.0)
+for Linux amd64 and arm64 and standalone macOS arm64.
+Both deployment modes still need production qualification.
 
 ## Priorities and proposed releases
 
@@ -17,7 +17,7 @@ and failure testing continues throughout.
 
 | Priority | Target | Evidence needed |
 | --- | --- | --- |
-| 1. Practical S3 compatibility | v0.11.0 | Exercise versioned reads, copies and multipart retries with signed clients after standalone restart and encrypted HA failover. Verify all three native archives. |
+| 1. Practical S3 compatibility | v0.11.0 released | Signed clients verified versioned reads, copies and multipart retries after standalone restart and encrypted HA failover. See the [release notes](releases/v0.11.0.md). |
 | 2. Storage and replication efficiency | v0.12.0 | Start chunk transfer before upload completion. Compare lock time, p95 latency and transferred bytes with the [baseline](benchmarks/README.md). Beat the 514.6 MiB cold recovery peak across three voters on the same million-key workload. |
 | 2. [Physical storage tiering](#physical-storage-tiering) | Future, unscheduled | Move inactive versions from SSD to HDD and restore them safely. Qualify local tiers and [separate Helm PVCs](#helm-deployment-for-local-tiers) in standalone and HA before adding a remote S3 archive. |
 | 3. Move remaining application logic into Blood | Each release | Review the four native files (378 lines at the macOS port) against each Blood upgrade. Require process crash, shutdown, TLS and encrypted recovery tests for replacements. Keep maintained cryptographic libraries. |
@@ -62,9 +62,12 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
 
-- [ ] Compare parallel Linux CI against the [23m34s serial run](https://github.com/kool-dev/kooler/actions/runs/52779731449).
-  Track tag-to-publication time separately. Keep native archive, Helm,
-  failover and power-loss checks on the release path.
+- [x] Release v0.11.0 at `4fb7945`. [Parallel conformance](https://github.com/kool-dev/kooler/actions/runs/52789247041)
+  took 9m12s, down from [20m20s](https://github.com/kool-dev/kooler/actions/runs/52786958483)
+  on the earlier candidate. [Publication](https://github.com/kool-dev/kooler/actions/runs/52791064233)
+  took another 5m17s. Verified three native archive checksums and anonymous
+  pulls for both Linux platforms. The version and `latest` shared digest
+  `sha256:2b723aa833c573fba80b3d730c7afaa4f50eda4697c649cf08ff9466896082ed`.
 
 - [x] Release [v0.10.0](https://github.com/kool-dev/kooler/releases/tag/v0.10.0)
   at `ae2cd50`. Both [native runners](https://github.com/kool-dev/kooler/actions/runs/52764590322)

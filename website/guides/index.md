@@ -47,7 +47,7 @@ commits a write](/kooler/architecture/#what-changes-in-a-cluster) before
 allocating storage.
 
 Kooler is pre-production. Keep [independent backups](/kooler/operations/).
-Examples use **0.10.0**. See [Linux downloads](/kooler/development/#linux-release-archives)
+Examples use **0.11.0**. See [release notes and downloads](https://github.com/kool-dev/kooler/releases/tag/v0.11.0)
 and [API coverage](/kooler/compatibility/).
 
 [Source code](https://github.com/kool-dev/kooler) · [Releases](https://github.com/kool-dev/kooler/releases) · [Development checklist](ROADMAP.md)

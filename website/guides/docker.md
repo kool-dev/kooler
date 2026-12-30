@@ -7,7 +7,7 @@ For a quick trial, run `docker pull ghcr.io/kool-dev/kooler`. Docker uses
 the `latest` tag. Pin a version as shown below to keep deployments repeatable.
 
 ```sh
-export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.10.0
+export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.11.0
 export KOOLER_ACCESS_KEY=local
 export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
 
@@ -47,7 +47,7 @@ Export the credentials from the Docker example first.
 From the repository root, run:
 
 ```sh
-export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.10.0
+export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.11.0
 docker compose pull
 docker compose up -d --wait
 curl -fsS http://127.0.0.1:9000/.kooler/ready
@@ -60,7 +60,7 @@ you override the image and set a metrics token.
 ```yaml
 services:
   kooler:
-    image: ghcr.io/kool-dev/kooler:0.10.0
+    image: ghcr.io/kool-dev/kooler:0.11.0
     environment:
       KOOLER_ACCESS_KEY: ${KOOLER_ACCESS_KEY:?set KOOLER_ACCESS_KEY}
       KOOLER_SECRET_KEY: ${KOOLER_SECRET_KEY:?set KOOLER_SECRET_KEY}
