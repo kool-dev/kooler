@@ -214,6 +214,16 @@ tag identifies a build; production readiness requires the checks below.
   block with a damaged tag. HTTPS replication and repair verified
   67,108,881 bytes. KinD restored encrypted history at commit 359. The
   encrypted VM recovered 125 versions and a delete marker at commit 131.
+- [x] Move the [gateway relay and connection setup](src/server/sockets.blood) to
+  Blood on `main`. KinD verified a signed 2 MiB + 17 byte upload through
+  a follower with `100 Continue`, leader failover, 23 acknowledged
+  versions after a 30-second partition and restore at commit 361.
+- [ ] Reduce gateway memory use. In three alternating local Docker
+  [benchmark](tests/benchmark.py) trials against `06397ea` (four workers,
+  four concurrent requests, 20 requests per operation and size), median
+  peak anonymous memory across all three voters rose from 49.0 to 59.5 MiB
+  for 16 MiB PUTs. Median throughput fell from 144 to 136 MiB/s for PUT
+  and from 1,444 to 1,384 MiB/s for GET at that size.
 - [ ] Move remaining application logic in the C bindings into Blood with
   parity tests. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.

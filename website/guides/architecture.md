@@ -128,6 +128,11 @@ so use an SDK or the CLI for large transfers.
 through the Service. Followers forward requests to the elected leader,
 which runs the same S3 handler as a standalone server.
 
+On `main`, the [Blood gateway](src/server/sockets.blood) forwards signed bytes
+unchanged over mutual TLS. It watches both sockets so the client can
+wait for `100 Continue` before sending the body. Each worker reads up to
+64 KiB at a time from the client and up to 16 KiB from the leader.
+
 The leader records the changed files and replicates them to the other
 voters over mutual TLS. A successful write requires a majority: the leader
 and at least one follower. Reads also require quorum confirmation, so an
