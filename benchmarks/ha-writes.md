@@ -78,6 +78,37 @@ successor served the expected result.
 After losing another leader mid-overwrite, both acknowledged objects
 still matched the original bytes.
 
+## Publication lock and worker memory
+
+On `main`, the S3 worker sends both copies from one buffer and hashes
+most of a 128 MiB PUT before taking the publication lock. Linux applies
+the HA page policy to the whole voter process tree. [Raw trials](worker-lock.jsonl)
+compare these changes together against `c28baaf`. Both builds used
+`KOOLER_HA_CHUNKS=1`. Run the 128 MiB command above with
+`KOOLER_BENCH_IMAGE` set to each local image in turn. The order was
+baseline, new, new, baseline. Each cluster converged at commit 36.
+
+Medians of six trials per operation per build, times in milliseconds:
+
+| Build | Operation | Total | Lock held | Peak anon MiB | HEAD p99 | Worker bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `c28baaf` | PUT | 1124.8 | 424.5 | 40.86 | 442 | 268468224 |
+| New | PUT | 1135.7 | 337.0 | 31.31 | 351 | 268468224 |
+| `c28baaf` | Complete | 1042.9 | 1028.5 | 43.50 | 1048 | 34114 |
+| New | Complete | 1084.2 | 1070.0 | 33.33 | 1090 | 34114 |
+
+Raft carried zero file bytes in all 24 operations. Lock time includes
+checks, local changes and publication. PUT held the lock 21% less time.
+Peak anonymous memory across the three voters fell about 23% for both
+operations. Total latency rose 1% for PUT and 4% for completion. Multipart
+assembly still holds the lock. With so few concurrent HEAD samples, the
+reported p99 measures individual stalls.
+
+The encrypted recovery test interrupted a checkpoint after compaction,
+restarted the follower and checked both stored manifests against the
+leader. The follower installed the checkpoint through the transfer worker.
+The test then verified the acknowledged objects after two leader failures.
+
 ## Where the time went
 
 Run on the [baseline host](README.md#what-the-numbers-cover) with the same

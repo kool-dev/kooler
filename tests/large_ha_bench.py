@@ -26,7 +26,8 @@ def run(size, trials):
     assert size >= 16 and size % 16 == 0
     body = os.urandom(size * MIB)
     expected = hashlib.sha256(body).digest()
-    with deployment("kooler:local", True, 4, True) as (clients, groups, nodes):
+    image = os.environ.get("KOOLER_BENCH_IMAGE", "kooler:local")
+    with deployment(image, True, 4, True) as (clients, groups, nodes):
         leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
         client = clients[leader]
         small = {"Bucket": BUCKET, "Key": "small"}
@@ -94,12 +95,27 @@ def run(size, trials):
 
                 with patch.object(AWSHTTPConnection, "send", timed):
                     (elapsed, tail), usage = measure(groups, work)
-                lines = "\n".join(
-                    log(n)[i:] for n, i in zip(nodes, before, strict=True)
-                )
+                # A quorum can reply before Docker exposes the second log.
+                deadline = time.monotonic() + 5
+                while True:
+                    lines = "\n".join(
+                        log(n)[i:] for n, i in zip(nodes, before, strict=True)
+                    )
+                    if lines.count("ha_ms follower bytes=") >= 2:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(lines[-4000:])
+                    time.sleep(0.05)
+                assert "ha_ms batch bytes=" not in lines, lines[-4000:]
                 sizes = list(map(int, re.findall(r"ha_ms follower bytes=(\d+)", lines)))
                 stages = list(map(int, re.findall(r"ha_ms stage bytes=(\d+)", lines)))
                 gaps = list(map(int, re.findall(r"ha_ms contact gap=(\d+)", lines)))
+                phases = re.findall(
+                    rf"ha_ms {op} .*?lock=(\d+) check=(\d+) apply=(\d+) publish=(\d+)",
+                    lines,
+                )
+                assert len(phases) == 1, phases
+                wait, check, apply, publish = map(int, phases[0])
                 assert len(sizes) == 2, sizes
                 if os.environ.get("KOOLER_HA_CHUNKS") == "1":
                     assert len(stages) == 2 and sum(sizes) < MIB, (stages, sizes)
@@ -111,6 +127,10 @@ def run(size, trials):
                 print(
                     json.dumps(
                         {
+                            "image": image,
+                            "lock_wait_ms": wait,
+                            "lock_held_ms": check + apply + publish,
+                            "publish_ms": publish,
                             "chunks": os.environ.get("KOOLER_HA_CHUNKS") == "1",
                             "op": op,
                             "trial": trial,

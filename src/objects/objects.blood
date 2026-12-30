@@ -105,6 +105,7 @@ fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, pa
     let controls = apply_controls(req, std.path.parent(path) ?? "", mut meta)?
     if controls.status != 200 { return controls }
     let result = publish(transfer.stage, path, meta)?
+    if result.status==200 && !transfer.tail.hashes.is_empty() { transfer.tail.path=path.clone() }
     if result.status==200 && path.ends_with(".obj") { created_notice(mut transfer,"Put",meta,result) }
     if result.status==200 && !meta.sum_value.is_empty() {
         result = result.with_header(checksum_name(meta.sum_algorithm),meta.sum_value)

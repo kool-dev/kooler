@@ -134,7 +134,8 @@ def main(root):
             lambda: json.loads((raft[lag] / "state").read_text())["commit"] >= index
         )
         reused = (saved // (4 * MIB) - 1) * 4 * MIB
-        assert re.search(rf"ha_ms stage bytes=\d+ reused={reused}\n", log(nodes[lag]))
+        assert f"ha_ms chunks reused={reused}\n" in log(nodes[lag])
+        assert "ha_ms batch bytes=" in log(nodes[lag])
         assert not partial.exists()
         roots = set()
         for directory in raft:
@@ -156,6 +157,7 @@ def main(root):
         upload, blocks, parts, tag = complete(
             clients[leader], [nodes[lag], nodes[other]]
         )
+        docker("kill", nodes[lag])
         for n in range(128):
             clients[leader].put_object(
                 Bucket=BUCKET, Key="padding", Body=str(n).encode()
@@ -167,6 +169,36 @@ def main(root):
         roots = {f["chunks"] for f in files if f.get("chunks")}
         assert original in roots and len(roots) == 2
         print(f"Checkpoint {state['base']} preserved the manifest")
+        before = len(log(nodes[lag]))
+        docker("start", nodes[lag])
+        wait_for(
+            lambda: (
+                (raft[lag] / "assembling").exists()
+                and partial.exists()
+                and partial.stat().st_size >= 12 * MIB
+            )
+        )
+        docker("kill", nodes[lag])
+        assert json.loads((raft[lag] / "state").read_text())["base"] < state["base"]
+        docker("start", nodes[lag])
+        wait_for(
+            lambda: (
+                json.loads((raft[lag] / "state").read_text())["commit"]
+                >= state["commit"]
+            )
+        )
+        received = raft[lag] / checkpoint.name
+        assert (received / "entry").read_bytes() == (checkpoint / "entry").read_bytes()
+        for i, file in enumerate(files):
+            if file.get("chunks"):
+                assert manifest(received / str(i), file["name"]) == file["chunks"]
+        lines = log(nodes[lag])[before:]
+        assert "ha_ms batch bytes=" in lines
+        assert not re.search(r"ha_ms follower bytes=[1-9]\d{7,}", lines)
+        clients, _ = connect()
+        print(
+            "Interrupted checkpoint recovered through worker; both manifests verified"
+        )
         completed = abort_race(clients[leader], blocks[0])
         docker("kill", nodes[leader])
         successor = int(ready(clients[other].meta.endpoint_url).split("-")[-1])

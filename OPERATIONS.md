@@ -672,7 +672,15 @@ at `.raft/incoming` across restarts. The next transfer can reuse matching
 4 MiB chunks and replaces damaged or incomplete chunks. Budget space
 for a partial file and a complete staging file per voter in addition to
 the log and working tree. The worker keeps at most one verified generation
-under `.raft/staged/`. A restart discards this slot. Leave Raft files
+under `.raft/staged/`. A restart discards this slot.
+
+For a voter that falls behind compaction, allow room for an incoming
+checkpoint alongside its existing data. The worker builds it under
+`.raft/assembling/` and moves it to `.raft/received/` for Raft to install.
+After a restart, the worker rebuilds the checkpoint and can reuse matching
+chunks from `.raft/incoming`. If catch-up stalls, check free space, peer
+certificates and TCP 9003 connectivity even if Raft heartbeats work on
+9001. Restore connectivity and let the leader retry. Leave Raft files
 alone during recovery.
 
 On multipart completion each follower tries to assemble the object from

@@ -33,6 +33,7 @@ struct Rpc {
     commit: u64 = 0
     count: u64 = 0
     stage_v1: bool = false
+    prepared: bool = false
 }
 
 @derive(std.Json, Copy)
@@ -99,9 +100,10 @@ test "term links only reuse a matching append predecessor across checkpoint boun
     assert term_source(state,req).is_empty()
 }
 
-fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = false) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
-    begin_entry()?
+    let tmp=if batch { "/data/.raft/assembling" } else { "/data/.raft/tmp" }
+    begin_entry(tmp)?
     let entry = LogEntry { epoch: req.epoch }
     let transfer = 0u64
     let flush = 0u64
@@ -111,7 +113,7 @@ fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native,
         if !safe_file(file.name) { return false }
         if !file.removed {
             let start = if profile { Native.millis() } else { 0u64 }
-            let target="/data/.raft/tmp/$i"
+            let target="$tmp/$i"
             let chunked=!file.chunks.is_empty()
             let guard: Option<std.os.Fd>=if chunked {
                 let lock=std.sys.Fs.open("/data/.raft/transfer-lock",.ReadWriteCreateNoFollow)?
@@ -122,7 +124,7 @@ fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native,
                 .Some(move lock)
             } else { .None }
             defer { match move guard { .Some(lock)=>close_file(move lock), .None=>() } }
-            if chunked && req.stage_v1 && take_staged(file,target)? {
+            if chunked && !batch && req.stage_v1 && take_staged(file,target)? {
                 if !send_message(0,"staged") { return false }
                 entry.files.push(file.clone())
                 continue
@@ -154,8 +156,12 @@ fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native,
     }
     let prefix = if req.op == "snapshot" { "s" } else { "e" }
     let sealing = if profile { Native.millis() } else { 0u64 }
-    seal_entry("/data/.raft/$prefix${req.index}",entry,profile,previous)?
-    if profile { std.sys.Stdio.eprintln("ha_ms follower bytes=$bytes receive=${transfer} payload_sync=$flush seal=${Native.millis()-sealing}") }
+    let destination=if batch { batch_path(req) } else { "/data/.raft/$prefix${req.index}" }
+    seal_entry(destination,entry,profile,previous,tmp)?
+    if profile {
+        let mode=if batch { "batch" } else { "follower" }
+        std.sys.Stdio.eprintln("ha_ms $mode bytes=$bytes receive=${transfer} payload_sync=$flush seal=${Native.millis()-sealing}")
+    }
     true
 }
 
@@ -220,10 +226,13 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
                 persist(voter.disk)?
                 sweep_log(voter.disk)?
             }
-            let ready = Answer { term: voter.disk.term, want: req.index, chunk_v1:true }
-            // The preceding term was checked against local disk above.
-            let previous = term_source(voter.disk,req)
-            if !send_message(0,std.json.encode(ready)) || !receive_entry(req,voter.profile,previous)? { return no }
+            if req.prepared && voter.offload {
+                if !install_batch(req)? { return no }
+            } else {
+                let ready = Answer { term: voter.disk.term, want: req.index, chunk_v1:true }
+                let previous = term_source(voter.disk,req)
+                if !send_message(0,std.json.encode(ready)) || !receive_entry(req,voter.profile,previous)? { return no }
+            }
             voter.disk.last = req.index
             if snapshot {
                 voter.disk.base = req.index
@@ -254,19 +263,25 @@ fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Ans
     if !send_message(slot,std.json.encode(req)) { return no }
     let first = std.json.decode<Answer>(message(slot)) ?? no
     if first.term!=req.term || first.ok || first.want!=req.index || dir.is_empty() { return first }
+    if !send_entry_files(slot,dir,entry,first.chunk_v1,req.stage_v1)? { return no }
+    std.json.decode<Answer>(message(slot)) ?? no
+}
+
+priv fn send_entry_files(slot: i32, dir: str, entry: LogEntry, chunks: bool, staged: bool) -> bool
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     for i in 0..entry.files.len() {
         let file = entry.files[i]
-        if !file.chunks.is_empty() && !first.chunk_v1 { return no }
-        if !send_message(slot,std.json.encode(file)) { return no }
+        if !file.chunks.is_empty() && !chunks { return false }
+        if !send_message(slot,std.json.encode(file)) { return false }
         if !file.removed {
             let fd = std.sys.Fs.open("$dir/$i",.ReadNonBlockNoFollow)?
             defer close_file(move fd)
             if !file.chunks.is_empty() {
-                if !send_chunks(slot,fd,file.size,req.stage_v1)? { return no }
-            } else if !send_log_file(slot,fd,file.size) { return no }
+                if !send_chunks(slot,fd,file.size,staged)? { return false }
+            } else if !send_log_file(slot,fd,file.size) { return false }
         }
     }
-    std.json.decode<Answer>(message(slot)) ?? no
+    true
 }
 
 struct Replication {
@@ -331,8 +346,9 @@ fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.s
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     // Bound catch-up per pass so a returning follower cannot monopolize the leader.
     for _ in 0..8 {
+        if voter.senders[id]>0 && Native.alive(voter.senders[id])==1 { return false }
         let plan = prepare_replication(voter,voter.next[id])?
-        if staging_delta(mut voter,id,plan) { return false }
+        if staging_delta(mut voter,id,mut plan) { return false }
         let reply = send_replication(voter.hosts[id],plan,1)?
         if reply.term > voter.disk.term {
             follow(mut voter,reply.term,3)?

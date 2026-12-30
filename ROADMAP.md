@@ -371,7 +371,7 @@ can stage a large file and reuse multipart data on each voter.
   [Blood transfer workers](src/cluster/chunk_worker.blood). The
   [128 MiB comparison](benchmarks/ha-writes.md#transfer-workers) recorded
   zero file bytes on the coordinator for healthy PUTs and completions.
-  Snapshots, extra files and fallback streams still use the coordinator.
+  Extra files and staging misses on new writes can still use the coordinator.
 - [ ] Stream immutable chunks
   to followers during upload, with bounded queues and backpressure. After
   a disconnect, verify saved chunks and resend only missing or damaged
@@ -386,8 +386,14 @@ can stage a large file and reuse multipart data on each voter.
   The encrypted recovery test checked part replacement, retries, ETags,
   checksums, ranges and `GetPart` after leader loss. A concurrent abort
   and completion produced one winner whose result survived failover.
-- [ ] Reduce staging memory and
-  publication latency. Move snapshot and multi-file transfers off Raft.
+- [x] Move checkpoint and multi-file catch-up for committed entries with
+  manifests to workers on serving leaders. The encrypted test interrupted
+  checkpoint 129 and verified both manifests after restart.
+- [x] Reduce PUT lock time and worker memory. In [six trials per build](benchmarks/ha-writes.md#publication-lock-and-worker-memory),
+  median PUT lock time fell from 424.5 to 337 ms and peak anonymous memory
+  fell about 23% for both PUT and completion.
+- [ ] Reduce multipart lock time and total write latency. Move remaining
+  staging misses, new multi-file writes and election-time transfers off Raft.
 - [ ] Keep referenced chunks through compaction, backup, restore and voter
   replacement. Reclaim abandoned uploads without deleting bytes needed by
   versions, in-flight reads, pending entries or pinned backups.

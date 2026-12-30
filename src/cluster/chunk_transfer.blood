@@ -1,8 +1,26 @@
 namespace kooler
 
-// The S3 worker holds the publication lock. Keep the full-file hash pass
-// off the coordinator so elections and heartbeats continue during hashing.
-fn stage_manifests(assembly: str) -> bool needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Env, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
+// Only the first extent changes when publish writes the generation header.
+// Limit the digest cache to 64 KiB, including for multi-terabyte files.
+struct UploadTail {
+    path: str = ""
+    size: u64 = 0
+    hashes: str = ""
+}
+
+fn prepare_tail(fd: std.os.Fd) -> UploadTail needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size=std.sys.Fs.size(fd)?
+    let hashes=""
+    let at=4194304u64
+    while at<size && hashes.len()<65536 {
+        let n=std.num.min(size-at,4194304)
+        hashes.push(extent_digest(fd,at,n)?)
+        at+=n
+    }
+    UploadTail { size,hashes }
+}
+
+fn stage_manifests(assembly: str, tail: UploadTail) -> bool needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Env, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed } {
     let base="/data/.work"
     let roots=Map.new<str,str>()
@@ -13,7 +31,11 @@ fn stage_manifests(assembly: str) -> bool needs { std.sys.Fs, std.sys.Stdio, Nat
         if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len<4194304 { continue }
         let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
         defer close_file(move fd)
-        roots.insert(name.clone(),chunk_manifest(fd,name,std.sys.Fs.size(fd)?)?)
+        let size=std.sys.Fs.size(fd)?
+        let digest=if tail.path==path && tail.size==size {
+            chunk_manifest(fd,name,size,tail.hashes)?
+        } else { chunk_manifest(fd,name,size)? }
+        roots.insert(name.clone(),move digest)
     }
     if roots.is_empty() { return false }
     std.sys.write_text("$base/.staging/manifests",std.json.encode(roots))?
@@ -53,7 +75,7 @@ fn extent_digest(fd: std.os.Fd, offset: u64, size: u64) -> str
     std.enc.hex_32(hash.finish())
 }
 
-fn chunk_manifest(fd: std.os.Fd, name: str, size: u64) -> str
+fn chunk_manifest(fd: std.os.Fd, name: str, size: u64, hashes: str = "") -> str
     needs { std.sys.Fs } fails { std.sys.IoError } {
     let root=manifest_start(name,size)
     let at=0u64
@@ -61,6 +83,10 @@ fn chunk_manifest(fd: std.os.Fd, name: str, size: u64) -> str
         let n=std.num.min(size-at,4194304)
         root.update(extent_digest(fd,at,n)?)
         at+=n
+        if at==4194304 && !hashes.is_empty() {
+            root.update(hashes)
+            at+=hashes.len()/64*4194304
+        }
     }
     std.enc.hex_32(root.finish())
 }
@@ -69,7 +95,11 @@ fn chunk_manifest(fd: std.os.Fd, name: str, size: u64) -> str
 // alone, even for a retry at the same log index: leaders can change.
 fn send_chunks(slot: i32, fd: std.os.Fd, size: u64, staged: bool = false) -> bool
     needs { Native, std.sys.Fs } fails { std.sys.IoError } {
-    let answer=message(slot)
+    send_missing(slot,fd,size,staged,message(slot))?
+}
+
+fn send_missing(slot: i32, fd: std.os.Fd, size: u64, staged: bool, answer: str) -> bool
+    needs { Native, std.sys.Fs } fails { std.sys.IoError } {
     if staged && answer=="staged" { return true }
     let saved=std.num.parse_u64(answer) ?? std.u64.MAX
     if saved>size { return false }

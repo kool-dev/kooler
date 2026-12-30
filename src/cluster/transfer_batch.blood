@@ -1,0 +1,39 @@
+namespace kooler
+
+// Only committed entries can take this path. The commit watermark can
+// advance during a transfer, but the sender, term and log identity must match.
+fn batch_path(req: Rpc) -> str {
+    let key=std.enc.hex_32(std.crypto.sha256("${req.generation}:${req.id}:${req.term}:${req.op}:${req.index}:${req.epoch}:${req.count}"))
+    "/data/.raft/received/$key"
+}
+
+fn install_batch(req: Rpc) -> bool needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if req.index>req.commit { return false }
+    let lock=std.sys.Fs.open("/data/.raft/batch-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)).is_err() { return false }
+    let src=batch_path(req)
+    if !std.sys.Fs.exists(src)? { return false }
+    let prefix=if req.op=="snapshot" { "s" } else { "e" }
+    let dst="/data/.raft/$prefix${req.index}"
+    std.sys.Fs.remove_tree(dst)?
+    std.sys.Fs.rename(src,dst)?
+    sync_dir("/data/.raft/received")?
+    sync_dir("/data/.raft")?
+    true
+}
+
+fn accept_batch(profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let req=std.json.decode<Rpc>(message(0))?
+    let disk=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    if req.generation!=disk.generation || req.term<disk.term || req.id>=3 ||
+        req.index==0 || req.index>req.commit || req.epoch==0 || req.epoch>req.term ||
+        (req.op!="snapshot" && req.op!="append") { return false }
+    let lock=std.sys.Fs.open("/data/.raft/batch-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    std.sys.Fs.remove_tree("/data/.raft/received")?
+    std.sys.Fs.make_dir_all("/data/.raft/received")?
+    send_message(0,"ready") && receive_entry(req,profile,"",true)?
+}

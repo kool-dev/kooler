@@ -147,8 +147,8 @@ wait for `100 Continue` before sending the body. Each worker reads up to
 Each gateway and the leader's S3 server load their peer certificate
 and key once before starting their workers. Workers share the initial
 OpenSSL configuration pages and create their own TLS sessions.
-Both HA worker pools ask Linux to disable transparent huge pages for
-their processes. If the kernel refuses, the workers keep the existing
+On `main`, each voter asks Linux to disable transparent huge pages before
+it starts its child processes. If the kernel refuses, they keep the existing
 page policy. Standalone servers and host settings are unchanged.
 See the [memory and throughput measurements](benchmarks/README.md#ha-worker-memory).
 
@@ -174,8 +174,10 @@ final metadata and syncs the file before publication.
 
 By default an interrupted transfer starts again at byte zero. On `main`,
 [resumable transfers](OPERATIONS.md#resumable-ha-transfers) divide the
-immutable file into 4 MiB chunks. While holding the publication lock,
-the worker computes a SHA-256 manifest over the internal path, stored
+immutable file into 4 MiB chunks. For PUTs and uploaded parts, the worker
+hashes up to 1,024 chunks after the first before taking the publication
+lock. Once it writes the final header, it hashes the first chunk and any
+remaining chunks. The SHA-256 manifest covers the internal path, stored
 length and ordered chunk digests. This includes the version header and
 any encryption metadata. The coordinator can send heartbeats during
 this pass. The leader pins and syncs the file and records the manifest
@@ -190,12 +192,21 @@ the complete files. A retry can reuse one interrupted file per voter.
 
 On `main`, the S3 worker sends the current large file to two dedicated
 [receiver processes](src/cluster/chunk_worker.blood) over mutual TLS on
-port 9003. Each follower verifies and syncs a private file. Raft can send
+port 9003. When both start at byte zero, the worker reads each 128 KiB
+buffer once and writes it to both sockets. A slow peer can delay the
+other. Each follower verifies and syncs a private file. Raft can send
 heartbeats throughout staging. Only the matching Raft append moves the
-file into the log. Staging alone gives the leader no votes. A returning
-voter can catch up through a temporary sender for committed log entries.
-Snapshots, extra large files in a single entry and staging misses can
-still transfer through the coordinator.
+file into the log. Staging alone gives the leader no votes.
+
+A serving leader starts one temporary sender per returning voter for
+checkpoints and committed entries with chunk manifests. The receiver
+[stages the entire entry](src/cluster/transfer_batch.blood) in a private
+directory. Raft checks the sender, membership, term, operation, log index,
+entry term and file count before installing it. The commit index can
+advance while the sender runs. Before the leader starts serving, during
+mixed deployments and on a staging miss for a new write, the coordinator
+can still stream files directly. This also applies to extra large files
+in a new entry.
 
 For [multipart completion](src/cluster/part_reuse.blood), the leader sends
 the stored header, upload directory, ordered part numbers and SHA-256

@@ -1,5 +1,26 @@
 namespace kooler
 
+test "a staged checkpoint is bound to the sender, membership, term and log entry" {
+    let req=Rpc { op:"snapshot",term:4,epoch:3,id:1,index:129,commit:129,count:8 }
+    let path=batch_path(req)
+    req.commit=131
+    assert path==batch_path(req)
+    req.id=2
+    assert path!=batch_path(req)
+    req.id=1
+    req.term=5
+    assert path!=batch_path(req)
+    req.term=4
+    req.epoch=2
+    assert path!=batch_path(req)
+    req.epoch=3
+    req.op="append"
+    assert path!=batch_path(req)
+    req.op="snapshot"
+    req.generation="replacement"
+    assert path!=batch_path(req)
+}
+
 test "chunk manifest binds the stored name, length, chunk order and short tail" {
     provide { std.sys.Host } {
         let tmp=std.r#test.TempDir.new()?
@@ -16,11 +37,17 @@ test "chunk manifest binds the stored name, length, chunk order and short tail" 
         let head=std.enc.hex_32(first.finish())
         let tail=std.enc.hex_32(std.crypto.sha256("abc"))
         let digest=chunk_manifest(file,"bucket/a",4194307)?
+        let tail_cache=prepare_tail(file)?
+        assert tail_cache.hashes==tail
+        assert chunk_manifest(file,"bucket/a",4194307,tail_cache.hashes)?==digest
         assert digest==std.enc.hex_32(std.crypto.sha256("kooler-chunks-v1:4194307:8:bucket/a$head$tail"))
         assert digest!=std.enc.hex_32(std.crypto.sha256("kooler-chunks-v1:4194307:8:bucket/a$tail$head"))
         assert digest!=chunk_manifest(file,"bucket/b",4194307)?
         assert digest!=chunk_manifest(file,"bucket/a",4194304)?
         assert (try chunk_manifest(file,"bucket/a",4194308)).is_err()
+        assert std.sys.Fs.write_at(file,0,"header")?==6
+        let final=chunk_manifest(file,"bucket/a",4194307,tail_cache.hashes)?
+        assert final!=digest && final==chunk_manifest(file,"bucket/a",4194307)?
     }
 }
 

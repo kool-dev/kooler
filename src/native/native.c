@@ -36,6 +36,7 @@ int ko_link(const char *src, size_t sn, const char *dst, size_t dn) {
 }
 
 void ko_private_files(void) { umask(0077); }
+void ko_small_pages(void) { (void)prctl(PR_SET_THP_DISABLE, 1L, 0L, 0L, 0L); }
 
 // One incremental ETag digest per synchronous worker.
 static _Thread_local EVP_MD_CTX *md5;
@@ -73,10 +74,8 @@ int ko_readable(int fd, int ms) {
 
 // Start before any threads. The parent alone owns supervision; each child
 // inherits the listening socket and the data-directory ownership lock.
-int ko_workers(int count, int listener, int grace, int small_pages) {
+int ko_workers(int count, int listener, int grace) {
     if (count < 1 || count > 128) return -1;
-    // Inherited by this pool only. Keep the kernel default if unsupported.
-    if (small_pages) (void)prctl(PR_SET_THP_DISABLE, 1L, 0L, 0L, 0L);
     counters = mmap(NULL, (DRAINING + 1) * sizeof *counters, PROT_READ | PROT_WRITE,
                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (counters == MAP_FAILED) return -1;

@@ -3,7 +3,7 @@ namespace kooler
 // Staging is a cache, never a vote. A failed push leaves normal Raft
 // replication responsible for obtaining and verifying the missing bytes.
 fn stage_peers(file: LogFile, assembly: str)
-    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.tasks.Tasks } {
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } {
     let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
     let member=std.sys.Env.var("HOSTNAME") ?? ""
     let peers=Vec.new<str>()
@@ -11,64 +11,98 @@ fn stage_peers(file: LogFile, assembly: str)
         if member!="$group-$i" { peers.push("$group-$i.$group-headless") }
     }
     if peers.len()!=2 { return }
-    scope {
-        let path="/data/.work/${file.name}"
-        let task=fork { push_stage(peers[0],file,path,assembly,1) ?? false }
-        let _=push_stage(peers[1],file,path,assembly,2) ?? false
-        let _=std.tasks.Task.join_ok(move task)
+    let .Some(fd)=(try std.sys.Fs.open("/data/.work/${file.name}",.ReadNonBlockNoFollow)).ok() else { return }
+    defer close_file(move fd)
+    let left=(try stage_channel(peers[0],1)).ok()
+    defer { match move left { .Some(peer)=>close_channel(move peer,1), .None=>() } }
+    let right=(try stage_channel(peers[1],2)).ok()
+    defer { match move right { .Some(peer)=>close_channel(move peer,2), .None=>() } }
+    // Start both assemblies before waiting for either result. A fresh
+    // transfer reads each buffer once, with backpressure from both sockets.
+    let a=left.is_some() && offer_stage(1,file,assembly,fd)
+    let b=right.is_some() && offer_stage(2,file,assembly,fd)
+    let first=if a { message(1) } else { "" }
+    let second=if b { message(2) } else { "" }
+    if first=="0" && second=="0" {
+        let buf=std.bytes.Bytes.with_capacity(131072)
+        let at=0u64
+        while at<file.size && (a || b) {
+            buf.clear()
+            let n=std.sys.Fs.read_at(fd,at,std.num.min(131072,file.size-at),mut buf) ?? 0
+            if n==0 { return }
+            a=a && channel_send(1,buf.view_of())
+            b=b && channel_send(2,buf.view_of())
+            at+=n
+        }
+    } else {
+        a=a && (send_missing(1,fd,file.size,true,first) ?? false)
+        b=b && (send_missing(2,fd,file.size,true,second) ?? false)
     }
+    if a { let _=message(1) }
+    if b { let _=message(2) }
 }
 
-fn push_stage(host: str, file: LogFile, path: str, assembly: str, slot: i32) -> bool
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns }
-    fails { std.sys.IoError } {
-    let peer=open_channel(host,9003,slot,15000)?
-    defer close_channel(move peer,slot)
-    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
-    defer close_file(move fd)
-    if !send_message(slot,std.json.encode(file)) { return false }
-    if !send_message(slot,"${assembly.len()}") { return false }
-    if !assembly.is_empty() && (!channel_send(slot,assembly) || !send_log_file(slot,fd,16384)) { return false }
-    if !send_chunks(slot,fd,file.size,true)? { return false }
-    message(slot)=="verified"
+fn offer_stage(slot: i32, file: LogFile, assembly: str, fd: std.os.Fd) -> bool
+    needs { Native, std.sys.Fs } {
+    send_message(slot,std.json.encode(file)) && send_message(slot,"${assembly.len()}") &&
+        (assembly.is_empty() || (channel_send(slot,assembly) && send_log_file(slot,fd,16384)))
+}
+
+// Don't queue live writes behind a slow checkpoint transfer.
+fn stage_channel(host: str,slot: i32) -> std.os.Fd from {}
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    let guard=std.sys.Fs.open("/data/.raft/push-${std.enc.hex_32(std.crypto.sha256(host))}",.ReadWriteCreateNoFollow)?
+    defer close_file(move guard)
+    std.sys.Fs.lock(guard,.ExclusiveNonBlocking)?
+    open_channel(host,9003,slot,15000)?
 }
 
 // A returning peer missed the S3 worker's push. One short-lived sender
 // per peer can retry a committed delta while the majority stays responsive.
 // If compaction wins the race, the coordinator selects a fresh plan.
 fn restage_delta() needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Env }
-    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let dir=root()
-    if !dir.starts_with("/data/.raft/e") || epoch()<1 || epoch()>3 { fail std.Malformed { at:0 } }
+    let snapshot=dir.starts_with("/data/.raft/s")
+    if (!snapshot && !dir.starts_with("/data/.raft/e")) || epoch()<1 || epoch()>3 { fail std.Malformed { at:0 } }
+    let index=std.num.parse_u64(dir[13..dir.len()])?
+    let disk=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    if index<disk.base || index>disk.commit || log_dir(disk,index)!=dir { return }
     let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
+    let host="$group-${epoch()-1}.$group-headless"
+    let guard=std.sys.Fs.open("/data/.raft/push-${std.enc.hex_32(std.crypto.sha256(host))}",.ReadWriteCreateNoFollow)?
+    defer close_file(move guard)
+    std.sys.Fs.lock(guard,.Exclusive)?
     let entry=std.json.decode<LogEntry>(std.sys.Fs.read_text("$dir/entry")?)?
-    for i in 0..entry.files.len() {
-        let file=entry.files[i]
-        if file.chunks.is_empty() { continue }
-        let _=push_stage("$group-${epoch()-1}.$group-headless",file,"$dir/$i","",1) ?? false
-        return
-    }
+    let req=Rpc { op:if snapshot { "snapshot" } else { "append" },generation:disk.generation.clone(),
+        id:std.num.parse_u64(disk.member[disk.member.len()-1..disk.member.len()])?,
+        index,epoch:entry.epoch,term:disk.term,commit:disk.commit,count:entry.files.len() }
+    let .Some(peer)=(try open_channel(host,9003,1,15000)).ok() else { return }
+    defer close_channel(move peer,1)
+    if !send_message(1,"batch") || !send_message(1,std.json.encode(req)) || message(1)!="ready" { return }
+    if send_entry_files(1,dir,entry,true,false)? { let _=message(1) }
 }
 
-fn staging_delta(mut voter: Voter, id: u64, plan: Replication) -> bool needs { Native } {
+fn staging_delta(mut voter: Voter, id: u64, mut plan: Replication) -> bool needs { Native } {
     if voter.senders[id]>0 {
         if Native.alive(voter.senders[id])==1 { return true }
         Native.reap(voter.senders[id])
         voter.senders[id]=0
-        // Retry the actual append even if the worker failed. The receiver
-        // requests the ordinary stream if the slot is absent or outdated.
+        plan.req.prepared=true
         return false
     }
-    if !voter.offload || voter.backend<=0 || plan.req.op!="append" || plan.req.index>voter.disk.commit {
+    if !voter.offload || voter.backend<=0 || plan.req.op=="beat" || plan.req.index>voter.disk.commit {
         return false
     }
-    for file in plan.entry.files {
-        if !file.chunks.is_empty() {
-            voter.senders[id]=Native.child("restage",plan.dir,id+1)
-            return voter.senders[id]>0
+    let needed=plan.req.op=="snapshot"
+    if !needed {
+        for file in plan.entry.files {
+            if !file.chunks.is_empty() { needed=true; break }
         }
     }
-    false
+    if !needed { return false }
+    voter.senders[id]=Native.child("restage",plan.dir,id+1)
+    voter.senders[id]>0
 }
 
 fn stop_senders(mut voter: Voter) needs { Native } {
@@ -100,7 +134,9 @@ fn take_staged(file: LogFile, target: str) -> bool
 
 fn accept_stage(profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let file=std.json.decode<LogFile>(message(0))?
+    let descriptor=message(0)
+    if descriptor=="batch" { return accept_batch(profile)? }
+    let file=std.json.decode<LogFile>(descriptor)?
     if file.removed || !safe_file(file.name) || !valid_seed(file.chunks) || file.size<4194304 { return false }
     let length=std.num.parse_u64(message(0)) ?? std.u64.MAX
     if length>720000 { return false }

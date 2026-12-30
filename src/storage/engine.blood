@@ -33,7 +33,8 @@ shareable extern service Native {
     fn md5_finish(mut result: [u8]) -> i32 = "ko_md5_finish"
     fn md5_close() = "ko_md5_close"
     fn signals() = "ko_signals"
-    fn workers(count: i32, listener: i32, grace: i32, small_pages: i32) -> i32 = "ko_workers"
+    fn small_pages() = "ko_small_pages"
+    fn workers(count: i32, listener: i32, grace: i32) -> i32 = "ko_workers"
     fn timeouts(fd: i32) = "ko_timeouts"
     fn stopping() -> i32 = "ko_stopping"
     fn readable(fd: i32, ms: i32) -> i32 = "ko_readable"
@@ -41,6 +42,7 @@ shareable extern service Native {
 }
 
 struct Transfer {
+    tail: UploadTail = UploadTail {}
     assembly: str = ""
     notify: bool = false
     notices: Vec<Notice> = []
