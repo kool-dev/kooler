@@ -535,7 +535,8 @@ fn handle(req: http.Request, bucket: str, headers: Vec<str>, params: Map<str, st
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad } {
-    provide { std.sys.Host, Native } {
+    provide { std.sys.Host, Native, std.sys.ProcSys, std.os.Libc } {
+        std.sys.Process.ignore_sigpipe()
         Native.private_files()
         let args = std.os.args()
         let port = std.num.parse_u64(std.sys.Env.var("KOOLER_PORT") ?? "9000")?

@@ -241,8 +241,12 @@ def ha(root):
     volumes = seed(root, 0)
     with deployment("kooler:local", True, 4, True, volumes, key) as (connect, nodes):
         clients, _ = connect()
-        leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
+        elected = ready(clients[0].meta.endpoint_url)
+        leader = int(elected.split("-")[-1])
         other = (leader + 1) % 3
+        # Each gateway learns its own route. Check the one used for the
+        # first write before relying on the elected leader's identity.
+        assert ready(clients[other].meta.endpoint_url) == elected
         saved = prepare(clients[other])
         docker("kill", nodes[leader])
         successor = int(ready(clients[other].meta.endpoint_url).split("-")[-1])

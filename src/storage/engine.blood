@@ -1,10 +1,7 @@
 namespace kooler
 
 shareable extern service Native {
-    fn millis() -> u64 = "ko_millis"
     fn child(arg: std.ffi.CStr, first: std.ffi.CStr, second: std.ffi.CStr) -> i32 = "ko_child"
-    fn alive(pid: i32) -> i32 = "ko_alive"
-    fn reap(pid: i32) = "ko_reap"
     fn timeout(fd: i32, milliseconds: i32) -> i32 = "ko_timeout"
     fn handshake(fd: i32, slot: i32, cert: std.ffi.CStr, key: std.ffi.CStr, host: std.ffi.CStr) -> i32 = "ko_handshake"
     fn hangup(slot: i32) = "ko_hangup"
@@ -35,10 +32,8 @@ shareable extern service Native {
     fn small_pages() = "ko_small_pages"
     fn shared_counters() -> i32 = "ko_shared_counters"
     fn fork_worker() -> i32 = "ko_fork_worker"
-    fn worker_status(pid: i32) -> i32 = "ko_worker_status"
-    fn drain(listener: i32) = "ko_drain"
+    fn drain() = "ko_drain"
     fn stopping() -> i32 = "ko_stopping"
-    fn readable(fd: i32, ms: i32) -> i32 = "ko_readable"
     fn count(index: u64, add: u64) -> u64 = "ko_count"
 }
 

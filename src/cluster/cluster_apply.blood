@@ -114,24 +114,24 @@ test "only a warm follower can defer a small replay batch" {
     assert !defer_replay(true,0,1,499,500)
 }
 
-fn catch_up(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+fn catch_up(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed } {
     if voter.builder>0 {
-        if Native.alive(voter.builder)==1 { return false }
-        Native.reap(voter.builder)
+        if child_alive(voter.builder) { return false }
+        reap(voter.builder)
         voter.builder=0
         let result=std.sys.Fs.read_text("/data/.raft/applied")?
         let index=std.num.parse_u64(result) ?? 0
         if index==0 || index>voter.disk.commit || index<=voter.applied {
             voter.applied=0
-            voter.retry_build=Native.millis()+1000
+            voter.retry_build=millis()+1000
             std.sys.Stdio.eprintln("Kooler: failed to apply committed files; rebuilding local index")
             return false
         }
         voter.applied=index
     }
     if voter.applied==voter.disk.commit { return voter.applied>0 }
-    let now=Native.millis()
+    let now=millis()
     if now<voter.retry_build || defer_replay(voter.leader!=voter.id,voter.applied,voter.disk.commit,now,voter.next_replay) { return false }
     std.sys.write_text("/data/.raft/applied","")?
     voter.builder=cluster_child("apply","/data/.work",voter.applied+1)
@@ -174,7 +174,7 @@ test "follower replay accounts for replacements and deletes across a batch bound
     }
 }
 
-fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, mut catalog_ms: u64, mut batch: u64) needs { std.sys.Env, Catalog, Native, std.sys.Fs }
+fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, mut catalog_ms: u64, mut batch: u64) needs { std.sys.Env, Catalog, Native, std.sys.Fs, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let name=file.name
     if !safe_file(name) { fail std.sys.io(.Invalid,name) }
@@ -193,7 +193,7 @@ fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, m
     }
     if !file.removed { install_file(name,src)? }
     if !current { return }
-    let start=Native.millis()
+    let start=millis()
     let body=""
     let size=0u64
     if !file.removed {
@@ -204,14 +204,14 @@ fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, m
     }
     if snapshot {
         if !body.is_empty() { snapshot_row(mut rows,parts[0],key,body,size)? }
-        catalog_ms+=Native.millis()-start
+        catalog_ms+=millis()-start
         return
     }
     // An absent file can be deleted again in the same committed batch.
     if !key.is_empty() { replay_row(mut batch,parts[0],key,body,size)? }
 }
 
-fn replay_commits(state: HardState, applied: u64) needs { std.sys.Env, Catalog, Native, std.sys.Fs, std.sys.Stdio }
+fn replay_commits(state: HardState, applied: u64) needs { std.sys.Env, Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let cold = !can_replay(state,applied)
     if setup_catalog(false)? && !cold { fail std.sys.io(.Invalid,"local catalog") }
@@ -225,29 +225,29 @@ fn replay_commits(state: HardState, applied: u64) needs { std.sys.Env, Catalog, 
         let snapshot=index==state.base
         let entry=log_entry(state,index)?
         let dir=log_dir(state,index)
-        let start=Native.millis()
+        let start=millis()
         let catalog_ms=0u64
         let rows=SnapshotRows {}
         for i in 0..entry.files.len() {
             apply_file(entry.files[i],"$dir/$i",snapshot,mut rows,mut catalog_ms,mut batch)?
             track_work(entry.files[i].name,entry.files[i].removed,mut dirs)?
             if snapshot && (i+1)%100000==0 {
-                std.sys.Stdio.eprintln("Kooler: checkpoint $index indexed ${i+1} files in ${Native.millis()-start} ms")
+                std.sys.Stdio.eprintln("Kooler: checkpoint $index indexed ${i+1} files in ${millis()-start} ms")
             }
         }
         flush_work(dirs)?
         if snapshot {
-            let flush=Native.millis()
+            let flush=millis()
             flush_snapshot(mut rows)?
             finish_rebuild()?
-            catalog_ms+=Native.millis()-flush
-            std.sys.Stdio.eprintln("Kooler: checkpoint $index total_ms=${Native.millis()-start} catalog_ms=$catalog_ms")
+            catalog_ms+=millis()-flush
+            std.sys.Stdio.eprintln("Kooler: checkpoint $index total_ms=${millis()-start} catalog_ms=$catalog_ms")
         }
     }
     if batch>0 { Catalog.batch("COMMIT")? }
 }
 
-fn apply_committed(applied: u64) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio }
+fn apply_committed(applied: u64) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
     let base="/data/.work"

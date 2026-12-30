@@ -313,8 +313,12 @@ and key once before starting their workers. On `main`, standalone HTTPS
 also loads its certificate and key before forking. Invalid credentials
 stop startup before any worker accepts requests. Workers share the
 initial OpenSSL configuration pages and create their own TLS sessions.
-On `main`, the [Blood supervisor](src/server/server.blood) starts workers,
-checks for unexpected exits and drains active requests at shutdown.
+On `main`, the [Blood supervisor](src/server/server.blood) starts workers
+and [checks for exits](src/server/process.blood) without consuming the
+child's status. It sets a shared drain flag and shuts down the listener
+before waiting for active requests. When the grace period ends, it kills
+and collects any remaining workers. The supervisor and workers share
+one anonymous memory mapping for the flag and HTTP counters.
 Each voter asks Linux to disable transparent huge pages before
 it starts its child processes. If the kernel refuses, they keep the existing
 page policy. Standalone servers and host settings are unchanged.

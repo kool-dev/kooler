@@ -29,7 +29,7 @@ HAVING coalesce(min(live),1)>0 AND coalesce(min(bytes),0)>=0")?
 // One catalog snapshot covers every bucket. Keep the namespace stable
 // while adding empty buckets and fence a former leader before reading.
 fn storage_metrics() -> str
-    needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Stdio }
+    needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError } {
     let base=root()
     let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?

@@ -23,7 +23,7 @@ fn install_batch(req: Rpc) -> bool needs { Native, std.sys.Fs, std.sys.Stdio } f
     true
 }
 
-fn accept_batch(profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+fn accept_batch(profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let req=std.json.decode<Rpc>(message(0))?
     let disk=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?

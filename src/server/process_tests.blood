@@ -1,0 +1,27 @@
+namespace kooler
+
+test "supervisor ignores sentinel and nonchild PIDs without signalling them" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        for pid in [-1i32,0i32,std.sys.Process.pid().to_i32()] {
+            assert !child_alive(pid)
+            assert collect_child(pid,false)==.Some(.Unknown)
+            reap(pid)
+        }
+    }
+}
+
+test "supervisor poll sees listener readiness without consuming the connection" {
+    provide { std.sys.Host, std.os.Libc } {
+        let listener=http.listen_on(http.LOOPBACK,0)?
+        defer { let _=try std.sys.Net.close(move listener) }
+        let raw=listener.borrow().raw_fd()
+        assert readable(raw,0)==0
+        let port=std.sys.Net.local_port(listener)?
+        let client=dial_tcp("127.0.0.1",port,1000,true)?
+        defer { let _=try std.sys.Net.close(move client) }
+        assert readable(raw,1000)==1
+        let peer=std.sys.Net.accept(listener)?
+        defer { let _=try std.sys.Net.close(move peer) }
+        assert readable(raw,0)==0
+    }
+}

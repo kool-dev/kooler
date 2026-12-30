@@ -13,6 +13,7 @@ import time
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 from botocore.exceptions import ClientError
@@ -202,6 +203,31 @@ with (
         )
         text = urllib.request.urlopen(request).read()
         assert b"kooler_http_5xx_total 0\n" in text
+
+        # Hold seven workers in separate PUTs. The eighth must see every
+        # accepted connection in the shared mapping, including its own.
+        def connections(body):
+            return int(body.split(b"\nkooler_connections_total ")[1].splitlines()[0])
+
+        link = urllib.parse.urlsplit(
+            client.generate_presigned_url("put_object", Params=obj)
+        )
+        with ExitStack() as stack:
+            for _ in range(7):
+                conn = stack.enter_context(
+                    socket.create_connection((link.hostname, link.port), timeout=5)
+                )
+                conn.sendall(
+                    f"PUT {link.path}?{link.query} HTTP/1.1\r\nHost: {link.netloc}\r\n"
+                    "Content-Length: 10\r\nExpect: 100-continue\r\n\r\n".encode()
+                )
+                assert (
+                    stack.enter_context(conn.makefile("rb")).readline()
+                    == b"HTTP/1.1 100 Continue\r\n"
+                )
+            with urllib.request.urlopen(request, timeout=5) as response:
+                assert connections(response.read()) == connections(text) + 8
+        print("Shared connection count verified across eight workers")
         assert "objects=2" in subprocess.check_output(
             ["./kooler", "stats"], env=env, text=True
         )

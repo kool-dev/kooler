@@ -47,16 +47,16 @@ struct Answer {
     chunk_v1: bool = false
 }
 
-fn reset_timer(mut voter: Voter) needs { Native, std.sys.Random } fails { std.sys.IoError } {
+fn reset_timer(mut voter: Voter) needs { std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
     let bytes = std.sys.Random.bytes(1) ?? fail std.sys.io(.Invalid,"election jitter")
-    voter.deadline = Native.millis()+1700+bytes[0].to_u64()*6
+    voter.deadline = millis()+1700+bytes[0].to_u64()*6
 }
 
-fn follow(mut voter: Voter, term: u64, leader: u64) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn follow(mut voter: Voter, term: u64, leader: u64) needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, std.sys.Clock }
     fails { std.sys.IoError } {
     if voter.backend > 0 {
         stop_senders(mut voter)
-        Native.reap(voter.backend)
+        reap(voter.backend)
         voter.backend = 0
     }
     if term > voter.disk.term {
@@ -100,7 +100,7 @@ test "term links only reuse a matching append predecessor across checkpoint boun
     assert term_source(state,req).is_empty()
 }
 
-priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = false) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = false) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError } {
     let tmp=if batch { "/data/.raft/assembling" } else { "/data/.raft/tmp" }
     begin_entry(tmp)?
@@ -112,7 +112,7 @@ priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = fals
         let .Some(file) = (try std.json.decode<LogFile>(message(0))).ok() else { return false }
         if !safe_file(file.name) { return false }
         if !file.removed {
-            let start = if profile { Native.millis() } else { 0u64 }
+            let start = if profile { millis() } else { 0u64 }
             let target="$tmp/$i"
             let chunked=!file.chunks.is_empty()
             let guard: Option<std.os.Fd>=if chunked {
@@ -139,7 +139,7 @@ priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = fals
             if chunked {
                 if !receive_chunks(fd,file,mut reused)? { return false }
             } else if !receive_log_file(fd,file.size) { return false }
-            let received = if profile { Native.millis() } else { 0u64 }
+            let received = if profile { millis() } else { 0u64 }
             std.sys.Fs.sync(fd,.Stable)?
             if chunked {
                 std.sys.Fs.rename(path,target)?
@@ -149,18 +149,18 @@ priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = fals
                 bytes+=file.size-reused
                 if chunked { std.sys.Stdio.eprintln("ha_ms chunks reused=$reused") }
                 transfer+=received-start
-                flush+=Native.millis()-received
+                flush+=millis()-received
             }
         }
         entry.files.push(file.clone())
     }
     let prefix = if req.op == "snapshot" { "s" } else { "e" }
-    let sealing = if profile { Native.millis() } else { 0u64 }
+    let sealing = if profile { millis() } else { 0u64 }
     let destination=if batch { batch_path(req) } else { "/data/.raft/$prefix${req.index}" }
     seal_entry(destination,entry,profile,previous,tmp)?
     if profile {
         let mode=if batch { "batch" } else { "follower" }
-        std.sys.Stdio.eprintln("ha_ms $mode bytes=$bytes receive=${transfer} payload_sync=$flush seal=${Native.millis()-sealing}")
+        std.sys.Stdio.eprintln("ha_ms $mode bytes=$bytes receive=${transfer} payload_sync=$flush seal=${millis()-sealing}")
     }
     true
 }
@@ -169,7 +169,7 @@ fn promotion_snapshot(req: Rpc) -> bool {
     req.op=="snapshot" && req.term>0 && req.epoch==req.term && req.index>0 && req.index==req.commit
 }
 
-fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Random }
+fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     // Reject retired membership before inspecting terms or changing routes.
     if req.generation != voter.disk.generation { return Answer { term:0 } }
@@ -184,7 +184,7 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     // Isolated or paused voters must not continually bump the term of a
     // healthy majority. Pre-votes never modify the durable vote or timer.
     if req.op == "preVote" {
-        no.ok = req.term > voter.disk.term && (voter.leader == 3 || Native.millis() >= voter.deadline) &&
+        no.ok = req.term > voter.disk.term && (voter.leader == 3 || millis() >= voter.deadline) &&
             fresh_log(log_term(voter.disk,voter.disk.last)?,voter.disk.last,req.epoch,req.index)
         return no
     }
@@ -205,7 +205,7 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     if snapshot && req.index>req.commit { return no }
     if !voter.disk.learner { follow(mut voter,req.term,req.id)? }
     if voter.profile {
-        let now=Native.millis()
+        let now=millis()
         if voter.last_contact>0 { std.sys.Stdio.eprintln("ha_ms contact gap=${now-voter.last_contact}") }
         voter.last_contact=now
     }
@@ -255,7 +255,7 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     yes
 }
 
-fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns }
+fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
     fails { std.sys.IoError } {
     let no = Answer { term: 0 }
     let .Some(fd)=(try open_channel(host,9001,slot,600)).ok() else { return no }
@@ -307,11 +307,11 @@ fn prepare_replication(voter: Voter, at: u64) -> Replication needs { std.sys.Fs 
 }
 
 fn send_replication(host: str, plan: Replication, slot: i32) -> Answer
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
-    let start = if plan.profile { Native.millis() } else { 0u64 }
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
+    let start = if plan.profile { millis() } else { 0u64 }
     let reply = contact(host,plan.req,plan.dir,plan.entry,slot)?
     if plan.profile && !plan.dir.is_empty() {
-        std.sys.Stdio.eprintln("ha_ms peer rpc=${Native.millis()-start}")
+        std.sys.Stdio.eprintln("ha_ms peer rpc=${millis()-start}")
     }
     reply
 }
@@ -320,9 +320,9 @@ fn send_replication(host: str, plan: Replication, slot: i32) -> Answer
 enum Progress { Matched, Retry, Stop }
 
 fn advance_peer(mut voter: Voter, id: u64, index: u64, reply: Answer) -> Progress
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if reply.term!=voter.disk.term {
-        voter.retry[id] = Native.millis()+1000
+        voter.retry[id] = millis()+1000
         return .Stop
     }
     if reply.checkpoint {
@@ -342,11 +342,11 @@ fn advance_peer(mut voter: Voter, id: u64, index: u64, reply: Answer) -> Progres
     .Retry
 }
 
-fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Random }
+fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.ProcSys, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     // Bound catch-up per pass so a returning follower cannot monopolize the leader.
     for _ in 0..8 {
-        if voter.senders[id]>0 && Native.alive(voter.senders[id])==1 { return false }
+        if voter.senders[id]>0 && child_alive(voter.senders[id]) { return false }
         let plan = prepare_replication(voter,voter.next[id])?
         if staging_delta(mut voter,id,mut plan) { return false }
         let reply = send_replication(voter.hosts[id],plan,1)?
@@ -363,7 +363,7 @@ fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.s
 }
 
 fn send_pair(left: str, right: str, plan: Replication) -> (Answer,Answer)
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
     scope {
         let task = fork { try send_replication(left,plan,1) }
         let second = try send_replication(right,plan,2)
@@ -385,13 +385,13 @@ test "either higher term fences a concurrent acknowledgement even if the other p
     assert pair_term(7,ack,Answer { term:0 })==7
 }
 
-fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Random }
+fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let votes = 1u64
     let a = (voter.id+1)%3
     let b = (voter.id+2)%3
     let at = voter.next[a]
-    let now = Native.millis()
+    let now = millis()
     if at==voter.next[b] && at>=voter.disk.last && at>voter.disk.base &&
         (!voter.offload || at>voter.disk.commit) &&
         voter.retry[a]<=now && voter.retry[b]<=now {
@@ -409,12 +409,12 @@ fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio,
         if advance_peer(mut voter,b,plan.req.index,right)? is .Matched { votes+=1 }
     } else {
         for id in 0..3 {
-            if id == voter.id || voter.retry[id]>Native.millis() { continue }
+            if id == voter.id || voter.retry[id]>millis() { continue }
             if push_log(mut voter,id)? { votes+=1 }
             if voter.leader!=voter.id { return false }
         }
     }
-    voter.heartbeat = Native.millis()+250
+    voter.heartbeat = millis()+250
     if votes < 2 { return false }
     if voter.disk.commit < voter.disk.last {
         if log_term(voter.disk,voter.disk.last)? != voter.disk.term { return false }
@@ -430,13 +430,13 @@ service ElectionTransport {
     fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError }
 }
 
-layer PeerElection: ElectionTransport needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } {
+layer PeerElection: ElectionTransport needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } {
     fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError } {
         contact(host,req,"",LogEntry { epoch:0 })?
     }
 }
 
-fn campaign(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, ElectionTransport, std.sys.Random }
+fn campaign(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, ElectionTransport, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     follow(mut voter,voter.disk.term,3)?
     reset_timer(mut voter)?

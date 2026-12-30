@@ -1,7 +1,6 @@
 // Linux process, socket and OpenSSL bindings for the Blood cluster service.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
-#include <errno.h>
 #include <limits.h>
 #include <netinet/tcp.h>
 #include <openssl/err.h>
@@ -11,16 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
-#include <sys/wait.h>
-#include <time.h>
+#include <sys/time.h>
 #include <unistd.h>
-
-uint64_t ko_millis(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts))
-        abort();
-    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
 
 int ko_child(const char *cmd, const char *first, const char *second) {
     // The coordinator can have idle task-pool threads. Build argv and envp
@@ -51,21 +42,6 @@ int ko_child(const char *cmd, const char *first, const char *second) {
     execve("/proc/self/exe", argv, env);
     _exit(1);
 }
-int ko_alive(int pid) {
-    siginfo_t si = {0};
-    return pid > 0 && waitid(P_PID, pid, &si, WNOHANG | WEXITED | WNOWAIT) == 0 && !si.si_pid;
-}
-void ko_reap(int pid) {
-    if (pid <= 0)
-        return;
-    siginfo_t si = {0};
-    if (waitid(P_PID, pid, &si, WNOHANG | WEXITED | WNOWAIT))
-        return;
-    if (!si.si_pid)
-        kill(pid, SIGKILL);
-    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
-    }
-}
 
 static SSL_CTX *ctx;
 // Incoming Raft, two outbound peer tasks, and a separate HTTPS mirror.
@@ -74,7 +50,6 @@ static SSL *channels[MIRROR + 1];
 SSL_CTX *ko_peer_context(const char *cert, const char *key) {
     if (ctx)
         return ctx;
-    signal(SIGPIPE, SIG_IGN);
     SSL_CTX *c = SSL_CTX_new(TLS_method());
     if (!c || !SSL_CTX_set_min_proto_version(c, TLS1_3_VERSION) ||
         !SSL_CTX_use_certificate_chain_file(c, cert) ||
@@ -119,7 +94,6 @@ int ko_handshake(int fd, int outbound, const char *cert, const char *key, const 
 }
 int ko_mirror_tls(const char *name, int fd, const char *ca) {
     if (channels[MIRROR]) return 0;
-    signal(SIGPIPE, SIG_IGN);
     ERR_clear_error();
     SSL_CTX *c = SSL_CTX_new(TLS_client_method());
     if (!c) return 0;

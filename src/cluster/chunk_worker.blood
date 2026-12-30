@@ -3,7 +3,7 @@ namespace kooler
 // Staging is a cache, never a vote. A failed push leaves normal Raft
 // replication responsible for obtaining and verifying the missing bytes.
 fn stage_peers(file: LogFile, assembly: str)
-    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } {
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } {
     let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
     let member=std.sys.Env.var("HOSTNAME") ?? ""
     let peers=Vec.new<str>()
@@ -50,7 +50,7 @@ fn offer_stage(slot: i32, file: LogFile, assembly: str, fd: std.os.Fd) -> bool
 
 // Don't queue live writes behind a slow checkpoint transfer.
 fn stage_channel(host: str,slot: i32) -> std.os.Fd from {}
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
     let guard=std.sys.Fs.open("/data/.raft/push-${std.enc.hex_32(std.crypto.sha256(host))}",.ReadWriteCreateNoFollow)?
     defer close_file(move guard)
     std.sys.Fs.lock(guard,.ExclusiveNonBlocking)?
@@ -60,7 +60,7 @@ fn stage_channel(host: str,slot: i32) -> std.os.Fd from {}
 // A returning peer missed the S3 worker's push. One short-lived sender
 // per peer can retry a committed delta while the majority stays responsive.
 // If compaction wins the race, the coordinator selects a fresh plan.
-fn restage_delta() needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Env }
+fn restage_delta() needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Env, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let dir=root()
     let snapshot=dir.starts_with("/data/.raft/s")
@@ -83,10 +83,10 @@ fn restage_delta() needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.s
     if send_entry_files(1,dir,entry,true,false)? { let _=message(1) }
 }
 
-fn staging_delta(mut voter: Voter, id: u64, mut plan: Replication) -> bool needs { Native } {
+fn staging_delta(mut voter: Voter, id: u64, mut plan: Replication) -> bool needs { Native, std.sys.ProcSys, std.sys.Stdio } {
     if voter.senders[id]>0 {
-        if Native.alive(voter.senders[id])==1 { return true }
-        Native.reap(voter.senders[id])
+        if child_alive(voter.senders[id]) { return true }
+        reap(voter.senders[id])
         voter.senders[id]=0
         plan.req.prepared=true
         return false
@@ -105,9 +105,9 @@ fn staging_delta(mut voter: Voter, id: u64, mut plan: Replication) -> bool needs
     voter.senders[id]>0
 }
 
-fn stop_senders(mut voter: Voter) needs { Native } {
+fn stop_senders(mut voter: Voter) needs { std.sys.ProcSys, std.sys.Stdio } {
     for id in 0..3 {
-        if voter.senders[id]>0 { Native.reap(voter.senders[id]); voter.senders[id]=0 }
+        if voter.senders[id]>0 { reap(voter.senders[id]); voter.senders[id]=0 }
     }
 }
 
@@ -132,7 +132,7 @@ fn take_staged(file: LogFile, target: str) -> bool
     true
 }
 
-fn accept_stage(profile: bool) -> bool needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio }
+fn accept_stage(profile: bool) -> bool needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let descriptor=message(0)
     if descriptor=="batch" { return accept_batch(profile)? }
@@ -175,7 +175,7 @@ fn accept_stage(profile: bool) -> bool needs { std.sys.Env, Native, std.sys.Fs, 
     true
 }
 
-fn chunk_worker() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+fn chunk_worker() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, std.sys.Clock }
     fails { std.sys.IoError } {
     let profile=std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
     let id: [u8;32]=[0;32]
@@ -184,7 +184,7 @@ fn chunk_worker() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.
     defer { let _=try std.sys.Net.close(move listener) }
     Native.signals()
     while Native.stopping()==0 {
-        if Native.readable(listener.borrow().raw_fd(),200)<=0 { continue }
+        if readable(listener.borrow().raw_fd(),200)<=0 { continue }
         let .Some(peer)=(try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _=try std.sys.Net.close(move peer) }
         let raw=peer.borrow().raw_fd()

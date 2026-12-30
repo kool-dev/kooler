@@ -1,6 +1,5 @@
 #include <openssl/ssl.h>
 #include <openssl/err.h>
-#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -14,7 +13,6 @@ int ko_tls_peer(const char *cert, const char *key) {
     return context != NULL;
 }
 int ko_tls_init(const char *cert, const char *key) {
-    signal(SIGPIPE, SIG_IGN);
     context = SSL_CTX_new(TLS_server_method());
     if (!context || !SSL_CTX_set_min_proto_version(context, TLS1_2_VERSION)
         || SSL_CTX_use_certificate_chain_file(context, cert) != 1
@@ -51,7 +49,6 @@ int ko_tls_send(const unsigned char *buf, size_t n) {
 
 // Probe the local process using the configured leaf certificate as a pin.
 int ko_tls_probe(int fd, const char *cert) {
-    signal(SIGPIPE, SIG_IGN);
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
     if (!ctx) return -1;
     session = SSL_new(ctx);

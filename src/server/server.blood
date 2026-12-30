@@ -1,6 +1,6 @@
 namespace kooler
 
-fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns }
+fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let base = root()
     let endpoint = site_endpoint()?
@@ -60,7 +60,7 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
 }
 
 fn start_workers(count:i32, listener:std.os.Fd, grace:i32) -> i32
-    needs { Native, std.sys.Stdio } fails { std.sys.IoError } {
+    needs { Native, std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.ProcSys } fails { std.sys.IoError } {
     if count<1 || count>128 || Native.shared_counters()!=1 { fail std.sys.io(.Invalid,"worker pool") }
     let children=Vec.new<i32>()
     let failed=for slot in 0..count.to_u64() {
@@ -71,47 +71,46 @@ fn start_workers(count:i32, listener:std.os.Fd, grace:i32) -> i32
     } else { false }
     while !failed && Native.stopping()==0 {
         // Peek at any exited child; drain collects each exit status once.
-        if Native.worker_status(-1)!=0 { failed=Native.stopping()==0; break }
-        let _=Native.readable(-1,50)
+        if worker_exited() { failed=Native.stopping()==0; break }
+        let _=readable(-1,50)
     }
     // Stop accepting across all workers without signalling active uploads.
-    Native.drain(listener.borrow().raw_fd())
-    let deadline=Native.millis()+grace.to_u64()*1000
+    drain_listener(listener)
+    let deadline=millis()+grace.to_u64()*1000
     while true {
         let active=0u64
         for i in 0..children.len() {
             if children[i]==0 { continue }
-            let status=Native.worker_status(children[i])
-            if status==0 { active+=1; continue }
-            if status<0 { failed=true }
+            let .Some(status)=collect_child(children[i],false) else { active+=1; continue }
+            if status!=(std.sys.Exit.Code { code:0 }) { failed=true }
             children[i]=0
         }
         if active==0 { break }
-        if Native.millis()>=deadline {
+        if millis()>=deadline {
             std.sys.Stdio.eprintln("Kooler: shutdown deadline reached, stopping $active workers")
-            for pid in children { if pid>0 { Native.reap(pid) } }
+            for pid in children { if pid>0 { reap(pid) } }
             failed=true
             break
         }
-        let _=Native.readable(-1,10)
+        let _=readable(-1,10)
     }
     if failed { fail std.sys.io(.Invalid,"worker failed") }
     count
 }
 
 fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
-    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns } {
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc } {
     let stage = "${root()}/.staging/$id.partial"
     let ha=cluster_member()
     let interval = if id==0 && ha {
         std.num.parse_u64(std.sys.Env.var("KOOLER_HA_EXPIRY_SECONDS") ?? "0") ?? 0
     } else { 0u64 }
-    let next = Native.millis()+1000
+    let next = millis()+1000
     let scan = ExpiryScan {}
     let inventory=InventoryScan {}
-    let reports=Native.millis()+1500
+    let reports=millis()+1500
     while Native.stopping() == 0 {
-        if id==0 && Native.millis()>=reports {
+        if id==0 && millis()>=reports {
             let done=inventory_step(mut inventory,reserve) ?? {
                 std.sys.Stdio.eprintln("Kooler: inventory scan interrupted")
                 inventory.finished=true
@@ -125,17 +124,17 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
                 std.mem.swap(mut fresh.queue,mut inventory.queue)
                 inventory=move fresh
             }
-            reports=Native.millis()+if done { 15000 } else { 5 }
+            reports=millis()+if done { 15000 } else { 5 }
         }
-        if interval>0 && interval<=86400 && Native.millis()>=next {
+        if interval>0 && interval<=86400 && millis()>=next {
             let done = cluster_expiry(mut scan) ?? {
                 std.sys.Stdio.eprintln("Kooler: lifecycle scan interrupted")
                 true
             }
             if done { scan = ExpiryScan {} }
-            next = Native.millis()+if done { interval*1000 } else { 200 }
+            next = millis()+if done { interval*1000 } else { 200 }
         }
-        if Native.readable(listener.borrow().raw_fd(), 200) <= 0 { continue }
+        if readable(listener.borrow().raw_fd(), 200) <= 0 { continue }
         let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move peer) }
         if Native.timeout(peer.borrow().raw_fd(),CLIENT_TIMEOUT_MS)!=1 { continue }
@@ -158,7 +157,7 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
                 break
             }
             if !keep || Native.stopping() != 0 { break }
-            if pending.is_empty() && Native.tls_pending() == 0 && Native.readable(peer.borrow().raw_fd(), 350) <= 0 { break }
+            if pending.is_empty() && Native.tls_pending() == 0 && readable(peer.borrow().raw_fd(), 350) <= 0 { break }
         }
         let _ = Native.count(1, 1)
     }
@@ -192,7 +191,7 @@ priv fn send_reply(peer: std.os.Fd, move reply: http.Response, head_only: bool, 
     send_bytes(peer, tx.view_of())?
 }
 
-fn receive(peer: std.os.Fd, mut rx: std.bytes.Bytes) -> bool needs { std.sys.Net, Native } fails { std.sys.IoError } {
+fn receive(peer: std.os.Fd, mut rx: std.bytes.Bytes) -> bool needs { std.sys.Net, Native, std.os.Libc } fails { std.sys.IoError } {
     if Native.tls_active() != 0 {
         let block: [u8; 32768] = [0; 32768]
         let n = Native.tls_recv(mut block)
@@ -200,7 +199,7 @@ fn receive(peer: std.os.Fd, mut rx: std.bytes.Bytes) -> bool needs { std.sys.Net
         rx.push_bytes(block[0..n.to_u64()])
         return true
     }
-    if Native.readable(peer.borrow().raw_fd(), 15000) <= 0 { return false }
+    if readable(peer.borrow().raw_fd(), 15000) <= 0 { return false }
     std.sys.Net.recv_upto(peer, mut rx, 131072)? > 0
 }
 
@@ -270,7 +269,7 @@ fn fixed_chunk(mut conn: http.Conn, mut buf: std.bytes.Bytes, mut remaining: u64
 
 fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end: u64,
     params: Map<str, str>, mut transfer: Transfer, out: Option<std.os.Fd>, mut ctx: StreamAuth, reserve: u64) -> u16
-    needs { std.sys.Env, std.sys.Net, std.sys.Fs, Native } fails { std.sys.IoError } {
+    needs { std.sys.Env, std.sys.Net, std.sys.Fs, Native, std.os.Libc } fails { std.sys.IoError } {
     let config = http.Config { max_body: if out.is_some() { 4294967295 } else { 4194304 } }
     let fixed = out.is_some() && !req.head.chunked
     let writer=PayloadWriter {}
@@ -360,7 +359,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
 }
 
 priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut keep: bool, last: bool, reserve: u64, endpoint: SiteEndpoint, ha: bool)
-    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns }
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc }
     fails { std.sys.IoError } {
     let conn = http.Conn.open(http.Config {}, 0)
     std.mem.swap(mut conn.rx, mut pending)
@@ -493,7 +492,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer { match move out { .Some(file) => close_file(move file), .None => () } }
     let completion=head.method==.Post && params.contains("uploadId")
     let profile = ha && (head.method==.Put || completion) && std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
-    let started = Native.millis()
+    let started = millis()
     // A presigned URL may specify checksums for the subsequent PUT. They
     // do not describe the empty OPTIONS request.
     let status = if preflight || website || anonymous {
@@ -502,7 +501,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     } else { receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500 }
     // Flush large private stages concurrently with other workers' Raft
     // commits. publish() still syncs the final header and file under lock.
-    let staged = if profile { Native.millis() } else { 0u64 }
+    let staged = if profile { millis() } else { 0u64 }
     if status==200 && transfer.size>=4*1024*1024 && ha {
         if out is .Some(file) {
             if (try std.sys.Fs.sync(file,.Stable)).is_err() { status=500 }
@@ -511,7 +510,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             }
         }
     }
-    let flushed = if profile { Native.millis() } else { 0u64 }
+    let flushed = if profile { millis() } else { 0u64 }
     if status != 200 {
         audit_request(req, bucket, target, ctx.access, status, transfer.size, 0)
         let code = if status == 413 { "EntityTooLarge" } else if status == 507 { "InsufficientStorage" } else if status == 500 { "InternalError" } else { "BadDigest" }
@@ -534,7 +533,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         params.contains("renameObject") || req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete ||
             (head.method==.Post && !table_control(params).is_empty())))
-    let waiting = if profile { Native.millis() } else { 0u64 }
+    let waiting = if profile { millis() } else { 0u64 }
     std.sys.Fs.lock(lock, if exclusive { .Exclusive } else { .Shared })?
     // Logging writes a second bucket. Acquire the cross-bucket lock before
     // any narrower locks, then recheck the settings during delivery.
@@ -556,7 +555,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     // the upgrade and allow independent journal files to publish in parallel.
     let report=capture && std.sys.Fs.exists("${root()}/$bucket/.metadata")?
     transfer.notify=report || subscribed
-    let acquired = if profile { Native.millis() } else { 0u64 }
+    let acquired = if profile { millis() } else { 0u64 }
     let bucket_hash = std.enc.hex_32(std.crypto.sha256(bucket))
     let key_hash = std.enc.hex_32(std.crypto.sha256(target))
     let bucket_lock = std.sys.Fs.open("${root()}/.locks/b${bucket_hash[0..3]}", .ReadWriteCreateNoFollow)?
@@ -575,7 +574,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             begin_publication(journal)?
         }
     }
-    let checked = if profile { Native.millis() } else { 0u64 }
+    let checked = if profile { millis() } else { 0u64 }
     let reply = if website {
         serve_site(req,bucket,host,mut transfer) ?? http.Response.empty(500)
     } else if anonymous {
@@ -586,7 +585,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Stdio.eprintln("Kooler: metadata journal write failed for $bucket")
         reply=error_response(500,"InternalError")
     }
-    let handled = if profile { Native.millis() } else { 0u64 }
+    let handled = if profile { millis() } else { 0u64 }
     if cluster_write {
         if reply.status>=500 || !publish_changes(transfer.assembly,transfer.tail) {
             let _ = barrier("abort")
@@ -618,7 +617,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             Map.new<str,MetricRule>()
         }
     }
-    let sample=RequestUsage { requests:1, received:transfer.size, processing_ms:Native.millis()-started }
+    let sample=RequestUsage { requests:1, received:transfer.size, processing_ms:millis()-started }
     if !rules.is_empty() && transfer.download.is_empty() {
         if transfer.torrent.is_some() { sample.sent=transfer.length }
         if !(record_metric(bucket,target[bucket.len()+2..target.len()],stage,rules,sample) ?? false) {
@@ -645,7 +644,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.lock(lock, .Unlock)?
         if profile && reply.status==200 {
             let section=if completion { "complete" } else { "put" }
-            std.sys.Stdio.eprintln("ha_ms $section bytes=${transfer.size} stage=${waiting-started} preflush=${flushed-staged} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${Native.millis()-handled}")
+            std.sys.Stdio.eprintln("ha_ms $section bytes=${transfer.size} stage=${waiting-started} preflush=${flushed-staged} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${millis()-handled}")
         }
         send_reply(peer, move reply, head_only, keep, id)?
         if transfer.torrent.is_some() { let _=Native.count(6,transfer.length) }
@@ -668,7 +667,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     std.sys.Fs.lock(lock, .Unlock)?
     if response_body {
         let valid=(file_sha256(file,transfer.offset,transfer.length) ?? "")==transfer.sha256
-        sample.processing_ms=Native.millis()-started
+        sample.processing_ms=millis()-started
         audit_request(req,bucket,target,ctx.access,if valid { 200 } else { 500 },transfer.size,if valid { transfer.length } else { 0 })
         if !valid { return send_reply(peer,error_response(500,"InternalError"),false,false,id)? }
     }
@@ -681,7 +680,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         tx.push_str("${reply.headers}x-amz-request-id: $request_id\r\nContent-Type: application/vnd.amazon.eventstream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
         send_bytes(peer,tx.view_of())?
         stream_select(peer,file,plan,transfer.offset,transfer.length,mut sent)?
-        sample.processing_ms=Native.millis()-started
+        sample.processing_ms=millis()-started
         audit_request(req,bucket,target,ctx.access,200,transfer.size,sent)
         let _=Native.count(6,sent)
         return

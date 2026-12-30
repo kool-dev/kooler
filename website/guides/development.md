@@ -1,6 +1,6 @@
 # Build from source
 
-On `main`, install Blood 0.0.27, Clang 16+ and the OpenSSL 3 development
+On `main`, install Blood 0.0.28, Clang 16+ and the OpenSSL 3 development
 headers (`libssl-dev` on Ubuntu 24.04). For v0.9.0, also install
 `libsqlite3-dev` and `libcurl4-openssl-dev`.
 
@@ -60,14 +60,31 @@ storage key file. The [storage engine](src/storage/engine.blood) uses
 `Fs.link_os` to pin immutable files. It accepts an existing destination
 only when both paths identify the same file.
 
+On `main`, [process supervision](src/server/process.blood) uses Blood's
+`std.sys.wait_no_reap` to check for exits without releasing a PID and
+`std.sys.ProcSys.waitid` to collect the status. `std.sys.Clock` supplies
+monotonic deadlines. `std.os.Libc` handles interruptible polling and
+listener shutdown. Kooler ignores `SIGPIPE` once at startup.
+
 Four C files remain. None reads environment variables.
 
 | File | What it handles |
 | --- | --- |
-| [channel.c](src/native/channel.c) | Child processes, monotonic time, socket options, OpenSSL sessions, certificate checks and individual TLS reads and writes |
-| [native.c](src/native/native.c) | Linux fork and wait calls, listener shutdown, HA page policy, signals, shared counters, free space, file permissions and incremental OpenSSL MD5 for ETags |
+| [channel.c](src/native/channel.c) | Fork and exec with parent-death protection and descriptor cleanup, socket options, OpenSSL sessions, certificate checks and individual TLS reads and writes |
+| [native.c](src/native/native.c) | Worker fork and parent-death protection, HA page policy, SIGINT and SIGTERM handlers, shared counters, free space, file permissions and incremental OpenSSL MD5 for ETags |
 | [storage_crypto.c](src/native/storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
 | [tls.c](src/native/tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
+
+Blood 0.0.28's `std.sync.Atomic` supports threads. Kooler needs the same
+counter storage in separate processes after `fork`, so it keeps the
+atomic counters and drain flag in a shared anonymous Linux mapping.
+The signal handlers set a flag without changing signal masks across
+fork and exec. Blood's process launcher cannot yet request the Linux
+parent-death signal that stops orphaned workers.
+
+Kooler still links OpenSSL 3 directly. Blood 0.0.28's new AWS-LC TLS
+backend supports TLS 1.3 clients and servers, but the [release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+flag the bindings as unaudited.
 
 ## Verify
 

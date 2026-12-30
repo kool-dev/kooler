@@ -20,7 +20,7 @@ fn prepare_tail(fd: std.os.Fd) -> UploadTail needs { std.sys.Fs } fails { std.sy
     UploadTail { size,hashes }
 }
 
-fn stage_manifests(assembly: str, tail: UploadTail) -> bool needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Env, std.sys.Net, std.sys.Dns }
+fn stage_manifests(assembly: str, tail: UploadTail) -> bool needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed } {
     let base="/data/.work"
     let roots=Map.new<str,str>()

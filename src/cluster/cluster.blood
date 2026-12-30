@@ -4,7 +4,7 @@ fn epoch() -> u64 needs { std.sys.Env } {
     std.num.parse_u64(std.sys.Env.var("KOOLER_EPOCH") ?? "0") ?? 0
 }
 
-fn barrier(op: str) -> bool needs { Native, std.sys.Env, std.sys.Net, std.sys.Dns } {
+fn barrier(op: str) -> bool needs { Native, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Clock } {
     let term = epoch()
     if term==0 { return false }
     let .Some(fd)=(try open_channel("127.0.0.1",9001,1,120000)).ok() else { return false }
@@ -14,13 +14,13 @@ fn barrier(op: str) -> bool needs { Native, std.sys.Env, std.sys.Net, std.sys.Dn
     reply.ok && reply.term == term
 }
 
-fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Random }
+fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if req.id != 3 { return accept_rpc(mut voter,req)? }
     let no = Answer { term:voter.disk.term }
     if req.term != voter.disk.term || voter.leader != voter.id || voter.backend<=0 { return no }
     if req.op == "abort" { follow(mut voter,voter.disk.term,3)?; return no }
-    let start = if voter.profile { Native.millis() } else { 0u64 }
+    let start = if voter.profile { millis() } else { 0u64 }
     let chunks=req.op=="publish-chunks"
     let publish=chunks || req.op=="publish"
     if publish {
@@ -28,35 +28,35 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
             add_local(mut voter.disk,false,voter.profile,chunks)?
         }
     } else if req.op != "check" && req.op != "backup" { return no }
-    let added = if voter.profile { Native.millis() } else { 0u64 }
+    let added = if voter.profile { millis() } else { 0u64 }
     if !majority(mut voter)? {
         if publish { follow(mut voter,voter.disk.term,3)? }
         return no
     }
     if publish { save_prefix(voter.disk)? }
     if voter.profile && publish {
-        std.sys.Stdio.eprintln("ha_ms leader local=${added-start} replicate_commit=${Native.millis()-added}")
+        std.sys.Stdio.eprintln("ha_ms leader local=${added-start} replicate_commit=${millis()-added}")
     }
     Answer { term:voter.disk.term,ok:true,base:voter.disk.base,commit:voter.disk.commit }
 }
 
-fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ElectionTransport, std.sys.Net, std.sys.Dns, std.sys.Random }
+fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ElectionTransport, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let now = Native.millis()
+    let now = millis()
     if voter.disk.learner { return }
     if voter.leader != voter.id {
         if now >= voter.deadline { campaign(mut voter)? }
         if voter.leader != voter.id && catch_up(mut voter)? { compact(mut voter.disk)? }
         return
     }
-    if voter.backend>0 && Native.alive(voter.backend)!=1 {
+    if voter.backend>0 && !child_alive(voter.backend) {
         follow(mut voter,voter.disk.term,3)?
         reset_timer(mut voter)?
         return
     }
     if now < voter.heartbeat { return }
     if !majority(mut voter)? {
-        if voter.leader==voter.id && Native.millis()>=voter.deadline {
+        if voter.leader==voter.id && millis()>=voter.deadline {
             follow(mut voter,voter.disk.term,3)?
             reset_timer(mut voter)?
         }
@@ -185,7 +185,7 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
     disk
 }
 
-fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, ElectionTransport, std.sys.Dns, std.sys.Random }
+fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, ElectionTransport, std.sys.Dns, std.sys.Random, std.sys.ProcSys, std.os.Libc }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     // Linux carries this policy across fork and exec, including catch-up senders.
     Native.small_pages()
@@ -225,7 +225,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         if pid<=0 { fail std.sys.io(.Invalid,"chunk worker") }
         pid
     } else { 0 }
-    defer Native.reap(chunks)
+    defer reap(chunks)
     let voter = Voter { id, hosts, disk, profile:std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1"),offload:chunks>0 }
     defer { stop_senders(mut voter) }
     reset_timer(mut voter)?
@@ -235,13 +235,13 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     Native.signals()
     let router = cluster_child("gateway","/data",0)
     if router<=0 { fail std.sys.io(.Invalid,"gateway") }
-    defer Native.reap(router)
-    defer { Native.reap(voter.builder) }
+    defer reap(router)
+    defer { reap(voter.builder) }
     while Native.stopping()==0 {
-        if Native.alive(router)!=1 { fail std.sys.io(.Invalid,"gateway stopped") }
-        if chunks>0 && Native.alive(chunks)!=1 { fail std.sys.io(.Invalid,"chunk worker stopped") }
+        if !child_alive(router) { fail std.sys.io(.Invalid,"gateway stopped") }
+        if chunks>0 && !child_alive(chunks) { fail std.sys.io(.Invalid,"chunk worker stopped") }
         tick(mut voter)?
-        if Native.readable(listener.borrow().raw_fd(),40)<=0 { continue }
+        if readable(listener.borrow().raw_fd(),40)<=0 { continue }
         let .Some(conn) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move conn) }
         let raw=conn.borrow().raw_fd()
@@ -251,10 +251,10 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         let reply = serve_command(mut voter,req)?
         let _ = send_message(0,std.json.encode(reply))
     }
-    Native.reap(voter.backend)
+    reap(voter.backend)
 }
 
-fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.os.Libc, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed } {
     let count = std.num.parse_u64(std.sys.Env.var("KOOLER_WORKERS") ?? "4") ?? 0
     if count==0 || count>128 { fail std.Malformed { at:0 } }
@@ -266,7 +266,7 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env
     let slot = start_workers(count.to_i32(),listener,5)?
     if slot==count.to_i32() { return }
     while Native.stopping()==0 {
-        if Native.readable(listener.borrow().raw_fd(),200)<=0 { continue }
+        if readable(listener.borrow().raw_fd(),200)<=0 { continue }
         let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move peer) }
         if Native.timeout(peer.borrow().raw_fd(),CLIENT_TIMEOUT_MS)!=1 { continue }

@@ -61,7 +61,7 @@ fn stage_copies() -> bool needs { std.sys.Fs, std.sys.Env, Native, std.sys.Rando
     true
 }
 
-fn publish_changes(assembly: str = "", tail: UploadTail = UploadTail {}) -> bool needs { std.sys.Fs, std.sys.Env, Native, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Stdio } {
+fn publish_changes(assembly: str = "", tail: UploadTail = UploadTail {}) -> bool needs { std.sys.Fs, std.sys.Env, Native, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Stdio, std.sys.Clock } {
     if !(stage_copies() ?? false) { return false }
     if std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1") {
         let .Some(staged)=(try stage_manifests(assembly,tail)).ok() else { return false }

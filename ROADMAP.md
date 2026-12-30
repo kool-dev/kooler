@@ -414,8 +414,15 @@ tag identifies a build; production readiness requires the checks below.
 - [ ] Capture voter positions if a spontaneous setup 503 recurs. The
   original failure lacked that evidence. Separately, one lifecycle guest
   reported an RCU stall before startup. An unchanged rerun passed.
-- [ ] Review the remaining Linux process and shared-counter bindings as
-  Blood adds OS support. Keep cryptographic operations in maintained libraries.
+- [x] Upgrade `main` to Blood 0.0.28 and lock all seven dependencies.
+  All 110 debug and release tests passed. Encrypted KinD verified 23
+  acknowledged versions across a 30-second partition and restored commit
+  374 on fresh PVCs. Interrupted 1,000-key replay rebuilt the catalog.
+- [x] [Audit Linux process and shared-counter bindings](website/guides/development.md#native-dependencies-on-main).
+  Move child waits, exit decoding, termination, polling, listener shutdown,
+  SIGPIPE handling and monotonic time to Blood. Native code fell from 365
+  to 319 lines. Seven pending uploads and an eighth worker reading metrics
+  verified the shared count. Graceful drain and forced shutdown passed.
 - [ ] Test the documented transfer and multipart limits on suitable storage.
   Publish the largest verified sizes and measured resource usage.
 

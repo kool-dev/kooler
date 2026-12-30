@@ -1,0 +1,55 @@
+namespace kooler
+
+fn millis() -> u64 needs { std.sys.Clock } { std.sys.Clock.now()/1000000 }
+
+// Preserve poll's interruptible waits, including the supervisor's fd=-1
+// pause. A signal should wake the loop to check for shutdown.
+fn readable(fd: i32, ms: i32) -> i32 needs { std.os.Libc } {
+    let batch=std.os.poll_batch(fd,std.os.POLLIN)
+    std.os.Libc.poll(mut batch,std.ffi.CNfds.from_u64(1),ms) ?? -1
+}
+
+fn child_alive(pid: i32) -> bool needs { std.sys.ProcSys } {
+    let .Some(state)=(try std.sys.wait_no_reap(std.sys.P_PID,pid,true)).ok() else { return false }
+    state.is_none()
+}
+
+fn worker_exited() -> bool needs { std.sys.ProcSys } {
+    let .Some(state)=(try std.sys.wait_no_reap(std.sys.P_ALL,0,true)).ok() else { return true }
+    state.is_some()
+}
+
+// Consume an exit exactly once. Only the supervisor waits for its own
+// children. Never pass a process group or the no-child sentinel to waitid.
+fn collect_child(pid: i32, block: bool) -> Option<std.sys.Exit> needs { std.sys.ProcSys } {
+    if pid<=0 { return .Some(.Unknown) }
+    let flags=if block { std.sys.WEXITED } else { std.sys.WEXITED | std.sys.WNOHANG }
+    loop {
+        let info=std.sys.WaitSigInfo.zero()
+        let result=try std.sys.ProcSys.waitid(std.sys.P_PID,pid.to_u32(),mut info,flags)
+        if result is .Err { error:std.os.Errno { code } } {
+            if code==std.os.EINTR { continue }
+            return .Some(.Unknown)
+        }
+        let .Some(status)=std.sys.decode_waitid_siginfo(std.os.linux(),info) else { return .None }
+        return .Some(status.exit)
+    }
+}
+
+fn reap(pid: i32) needs { std.sys.ProcSys, std.sys.Stdio } {
+    // A running child stays ours even if it exits between the check and
+    // SIGKILL: its PID cannot be reused until we collect the exit.
+    if collect_child(pid,false).is_some() { return }
+    if (try std.sys.ProcSys.send_signal(pid,std.sys.SIGKILL)).is_err() {
+        std.sys.Stdio.eprintln("Kooler: could not signal child $pid; waiting for its exit")
+    }
+    let _=collect_child(pid,true)
+}
+
+fn drain_listener(listener: std.os.Fd) needs { Native, std.os.Libc, std.sys.Stdio } {
+    Native.drain()
+    // Linux SHUT_RDWR wakes accept across all inherited descriptors.
+    if (try std.os.Libc.shutdown(listener.borrow().raw_fd(),2)).is_err() {
+        std.sys.Stdio.eprintln("Kooler: listener shutdown failed; waiting for workers to drain")
+    }
+}

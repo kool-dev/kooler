@@ -16,7 +16,7 @@ test "mirror PUT matches botocore S3SigV4Auth with escaped path and metadata" {
 }
 
 priv fn mirror_fixture(reply: str) -> MirrorStream from {}
-    needs { Native, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    needs { Native, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
     let listener=http.listen_on(http.LOOPBACK,0)?
     defer { std.sys.Net.close(move listener) ?? () }
     let fd=dial_tcp("127.0.0.1",std.sys.Net.local_port(listener)?,1000,true)?

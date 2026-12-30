@@ -110,7 +110,7 @@ fn verify_payload(path: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, st
     }
 }
 
-fn probe(port: u16) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn probe(port: u16) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, Native, std.os.Libc } fails { std.sys.IoError } {
     let peer = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
     defer { let _ = try std.sys.Net.close(move peer) }
     if Native.timeout(peer.borrow().raw_fd(),CLIENT_TIMEOUT_MS)!=1 { fail std.sys.io(.Invalid,"probe timeout") }
@@ -128,7 +128,7 @@ fn probe(port: u16) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, Native } fa
     std.sys.Stdio.write_out("ready\n")?
 }
 
-fn metrics() -> http.Response needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Stdio } {
+fn metrics() -> http.Response needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Stdio, std.sys.Clock } {
     let names: Vec<str> = ["connections", "closed", "http_4xx", "http_5xx", "io_errors", "received_bytes", "sent_object_bytes", "client_disconnects"]
     let .Some(text)=(try storage_metrics()).ok() else {
         return http.Response.text(503,"storage metrics unavailable\n")

@@ -17,7 +17,7 @@ fn clear_stage(path: str) needs { std.sys.Fs, std.sys.Stdio } {
 // The coordinator supplies a linearizable cut. Only this CLI process walks
 // the committed prefix. If compaction unlinks a source before we pin it,
 // abandon the entire cut; never substitute files from the working tree.
-fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns }
+fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let state = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
     let reply = {

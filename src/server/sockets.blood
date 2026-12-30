@@ -3,10 +3,10 @@ namespace kooler
 // DNS is synchronous. Share one connection budget across the returned
 // addresses, and give the TLS handshake its own deadline.
 fn dial_tcp(host: str, port: u16, budget_ms: u64, ipv4_only: bool)
-    -> std.os.Fd from {} needs { std.sys.Dns, std.sys.Net, Native } fails { std.sys.IoError } {
+    -> std.os.Fd from {} needs { std.sys.Dns, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let addresses: Vec<str> = if http.parse_ip(host).is_some() { [host.clone()] }
         else { std.sys.Dns.resolve(host) ?? [] }
-    let deadline=Native.millis()+budget_ms
+    let deadline=millis()+budget_ms
     for ip in addresses {
         let address=if (try std.sys.Ipv4Addr.parse_bytes(ip)).ok() is .Some(v4) {
             std.sys.SocketAddr.v4(v4,port)
@@ -15,7 +15,7 @@ fn dial_tcp(host: str, port: u16, budget_ms: u64, ipv4_only: bool)
             let .Some(v6)=(try std.sys.Ipv6Addr.parse_bytes(ip)).ok() else { continue }
             std.sys.SocketAddr.v6(v6,port)
         }
-        let now=Native.millis()
+        let now=millis()
         if now>=deadline { break }
         let ms=deadline-now
         let timeout=std.os.Timespec { sec:(ms/1000).to_i64(), nsec:((ms%1000)*1000000).to_i64() }
@@ -26,7 +26,7 @@ fn dial_tcp(host: str, port: u16, budget_ms: u64, ipv4_only: bool)
 }
 
 fn open_channel(host: str, port: u16, slot: i32, timeout: i32)
-    -> std.os.Fd from {} needs { std.sys.Dns, std.sys.Net, Native } fails { std.sys.IoError } {
+    -> std.os.Fd from {} needs { std.sys.Dns, std.sys.Net, Native, std.sys.Clock } fails { std.sys.IoError } {
     let fd=dial_tcp(host,port,400,true)?
     errdefer { let _=try std.sys.Net.close(move fd) }
     let raw=fd.borrow().raw_fd()
@@ -100,15 +100,15 @@ fn backend_loss(reply: RelayReply) -> RelayExit {
 // Send FIN before closing a rejected upload. Closing with unread input
 // can reset TCP and discard the error in a forwarding proxy. Bound both
 // time and bytes, even if the client keeps writing after the 503.
-fn finish_rejection(client: std.os.Fd) needs { Native, std.sys.Net } {
+fn finish_rejection(client: std.os.Fd) needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
     std.sys.Net.shutdown_write(client) ?? { return }
     std.sys.Net.set_nonblocking(client,true) ?? { return }
-    let deadline=Native.millis()+50
+    let deadline=millis()+50
     let remaining=1048576u64
     let buf=std.bytes.Bytes.new()
     while remaining>0 {
-        let now=Native.millis()
-        if now>=deadline || Native.readable(client.borrow().raw_fd(),(deadline-now).to_i32())<=0 { return }
+        let now=millis()
+        if now>=deadline || readable(client.borrow().raw_fd(),(deadline-now).to_i32())<=0 { return }
         buf.clear()
         let n=std.sys.Net.recv_upto(client,mut buf,std.num.min(remaining,16384)) ?? 0
         if n==0 { return }
