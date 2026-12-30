@@ -1,0 +1,73 @@
+namespace kooler
+
+// Replay may be a few entries behind. Look up recent committed parts
+// without blocking the coordinator or walking an entire checkpoint.
+fn recent_parts(folder: str) -> Map<str,str> needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let paths=Map.new<str,str>()
+    let first=if state.commit>8 { state.commit-8 } else { 0u64 }
+    for index in std.num.max(first,state.base)+1..state.commit+1 {
+        let entry=log_entry(state,index)?
+        for i in 0..entry.files.len() {
+            let file=entry.files[i]
+            if file.name.starts_with("$folder/") && !file.removed {
+                paths.insert(file.name.clone(),"${log_dir(state,index)}/$i")
+            }
+        }
+    }
+    paths
+}
+
+// Recreate the exact stored generation from pinned local parts. The
+// authenticated header carries the original salt. For encrypted files
+// only use authenticated parts matching the leader's plaintext digests.
+fn compose_stage(path: str, file: LogFile, recipe: str, header: [u8]) -> bool
+    needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !file.name.ends_with(".obj") || header.len!=16384 { return false }
+    if Native.encrypted()==1 {
+        if header[0]!=33 || !valid_header(header) { return false }
+    } else if header[0]==33 { return false }
+    let rows=recipe.split("\n")
+    if rows.len()<3 || rows.len()>10002 || !valid_seed(rows[0]) { return false }
+    let folder=rows[1]
+    let parts=folder.split("/")
+    if parts.len()!=2 || !valid_bucket(parts[0]) || !file.name.starts_with("${parts[0]}/") ||
+        parts[1].len()!=55 || !parts[1].starts_with("upload-") ||
+        (try std.enc.hex_decode_vec(parts[1][7..55])).is_err() { return false }
+    let recent=recent_parts(folder)?
+    let fd=std.sys.Fs.open(path,.ReadWriteCreateNew)?
+    defer close_file(move fd)
+    std.sys.Fs.write_all(fd,header)?
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    let unused=PayloadHash {}
+    let index=""
+    let previous=0u64
+    let total=0u64
+    for i in 2..rows.len() {
+        let pair=rows[i].split(":")
+        if pair.len()!=2 || !valid_seed(pair[1]) { return false }
+        let n=std.num.parse_u64(pair[0]) ?? 0
+        if n<=previous || n>10000 { return false }
+        previous=n
+        let name="$folder/$n"
+        let src=recent.get(name) ?? "/data/.work/$name"
+        let input=std.sys.Fs.open(src,.ReadNonBlockNoFollow)?
+        defer close_file(move input)
+        let part=metadata_fd(input,src)?
+        if part.sha256!=pair[1] || part.encrypted!=(Native.encrypted()==1) ||
+            part.size>file.size-total || part.index_size!=0 { return false }
+        total+=part.size
+        append_pinned(input,src,fd,mut writer,16384,part.size,part.sha256,mut unused,false)?
+        if !index.is_empty() { index.push("\n") }
+        index.push("${part.size}:${part.sum_algorithm}:${part.sum_value}:${part.etag.replace("\"","")}")
+    }
+    if std.enc.hex_32(std.crypto.sha256(index))!=rows[0] { return false }
+    write_payload(fd,mut writer,index)?
+    emit_record(fd,mut writer)?
+    if std.sys.Fs.size(fd)?!=file.size || chunk_manifest(fd,file.name,file.size)?!=file.chunks { return false }
+    std.sys.Fs.sync(fd,.Stable)?
+    true
+}

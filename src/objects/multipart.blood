@@ -206,7 +206,7 @@ fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs
 }
 
 fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, mut transfer: Transfer, q: Map<str,str>) -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, _)) = (try records(req.body_bytes(), "CompleteMultipartUpload", "Part")).ok()
         else { return error_response(400, "MalformedXML") }
     let numbers = Vec.new<u64>()
@@ -247,12 +247,15 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     defer clear_pending(mut writer)
     let whole = PayloadHash { algorithm:if composite { "" } else { algorithm.clone() } }
     let index = ""
+    let reuse=Native.member()!=0 && total>=4194304 && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1")
+    let recipe=if reuse { "$bucket/${leaf(folder)}" } else { "" }
     for n in numbers {
         let path = "$folder/$n"
         let part = metadata(path)?
         let length = std.sys.Fs.stat(path)?.len - overhead(part)
         if length < part.size { return error_response(500, "InternalError") }
         append_hashed(path,body,mut writer,length-part.size,part.size,part.sha256,mut whole)?
+        if reuse { recipe.push("\n$n:${part.sha256}") }
         if !index.is_empty() { index.push("\n") }
         index.push("${part.size}:${part.sum_algorithm}:${part.sum_value}:${part.etag.replace("\"","")}")
     }
@@ -279,6 +282,7 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     if !valid_completion(req,q,meta) { return error_response(400,"BadDigest") }
     let result = publish(transfer.stage, object_path(dir, info.key), meta)?
     if result.status != 200 { return result }
+    if reuse { transfer.assembly="${meta.index_sha256}\n$recipe" }
     created_notice(mut transfer,"CompleteMultipartUpload",meta,result)
     std.sys.Fs.remove_tree(folder)?
     changed(folder)?

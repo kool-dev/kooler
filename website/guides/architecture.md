@@ -187,8 +187,25 @@ damaged chunks. The follower checks the final manifest, syncs the file
 and seals the entry before acknowledging it. The same majority must
 store every file in the entry. Checkpoints retain the manifests alongside
 the complete files. A retry can reuse one interrupted file per voter.
-Transfer still runs inside the coordinator. The [roadmap](ROADMAP.md#large-object-replication-proposal)
-tracks concurrent staging and multipart chunk reuse.
+
+On `main`, the S3 worker sends the current large file to two dedicated
+[receiver processes](src/cluster/chunk_worker.blood) over mutual TLS on
+port 9003. Each follower verifies and syncs a private file. Raft can send
+heartbeats throughout staging. Only the matching Raft append moves the
+file into the log. Staging alone gives the leader no votes. A returning
+voter can catch up through a temporary sender for committed log entries.
+Snapshots, extra large files in a single entry and staging misses can
+still transfer through the coordinator.
+
+For [multipart completion](src/cluster/part_reuse.blood), the leader sends
+the stored header, upload directory, ordered part numbers and SHA-256
+digests. Each follower opens its own immutable parts, regenerates the
+part index, and verifies both the index and the full stored manifest.
+It can use recent committed log entries while local replay catches up.
+The result is a complete independent file, so deleting upload parts
+cannot invalidate a completed object. The publication lock still covers
+assembly and transfer. The [roadmap](ROADMAP.md#large-object-replication-proposal)
+tracks staging during upload.
 
 On `main`, a candidate asks the voter that granted its pre-vote for the
 first binding vote. This avoids a second wait on a paused leader while the

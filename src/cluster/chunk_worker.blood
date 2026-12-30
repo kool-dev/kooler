@@ -1,0 +1,161 @@
+namespace kooler
+
+// Staging is a cache, never a vote. A failed push leaves normal Raft
+// replication responsible for obtaining and verifying the missing bytes.
+fn stage_peers(file: LogFile, assembly: str)
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.tasks.Tasks } {
+    let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
+    let member=std.sys.Env.var("HOSTNAME") ?? ""
+    let peers=Vec.new<str>()
+    for i in 0..3 {
+        if member!="$group-$i" { peers.push("$group-$i.$group-headless") }
+    }
+    if peers.len()!=2 { return }
+    scope {
+        let path="/data/.work/${file.name}"
+        let task=fork { push_stage(peers[0],file,path,assembly,1) ?? false }
+        let _=push_stage(peers[1],file,path,assembly,2) ?? false
+        let _=std.tasks.Task.join_ok(move task)
+    }
+}
+
+fn push_stage(host: str, file: LogFile, path: str, assembly: str, slot: i32) -> bool
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns }
+    fails { std.sys.IoError } {
+    let peer=open_channel(host,9003,slot,15000)?
+    defer close_channel(move peer,slot)
+    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer close_file(move fd)
+    if !send_message(slot,std.json.encode(file)) { return false }
+    if !send_message(slot,"${assembly.len()}") { return false }
+    if !assembly.is_empty() && (!channel_send(slot,assembly) || !send_log_file(slot,fd,16384)) { return false }
+    if !send_chunks(slot,fd,file.size,true)? { return false }
+    message(slot)=="verified"
+}
+
+// A returning peer missed the S3 worker's push. One short-lived sender
+// per peer can retry a committed delta while the majority stays responsive.
+// If compaction wins the race, the coordinator selects a fresh plan.
+fn restage_delta() needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Env }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir=root()
+    if !dir.starts_with("/data/.raft/e") || epoch()<1 || epoch()>3 { fail std.Malformed { at:0 } }
+    let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
+    let entry=std.json.decode<LogEntry>(std.sys.Fs.read_text("$dir/entry")?)?
+    for i in 0..entry.files.len() {
+        let file=entry.files[i]
+        if file.chunks.is_empty() { continue }
+        let _=push_stage("$group-${epoch()-1}.$group-headless",file,"$dir/$i","",1) ?? false
+        return
+    }
+}
+
+fn staging_delta(mut voter: Voter, id: u64, plan: Replication) -> bool needs { Native } {
+    if voter.senders[id]>0 {
+        if Native.alive(voter.senders[id])==1 { return true }
+        Native.reap(voter.senders[id])
+        voter.senders[id]=0
+        // Retry the actual append even if the worker failed. The receiver
+        // requests the ordinary stream if the slot is absent or outdated.
+        return false
+    }
+    if !voter.offload || voter.backend<=0 || plan.req.op!="append" || plan.req.index>voter.disk.commit {
+        return false
+    }
+    for file in plan.entry.files {
+        if !file.chunks.is_empty() {
+            voter.senders[id]=Native.child("restage",plan.dir,id+1)
+            return voter.senders[id]>0
+        }
+    }
+    false
+}
+
+fn stop_senders(mut voter: Voter) needs { Native } {
+    for id in 0..3 {
+        if voter.senders[id]>0 { Native.reap(voter.senders[id]); voter.senders[id]=0 }
+    }
+}
+
+fn clear_transfer() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let lock=std.sys.Fs.open("/data/.raft/transfer-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)).is_err() { return }
+    std.sys.Fs.remove_tree("/data/.raft/staged")?
+    if std.sys.Fs.exists("/data/.raft/incoming")? { std.sys.Fs.remove("/data/.raft/incoming")? }
+}
+
+// The coordinator holds transfer-lock through the rename. A staged file
+// has already passed the manifest check and fd sync. seal_entry makes
+// its new directory entry durable before the coordinator replies.
+fn take_staged(file: LogFile, target: str) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    if !valid_seed(file.chunks) { return false }
+    let path="/data/.raft/staged/${file.chunks}"
+    if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len!=file.size { return false }
+    std.sys.Fs.rename(path,target)?
+    sync_dir("/data/.raft/staged")?
+    true
+}
+
+fn accept_stage(profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let file=std.json.decode<LogFile>(message(0))?
+    if file.removed || !safe_file(file.name) || !valid_seed(file.chunks) || file.size<4194304 { return false }
+    let length=std.num.parse_u64(message(0)) ?? std.u64.MAX
+    if length>720000 { return false }
+    let lock=std.sys.Fs.open("/data/.raft/transfer-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    let dir="/data/.raft/staged"
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.make_dir_all(dir)?
+    let path="/data/.raft/incoming"
+    let extra=0u64
+    if length>0 {
+        let recipe=std.bytes.Bytes.with_capacity(length)
+        recipe.resize(length,0)
+        let header: [u8;16384]=[0;16384]
+        if !channel_exact(0,mut recipe.slice_mut(0,length)) || !channel_exact(0,mut header) { return false }
+        extra=16384+length
+        let text=std.text.from_utf8_slice(recipe.view_of())?
+        let built=compose_stage("$dir/build",file,text,header) ?? false
+        if built {
+            std.sys.Fs.rename("$dir/build","$dir/${file.chunks}")?
+            if profile { std.sys.Stdio.eprintln("ha_ms stage bytes=$extra reused=${file.size}") }
+            return send_message(0,"staged")
+        }
+        if std.sys.Fs.exists("$dir/build")? { std.sys.Fs.remove("$dir/build")? }
+    }
+    if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.len>file.size { std.sys.Fs.remove(path)? }
+    let fd=std.sys.Fs.open(path,.ReadWriteCreateNoFollow)?
+    defer close_file(move fd)
+    let reused=0u64
+    if !receive_chunks(fd,file,mut reused)? { return false }
+    std.sys.Fs.sync(fd,.Stable)?
+    std.sys.Fs.rename(path,"$dir/${file.chunks}")?
+    sync_dir("/data/.raft")?
+    if profile { std.sys.Stdio.eprintln("ha_ms stage bytes=${file.size-reused+extra} reused=$reused") }
+    true
+}
+
+fn chunk_worker() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let profile=std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
+    let id: [u8;32]=[0;32]
+    if Native.crypto_init(mut id)<0 { fail std.sys.io(.Invalid,"chunk worker storage key") }
+    let listener=http.listen_on(http.ANY_ADDR,9003)?
+    defer { let _=try std.sys.Net.close(move listener) }
+    Native.signals()
+    while Native.stopping()==0 {
+        if Native.readable(listener.borrow().raw_fd(),200)<=0 { continue }
+        let .Some(peer)=(try std.sys.Net.accept(listener)).ok() else { continue }
+        defer { let _=try std.sys.Net.close(move peer) }
+        let raw=peer.borrow().raw_fd()
+        if Native.timeout(raw,1500)!=1 || Native.handshake(raw,0)!=1 { continue }
+        defer Native.hangup(0)
+        if Native.timeout(raw,15000)==1 && (accept_stage(profile) ?? false) {
+            let _=send_message(0,"verified")
+        }
+    }
+}

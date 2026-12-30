@@ -1,6 +1,6 @@
 namespace kooler
 
-fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns }
+fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let base = root()
     let endpoint = site_endpoint()?
@@ -72,7 +72,7 @@ fn start_workers(count:i32, listener:std.os.Fd, grace:i32) -> i32
 }
 
 fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
-    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns } {
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.tasks.Tasks } {
     let stage = "${root()}/.staging/$id.partial"
     let interval = if id==0 && Native.member()!=0 {
         std.num.parse_u64(std.sys.Env.var("KOOLER_HA_EXPIRY_SECONDS") ?? "0") ?? 0
@@ -309,7 +309,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
 }
 
 priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut keep: bool, last: bool, reserve: u64, endpoint: SiteEndpoint)
-    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns }
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let conn = http.Conn.open(http.Config {}, 0)
     std.mem.swap(mut conn.rx, mut pending)
@@ -503,7 +503,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     } else { handle(req, bucket, headers, params, mut transfer) }
     let handled = if profile { Native.millis() } else { 0u64 }
     if cluster_write {
-        if reply.status>=500 || !publish_changes() {
+        if reply.status>=500 || !publish_changes(transfer.assembly) {
             let _ = barrier("abort")
             return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
         }

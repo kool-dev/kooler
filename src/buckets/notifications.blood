@@ -137,7 +137,7 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
 }
 
 fn deliver_notifications(event: LogEvent, notices: Vec<Notice>, stage: str, reserve: u64) -> bool
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path="${root()}/${event.bucket}/.notification"
     let rule=std.json.decode<Subscription>(std.sys.Fs.read_text(path)?)?

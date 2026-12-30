@@ -41,6 +41,7 @@ shareable extern service Native {
 }
 
 struct Transfer {
+    assembly: str = ""
     notify: bool = false
     notices: Vec<Notice> = []
     access: str = ""
@@ -228,6 +229,11 @@ fn append_hashed(src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u6
     needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
     defer close_file(move input)
+    append_pinned(input,src,dest,mut writer,start,length,expected,mut whole,collect)?
+}
+
+fn append_pinned(input: std.os.Fd, src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64, length: u64, expected: str, mut whole: PayloadHash, collect: bool)
+    needs { std.sys.Fs, Native } fails { std.sys.IoError } {
     let block = std.bytes.Bytes.with_capacity(262144)
     let sent = 0u64
     let digest = std.crypto.Sha256.new()

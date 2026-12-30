@@ -17,6 +17,8 @@ struct Voter {
     retry_build: u64 = 0
     next_replay: u64 = 0
     profile: bool = false
+    offload: bool = false
+    senders: Vec<i32> = [0,0,0]
 }
 
 @derive(std.Json)
@@ -30,6 +32,7 @@ struct Rpc {
     epoch: u64 = 0
     commit: u64 = 0
     count: u64 = 0
+    stage_v1: bool = false
 }
 
 @derive(std.Json, Copy)
@@ -51,6 +54,7 @@ fn reset_timer(mut voter: Voter) needs { Native, std.sys.Random } fails { std.sy
 fn follow(mut voter: Voter, term: u64, leader: u64) needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
     if voter.backend > 0 {
+        stop_senders(mut voter)
         Native.reap(voter.backend)
         voter.backend = 0
     }
@@ -109,6 +113,20 @@ fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native,
             let start = if profile { Native.millis() } else { 0u64 }
             let target="/data/.raft/tmp/$i"
             let chunked=!file.chunks.is_empty()
+            let guard: Option<std.os.Fd>=if chunked {
+                let lock=std.sys.Fs.open("/data/.raft/transfer-lock",.ReadWriteCreateNoFollow)?
+                if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)).is_err() {
+                    close_file(move lock)
+                    return false
+                }
+                .Some(move lock)
+            } else { .None }
+            defer { match move guard { .Some(lock)=>close_file(move lock), .None=>() } }
+            if chunked && req.stage_v1 && take_staged(file,target)? {
+                if !send_message(0,"staged") { return false }
+                entry.files.push(file.clone())
+                continue
+            }
             let path=if chunked { "/data/.raft/incoming" } else { target.clone() }
             if chunked && std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.len>file.size {
                 std.sys.Fs.remove(path)?
@@ -244,7 +262,7 @@ fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Ans
             let fd = std.sys.Fs.open("$dir/$i",.ReadNonBlockNoFollow)?
             defer close_file(move fd)
             if !file.chunks.is_empty() {
-                if !send_chunks(slot,fd,file.size)? { return no }
+                if !send_chunks(slot,fd,file.size,req.stage_v1)? { return no }
             } else if !send_log_file(slot,fd,file.size) { return no }
         }
     }
@@ -268,7 +286,7 @@ fn prepare_replication(voter: Voter, at: u64) -> Replication needs { std.sys.Fs 
     let req = Rpc { op: if snapshot { "snapshot" } else if beat { "beat" } else { "append" },
         generation:voter.disk.generation.clone(),
         term: voter.disk.term,id: voter.id,index,previous: log_term(voter.disk,prev)?,
-        epoch: entry.epoch,commit: voter.disk.commit,count: entry.files.len() }
+        epoch: entry.epoch,commit: voter.disk.commit,count: entry.files.len(),stage_v1:true }
     let dir = if beat { "" } else { log_dir(voter.disk,index) }
     Replication { req,dir,entry,profile:voter.profile }
 }
@@ -314,6 +332,7 @@ fn push_log(mut voter: Voter, id: u64) -> bool needs { Native, std.sys.Fs, std.s
     // Bound catch-up per pass so a returning follower cannot monopolize the leader.
     for _ in 0..8 {
         let plan = prepare_replication(voter,voter.next[id])?
+        if staging_delta(mut voter,id,plan) { return false }
         let reply = send_replication(voter.hosts[id],plan,1)?
         if reply.term > voter.disk.term {
             follow(mut voter,reply.term,3)?
@@ -358,6 +377,7 @@ fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio,
     let at = voter.next[a]
     let now = Native.millis()
     if at==voter.next[b] && at>=voter.disk.last && at>voter.disk.base &&
+        (!voter.offload || at>voter.disk.commit) &&
         voter.retry[a]<=now && voter.retry[b]<=now {
         // Both tasks borrow the same immutable log generation. Only the
         // coordinator advances cursors, compacts or changes terms after join.

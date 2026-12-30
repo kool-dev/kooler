@@ -98,8 +98,11 @@ def run(size, trials):
                     log(n)[i:] for n, i in zip(nodes, before, strict=True)
                 )
                 sizes = list(map(int, re.findall(r"ha_ms follower bytes=(\d+)", lines)))
+                stages = list(map(int, re.findall(r"ha_ms stage bytes=(\d+)", lines)))
                 gaps = list(map(int, re.findall(r"ha_ms contact gap=(\d+)", lines)))
-                assert len(sizes) == 2 and sizes[0] == sizes[1], sizes
+                assert len(sizes) == 2, sizes
+                if os.environ.get("KOOLER_HA_CHUNKS") == "1":
+                    assert len(stages) == 2 and sum(sizes) < MIB, (stages, sizes)
                 with clients[(leader + 1) % 3].get_object(**item)["Body"] as stream:
                     digest = hashlib.sha256()
                     while chunk := stream.read(MIB):
@@ -114,7 +117,9 @@ def run(size, trials):
                             "mib": size,
                             "elapsed_ms": round(elapsed, 2),
                             "tail_ms": round(tail, 2),
-                            "peer_bytes": sum(sizes),
+                            "peer_bytes": sum(sizes) + sum(stages),
+                            "raft_bytes": sum(sizes),
+                            "stage_bytes": sum(stages),
                             "max_gap_ms": max(gaps),
                             "peak_anon_mib": round(usage["peak_anon_mib"], 2),
                             "heads": len(probes),

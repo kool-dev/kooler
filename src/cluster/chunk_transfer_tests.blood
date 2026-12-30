@@ -29,3 +29,31 @@ test "legacy log descriptors and replies do not negotiate resumable transfers" {
     let answer=std.json.decode<Answer>("{\"term\":2,\"want\":3}")?
     assert file.chunks.is_empty() && !answer.chunk_v1
 }
+
+test "multipart stage checks pinned parts, regenerated index and final manifest" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, Native } {
+        let folder="bucket/upload-${std.text.repeat("a",48)}"
+        std.sys.Fs.make_dir_all("/data/.work/$folder")?
+        std.sys.Fs.make_dir_all("/data/.raft")?
+        std.sys.write_text("/data/.raft/state",std.json.encode(HardState { member:"test",term:1 }))?
+        let digest=std.enc.hex_32(std.crypto.sha256("abc"))
+        let tag="900150983cd24fb0d6963f7d28e17f72"
+        let part=Metadata { key:"key",size:3,etag:"\"$tag\"",sha256:digest.clone(),media:"",modified:"",headers:Map.new<str,str>() }
+        let json=std.json.encode(part)
+        let header=std.text.repeat(" ",16384)
+        std.sys.write_text("/data/.work/$folder/7","$json\n${std.text.repeat(" ",16383-json.len())}abc")?
+        let index="3:::$tag"
+        let expected="${header}abc$index"
+        let hash=manifest_start("bucket/key.obj",expected.len())
+        hash.update(std.enc.hex_32(std.crypto.sha256(expected)))
+        let file=LogFile { name:"bucket/key.obj",size:expected.len(),chunks:std.enc.hex_32(hash.finish()) }
+        let recipe="${std.enc.hex_32(std.crypto.sha256(index))}\n$folder\n7:$digest"
+        assert compose_stage("/data/ok",file,recipe,header)?
+        assert std.sys.Fs.read_text("/data/ok")?==expected
+        assert !compose_stage("/data/stale",file,recipe.replace(digest,std.text.repeat("0",64)),header)?
+        assert !compose_stage("/data/order",file,"$recipe\n7:$digest",header)?
+        assert !compose_stage("/data/index",file,"$digest\n$folder\n7:$digest",header)?
+        file.chunks=digest
+        assert !compose_stage("/data/wrong",file,recipe,header)?
+    }
+}

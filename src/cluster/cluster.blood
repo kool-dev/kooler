@@ -64,7 +64,7 @@ fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.T
     }
     if voter.backend == 0 {
         if !catch_up(mut voter)? { return }
-        if std.sys.Fs.exists("/data/.raft/incoming")? { std.sys.Fs.remove("/data/.raft/incoming")? }
+        clear_transfer()?
         // A former writer must validate the on-disk prefix under the owner lock.
         voter.applied = 0
         voter.backend = Native.child("member","/data/.work",voter.disk.term)
@@ -214,7 +214,16 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
     let disk = open_voter(member,id)?
     sweep_log(disk)?
-    let voter = Voter { id, hosts, disk, profile:std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1") }
+    // A crash invalidates any in-memory assurance about a verified slot.
+    std.sys.Fs.remove_tree("/data/.raft/staged")?
+    let chunks=if std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1") {
+        let pid=Native.child("chunks","/data",0)
+        if pid<=0 { fail std.sys.io(.Invalid,"chunk worker") }
+        pid
+    } else { 0 }
+    defer Native.reap(chunks)
+    let voter = Voter { id, hosts, disk, profile:std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1"),offload:chunks>0 }
+    defer { stop_senders(mut voter) }
     reset_timer(mut voter)?
     std.sys.write_text("/data/.raft/route","")?
     let listener = http.listen_on(http.ANY_ADDR,9001)?
@@ -226,6 +235,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     defer { Native.reap(voter.builder) }
     while Native.stopping()==0 {
         if Native.alive(router)!=1 { fail std.sys.io(.Invalid,"gateway stopped") }
+        if chunks>0 && Native.alive(chunks)!=1 { fail std.sys.io(.Invalid,"chunk worker stopped") }
         tick(mut voter)?
         if Native.readable(listener.borrow().raw_fd(),40)<=0 { continue }
         let .Some(conn) = (try std.sys.Net.accept(listener)).ok() else { continue }

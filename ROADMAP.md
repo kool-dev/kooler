@@ -6,8 +6,8 @@ of cluster services. Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
 requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
-**Next:** move large transfers off the Raft coordinator, test prolonged
-partitions and qualify recovery on deployment storage.
+**Next:** reduce the time large writes hold the publication lock, test
+prolonged partitions and qualify recovery on deployment storage.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -354,10 +354,10 @@ the file. [Hard links](src/cluster/cluster_store.blood) avoid a second local pay
 copy, and [bounded buffers](src/cluster/peer_stream.blood) keep memory use independent
 of object size. Recovery can replay complete files from the log.
 
-The tradeoff is that [Raft](src/cluster/raft.blood) handles file transfers while
+By default [Raft](src/cluster/raft.blood) handles file transfers while
 other requests wait. The default transfer restarts at byte zero.
-[Multipart completion](src/objects/multipart.blood) also assembles a new object and
-replicates the bytes that voters already stored as parts.
+On `main`, [dedicated workers](OPERATIONS.md#resumable-ha-transfers)
+can stage a large file and reuse multipart data on each voter.
 
 - [x] [Measure large PUTs and multipart completion](benchmarks/ha-writes.md#resumable-transfers).
   Record file bytes sent, response delay, peak memory, gaps between
@@ -367,7 +367,12 @@ replicates the bytes that voters already stored as parts.
   repaired a corrupt chunk. All three manifests matched, checkpoint 129
   retained the manifest and the object survived two leader failures,
   including one during an uncommitted overwrite.
-- [ ] Prototype a separate transfer path in Blood. Stream immutable chunks
+- [x] Move the primary large file and committed delta retries to
+  [Blood transfer workers](src/cluster/chunk_worker.blood). The
+  [128 MiB comparison](benchmarks/ha-writes.md#transfer-workers) recorded
+  zero file bytes on the coordinator for healthy PUTs and completions.
+  Snapshots, extra files and fallback streams still use the coordinator.
+- [ ] Stream immutable chunks
   to followers during upload, with bounded queues and backpressure. After
   a disconnect, verify saved chunks and resend only missing or damaged
   chunks. Keep staged bytes private until the request passes all checks.
@@ -376,9 +381,13 @@ replicates the bytes that voters already stored as parts.
   they acknowledge the entry. Bind chunk order, lengths, checksums and
   encryption metadata to the object version. Return success only after
   commit. A new leader must have the committed bytes before serving.
-- [ ] Complete multipart uploads by referencing the selected part chunks.
-  Preserve ETags, checksums, ranges and `GetPart` results. Test retries,
-  part replacement and aborts racing with completion.
+- [x] Assemble multipart objects from selected local parts on followers.
+  Completion traffic fell from 268,469,134 to 34,114 file and recipe bytes.
+  The encrypted recovery test checked part replacement, retries, ETags,
+  checksums, ranges and `GetPart` after leader loss. A concurrent abort
+  and completion produced one winner whose result survived failover.
+- [ ] Reduce staging memory and
+  publication latency. Move snapshot and multi-file transfers off Raft.
 - [ ] Keep referenced chunks through compaction, backup, restore and voter
   replacement. Reclaim abandoned uploads without deleting bytes needed by
   versions, in-flight reads, pending entries or pinned backups.

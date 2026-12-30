@@ -1,4 +1,7 @@
 {{- $ha := eq .Values.mode "ha" }}
+{{- if and (not $ha) .Values.haChunks }}
+{{- fail "haChunks requires mode ha" }}
+{{- end }}
 {{- if and (not $ha) .Values.haExpirySeconds }}
 {{- fail "haExpirySeconds requires mode ha" }}
 {{- end }}
@@ -35,6 +38,9 @@ spec:
   ports:
     - {name: raft, port: 9001, targetPort: raft}
     - {name: forward, port: 9002, targetPort: forward}
+    {{- if .Values.haChunks }}
+    - {name: chunks, port: 9003, targetPort: chunks}
+    {{- end }}
 ---
 {{- end }}
 {{- if eq .Values.storageMode "replicated" }}
@@ -150,6 +156,9 @@ spec:
             {{- if $ha }}
             - name: KOOLER_HA_EXPIRY_SECONDS
               value: {{ $.Values.haExpirySeconds | default 0 | quote }}
+            {{- if $.Values.haChunks }}
+            - {name: KOOLER_HA_CHUNKS, value: "1"}
+            {{- end }}
             - name: KOOLER_GROUP
               value: {{ $.Release.Name | quote }}
             - name: KOOLER_BOOTSTRAP
@@ -198,6 +207,9 @@ spec:
             {{- if $ha }}
             - {name: raft, containerPort: 9001}
             - {name: forward, containerPort: 9002}
+            {{- if $.Values.haChunks }}
+            - {name: chunks, containerPort: 9003}
+            {{- end }}
             {{- end }}
           startupProbe:
             tcpSocket:

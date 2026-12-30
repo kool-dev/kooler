@@ -34,6 +34,10 @@ def render(*args, version="1.32.0", reject=False, ha=False):
             if obj["kind"] == "Service"
         }
         headless = services[workload["serviceName"]]
+        assert any(p["port"] == 9003 for p in headless["ports"]) == (
+            "haChunks=true" in args
+        )
+        assert all(p["port"] != 9003 for p in services["storage"]["ports"])
         assert headless["clusterIP"] == "None" and headless["publishNotReadyAddresses"]
         assert workload["podManagementPolicy"] == "Parallel"
         assert docs["PodDisruptionBudget"]["minAvailable"] == 2
@@ -78,6 +82,10 @@ assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "0"} in containers[0]["env"
 _, _, enabled = render(*ha_args, "--set", "haExpirySeconds=900", ha=True)
 assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "900"} in enabled[0]["env"]
 render("--set", "haExpirySeconds=1", reject=True)
+render("--set", "haChunks=true", reject=True)
+_, _, staged = render(*ha_args, "--set", "haChunks=true", ha=True)
+assert {"name": "KOOLER_HA_CHUNKS", "value": "1"} in staged[0]["env"]
+assert {"name": "chunks", "containerPort": 9003} in staged[0]["ports"]
 render(*ha_args, "--set", "haExpirySeconds=86401", reject=True)
 assert docs["StatefulSet"]["template"]["spec"]["affinity"]["podAntiAffinity"]
 plan = "replacement=2-" + "a" * 32 + ":initial"

@@ -26,6 +26,8 @@ replication: false
 maintenance: false
 # Opt in only after reviewing existing expiration rules. Zero disables HA scans.
 haExpirySeconds: 0
+# Requires compatible voters and private TCP 9003 between them.
+haChunks: false
 resources:
   requests:
     cpu: 100m

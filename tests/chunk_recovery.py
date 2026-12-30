@@ -3,12 +3,16 @@
 import hashlib
 import json
 import os
+import re
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 from benchmark import BUCKET, MIB, deployment, docker, ready
+from botocore.exceptions import ClientError
+from get_part_test import check
 from large_ha_bench import log
 from recovery_bench import seed
 
@@ -30,6 +34,72 @@ def manifest(path, name):
         while chunk := stream.read(4 * MIB):
             root.update(hashlib.sha256(chunk).hexdigest().encode())
     return root.hexdigest()
+
+
+def complete(client, followers):
+    item = {"Bucket": BUCKET, "Key": "assembled"}
+    upload = dict(
+        **item,
+        UploadId=client.create_multipart_upload(**item, ChecksumAlgorithm="SHA256")[
+            "UploadId"
+        ],
+    )
+    client.upload_part(
+        **upload, PartNumber=1, Body=b"obsolete", ChecksumAlgorithm="SHA256"
+    )
+    blocks = [os.urandom(5 * MIB + 7), os.urandom(4 * MIB + 1)]
+    parts = []
+    for number, block in enumerate(blocks, 1):
+        part = client.upload_part(
+            **upload, PartNumber=number, Body=block, ChecksumAlgorithm="SHA256"
+        )
+        parts.append(
+            {
+                "PartNumber": number,
+                "ETag": part["ETag"],
+                "ChecksumSHA256": part["ChecksumSHA256"],
+            }
+        )
+    before = [len(log(node)) for node in followers]
+    request = dict(**upload, MultipartUpload={"Parts": parts})
+    done = client.complete_multipart_upload(**request)
+    sent = 0
+    for node, start in zip(followers, before, strict=True):
+        lines = log(node)[start:]
+        stages = re.findall(r"ha_ms stage bytes=(\d+)", lines)
+        assert len(stages) == 1 and int(stages[0]) < 20000, lines
+        assert "ha_ms follower bytes=" in lines
+        sent += int(stages[0])
+    assert client.complete_multipart_upload(**request)["ETag"] == done["ETag"]
+    print(
+        f"Encrypted completion reused both parts on both followers: {sent} stage bytes"
+    )
+    return upload, blocks, parts, done["ETag"]
+
+
+def abort_race(client, block):
+    item = {"Bucket": BUCKET, "Key": "race"}
+    upload = dict(**item, UploadId=client.create_multipart_upload(**item)["UploadId"])
+    part = client.upload_part(**upload, PartNumber=1, Body=block)
+    start = Barrier(2, timeout=10)
+
+    def attempt(call, **kwargs):
+        start.wait()
+        try:
+            call(**upload, **kwargs)
+            return True
+        except ClientError as exc:
+            assert exc.response["Error"]["Code"] == "NoSuchUpload", exc
+            return False
+
+    with ThreadPoolExecutor(2) as pool:
+        abort = pool.submit(attempt, client.abort_multipart_upload)
+        done = attempt(
+            client.complete_multipart_upload,
+            MultipartUpload={"Parts": [{"ETag": part["ETag"], "PartNumber": 1}]},
+        )
+        assert done != abort.result()
+    return done
 
 
 def main(root):
@@ -64,7 +134,7 @@ def main(root):
             lambda: json.loads((raft[lag] / "state").read_text())["commit"] >= index
         )
         reused = (saved // (4 * MIB) - 1) * 4 * MIB
-        assert f"ha_ms chunks reused={reused}\n" in log(nodes[lag])
+        assert re.search(rf"ha_ms stage bytes=\d+ reused={reused}\n", log(nodes[lag]))
         assert not partial.exists()
         roots = set()
         for directory in raft:
@@ -78,10 +148,14 @@ def main(root):
             else:
                 raise AssertionError(files)
         assert len(roots) == 1
+        original = next(iter(roots))
         print(
             f"Commit {index}: saved {saved}, reused {reused}, repaired damaged chunk; three matching manifests"
         )
         clients, _ = connect()  # Docker may reassign the restarted voter's port.
+        upload, blocks, parts, tag = complete(
+            clients[leader], [nodes[lag], nodes[other]]
+        )
         for n in range(128):
             clients[leader].put_object(
                 Bucket=BUCKET, Key="padding", Body=str(n).encode()
@@ -90,12 +164,30 @@ def main(root):
         assert state["base"] >= index
         checkpoint = raft[leader] / f"s{state['base']}"
         files = json.loads((checkpoint / "entry").read_text())["files"]
-        assert [f["chunks"] for f in files if f.get("chunks")] == list(roots)
+        roots = {f["chunks"] for f in files if f.get("chunks")}
+        assert original in roots and len(roots) == 2
         print(f"Checkpoint {state['base']} preserved the manifest")
+        completed = abort_race(clients[leader], blocks[0])
         docker("kill", nodes[leader])
         successor = int(ready(clients[other].meta.endpoint_url).split("-")[-1])
         assert successor != leader
+        try:
+            result = clients[lag].get_object(Bucket=BUCKET, Key="race")
+            assert completed and result["Body"].read() == blocks[0]
+        except ClientError as exc:
+            assert not completed and exc.response["Error"]["Code"] == "NoSuchKey"
+        print("Abort and completion race: sole winner verified after leader loss")
         assert clients[lag].get_object(**item)["Body"].read() == body
+        for number, part in enumerate(parts, 1):
+            read = check(
+                clients[lag],
+                upload,
+                number,
+                part["ETag"],
+                blocks[number - 1],
+                "COMPLETED",
+            )
+            assert read["ChecksumSHA256"] == part["ChecksumSHA256"]
         print("Leader lost: encrypted payload verified through recovered voter")
         survivor = other if successor == lag else lag
         partial = raft[survivor] / "incoming"
@@ -108,6 +200,8 @@ def main(root):
         docker("start", nodes[leader])
         ready(clients[survivor].meta.endpoint_url)
         assert clients[survivor].get_object(**item)["Body"].read() == body
+        result = clients[survivor].get_object(Bucket=BUCKET, Key=upload["Key"])
+        assert result["ETag"] == tag and result["Body"].read() == b"".join(blocks)
         print("Leader lost during overwrite: previous committed payload survived")
 
 

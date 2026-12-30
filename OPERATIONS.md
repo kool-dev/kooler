@@ -659,22 +659,28 @@ aws s3api delete-bucket-metrics-configuration --bucket example --id images
 ## Resumable HA transfers
 
 On `main`, upgrade all three voters before setting `KOOLER_HA_CHUNKS=1`
-on each. Leave it unset for the default whole-file transfer. The setting
+on each. In Helm, set `haChunks: true`. Allow TCP 9003 only between
+voters. Each voter starts a transfer worker that uses the peer certificate
+and mutual TLS. Leave the option unset for the default whole-file transfer. The setting
 affects new publications. A voter receiving an existing manifest must
 support the chunk protocol even after you turn the setting off. Keep all
 voters and restore tools on a compatible build. Older receivers cannot
 acknowledge a new manifest. Do not downgrade a volume in place.
 
 For files of at least 4 MiB, a follower keeps one private partial file
-at `.raft/incoming` across restarts. Budget room for a full incoming file
-on each voter. The next transfer can reuse matching 4 MiB chunks and
-replaces damaged or incomplete chunks. The file moves into the log after
-verification. A voter discards leftover staging data when it takes over
-as leader. Leave Raft files alone during recovery.
+at `.raft/incoming` across restarts. The next transfer can reuse matching
+4 MiB chunks and replaces damaged or incomplete chunks. Budget space
+for a partial file and a complete staging file per voter in addition to
+the log and working tree. The worker keeps at most one verified generation
+under `.raft/staged/`. A restart discards this slot. Leave Raft files
+alone during recovery.
 
-This setting adds hashing work. Replication still starts after upload
-and multipart completion still transfers the assembled object. See the
-[HA measurements](benchmarks/ha-writes.md#resumable-transfers).
+On multipart completion each follower tries to assemble the object from
+its local parts. A missing or mismatched part triggers a full transfer.
+The leader still finishes receiving the upload before replication starts.
+The worker reduces network traffic on completion at the cost of extra
+local work and memory. Compare the [HA measurements](benchmarks/ha-writes.md#transfer-workers)
+with your own network and disk limits before enabling it.
 
 ## External copies from HA
 

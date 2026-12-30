@@ -45,6 +45,8 @@ jobs:
       - run: make image
       - run: python3 tests/docker_test.py
       - run: uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
+      - name: Resume encrypted chunks and verify multipart reuse across leader failures
+        run: uv run --with boto3==1.45.9 python tests/chunk_recovery.py
       - name: Test guest power loss, full Raft volumes and aged lifecycle failover
         run: make power-test
       - name: Validate chart and test Kubernetes pod replacement

@@ -143,7 +143,10 @@ Standalone volume formats are unchanged.
 
 The headless Service publishes peer DNS names before readiness. Allow pod
 traffic on TCP 9001 (Raft) and 9002 (forwarding) only between voters.
-Both use mutual TLS. Plan coordinated certificate replacement before expiry;
+On `main`, `haChunks: true` also requires private TCP 9003 between voters
+for [resumable transfers and multipart reuse](../../OPERATIONS.md#resumable-ha-transfers).
+Upgrade every voter before enabling it. The default is `false`.
+All three ports use mutual TLS. Plan coordinated certificate replacement before expiry;
 live rotation is unsupported. Only expose port 9000 through a trusted TLS
 proxy. Every pod accepts S3 requests and forwards them to the elected leader,
 preserving Host and the signed request URI. `GET /.kooler/ready` requires

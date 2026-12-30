@@ -44,6 +44,40 @@ saved chunk and restarted it. The follower reused 36 MiB, repaired the
 damaged chunk and matched the other two manifests. After compaction and
 two leader failures the acknowledged payload still matched byte for byte.
 
+## Transfer workers
+
+On `main`, repeat the commands above to compare the default path with
+the dedicated receiver and multipart reuse. [Raw measurements](worker-ha.jsonl)
+cover three 128 MiB trials per mode on local Docker. Both clusters converged
+at commit 36. The table reports medians. Times are milliseconds.
+
+| Mode | Operation | Total | After send | Raft file bytes | Worker bytes | Peak anon MiB | Max contact gap | HEAD p99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | PUT | 998 | 591 | 268468224 | 0 | 28.36 | 285 | 330 |
+| Worker | PUT | 1365 | 778 | 0 | 268468224 | 40.84 | 294 | 521 |
+| Default | Complete | 1002 | 1001 | 268469134 | 0 | 31.89 | 336 | 1017 |
+| Worker | Complete | 1193 | 1190 | 0 | 34114 | 46.47 | 301 | 1185 |
+
+Worker bytes include file headers and part references across both
+followers. Both byte columns exclude protocol framing, TLS and control
+messages. Completion excludes the eight preceding UploadPart requests.
+The worker reduced completion traffic by 99.987%. PUT traffic stayed
+the same. On this host both operations took longer and used more memory.
+The publication lock still delayed HEAD requests. Only four default and
+five worker HEADs completed during the completion trials, so HEAD p99
+here represents individual stalls. Run these tests on deployment hardware
+before estimating latency on slower links.
+
+The encrypted failure test killed a follower during a PUT, damaged one
+saved chunk and recovered 40 MiB of verified data through the catch-up
+sender. It replaced a part, completed two parts with 33,310 worker bytes
+across both followers and retried completion. Checkpoint 129 retained
+both manifests. `GetPart`, ranges and checksums passed after leader loss.
+An abort racing a separate completion had exactly one winner, and the
+successor served the expected result.
+After losing another leader mid-overwrite, both acknowledged objects
+still matched the original bytes.
+
 ## Where the time went
 
 Run on the [baseline host](README.md#what-the-numbers-cover) with the same
