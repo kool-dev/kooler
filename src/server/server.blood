@@ -416,6 +416,15 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         conn.at = end
         200u16
     } else { receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500 }
+    // Flush large private stages concurrently with other workers' Raft
+    // commits. publish() still syncs the final header and file under lock.
+    let staged = if profile { Native.millis() } else { 0u64 }
+    if status==200 && transfer.size>=4*1024*1024 && Native.member()!=0 {
+        if out is .Some(file) {
+            if (try std.sys.Fs.sync(file,.Stable)).is_err() { status=500 }
+        }
+    }
+    let flushed = if profile { Native.millis() } else { 0u64 }
     if status != 200 {
         audit_request(req, bucket, target, ctx.access, status, transfer.size, 0)
         let code = if status == 413 { "EntityTooLarge" } else if status == 507 { "InsufficientStorage" } else if status == 500 { "InternalError" } else { "BadDigest" }
@@ -502,7 +511,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.lock(bucket_lock, .Unlock)?
         std.sys.Fs.lock(lock, .Unlock)?
         if profile && reply.status==200 {
-            std.sys.Stdio.eprintln("ha_ms put bytes=${transfer.size} stage=${waiting-started} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${Native.millis()-handled}")
+            std.sys.Stdio.eprintln("ha_ms put bytes=${transfer.size} stage=${waiting-started} preflush=${flushed-staged} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${Native.millis()-handled}")
         }
         return send_reply(peer, move reply, head_only, keep, id)?
     }

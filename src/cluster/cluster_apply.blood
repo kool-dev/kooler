@@ -100,6 +100,20 @@ test "only a known local cursor with a continuous committed suffix permits repla
     assert !can_replay(state,0)
 }
 
+// Rate-limit only warm follower catalog work. Never delay a new leader,
+// initial reconstruction, or a follower already eight entries behind.
+fn defer_replay(follower: bool, applied: u64, commit: u64, now: u64, next: u64) -> bool {
+    follower && applied>0 && applied<commit && commit-applied<8 && now<next
+}
+
+test "only a warm follower can defer a small replay batch" {
+    assert defer_replay(true,10,17,499,500)
+    assert !defer_replay(true,10,18,499,500)
+    assert !defer_replay(true,10,11,500,500)
+    assert !defer_replay(false,10,11,499,500)
+    assert !defer_replay(true,0,1,499,500)
+}
+
 fn catch_up(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed } {
     if voter.builder>0 {
@@ -117,14 +131,50 @@ fn catch_up(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio 
         voter.applied=index
     }
     if voter.applied==voter.disk.commit { return voter.applied>0 }
-    if Native.millis()<voter.retry_build { return false }
+    let now=Native.millis()
+    if now<voter.retry_build || defer_replay(voter.leader!=voter.id,voter.applied,voter.disk.commit,now,voter.next_replay) { return false }
     std.sys.write_text("/data/.raft/applied","")?
     voter.builder=Native.child("apply","/data/.work",voter.applied+1)
     if voter.builder<=0 { fail std.sys.io(.Invalid,"start committed file replay") }
+    voter.next_replay=now+500
     false
 }
 
-fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, mut catalog_ms: u64) needs { Catalog, Native, std.sys.Fs }
+// Replay holds the owner lock and has no valid .resume until all files
+// and rows are durable. Quota admission already happened on the leader.
+fn replay_row(mut batch: u64, bucket: str, key: str, body: str, size: u64)
+    needs { Catalog } fails { std.sys.IoError } {
+    if batch==0 { Catalog.batch("BEGIN IMMEDIATE")? }
+    batch+=1
+    record(bucket,key,body,size,true)?
+    if batch==256 { Catalog.batch("COMMIT")?; batch=0 }
+}
+
+test "follower replay accounts for replacements and deletes across a batch boundary" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db=catalog_db(tmp.path())?
+        provide { CatalogDB(move db,0) } {
+            assert setup_catalog(false)?
+            begin_rebuild()?
+            finish_rebuild()?
+            let batch=0u64
+            for i in 0..255 { replay_row(mut batch,"bucket","k$i","body",2)? }
+            replay_row(mut batch,"bucket","k0","new",7)?
+            assert batch==0
+            replay_row(mut batch,"bucket","k1","",0)?
+            replay_row(mut batch,"bucket","k0","last",3)?
+            assert batch==2
+            Catalog.batch("COMMIT")?
+            assert number("SELECT count(*) FROM objects")?==254
+            assert number("SELECT bytes FROM usage")?==509
+            assert number("SELECT count(*) FROM pending")?==0
+        }
+    }
+}
+
+fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, mut catalog_ms: u64, mut batch: u64) needs { Catalog, Native, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let name=file.name
     if !safe_file(name) { fail std.sys.io(.Invalid,name) }
@@ -160,10 +210,7 @@ fn apply_file(file: LogFile, src: str, snapshot: bool, mut rows: SnapshotRows, m
         return
     }
     // An absent file can be deleted again in the same committed batch.
-    if !key.is_empty() {
-        if !reserve(parts[0],key,size)? { fail std.sys.io(.Invalid,path) }
-        record(parts[0],key,body,size,false)?
-    }
+    if !key.is_empty() { replay_row(mut batch,parts[0],key,body,size)? }
 }
 
 fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.sys.Fs, std.sys.Stdio }
@@ -173,6 +220,8 @@ fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.s
     let first=if cold { std.num.max(1,state.base) } else { applied+1 }
     if cold { begin_rebuild()? }
     if cold && state.base==0 { finish_rebuild()? }
+    let batch=0u64
+    errdefer { if batch>0 { let _=try Catalog.batch("ROLLBACK") } }
     for index in first..state.commit+1 {
         let dirs=Map.new<str,bool>()
         let snapshot=index==state.base
@@ -182,7 +231,7 @@ fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.s
         let catalog_ms=0u64
         let rows=SnapshotRows {}
         for i in 0..entry.files.len() {
-            apply_file(entry.files[i],"$dir/$i",snapshot,mut rows,mut catalog_ms)?
+            apply_file(entry.files[i],"$dir/$i",snapshot,mut rows,mut catalog_ms,mut batch)?
             track_work(entry.files[i].name,entry.files[i].removed,mut dirs)?
             if snapshot && (i+1)%100000==0 {
                 std.sys.Stdio.eprintln("Kooler: checkpoint $index indexed ${i+1} files in ${Native.millis()-start} ms")
@@ -197,6 +246,7 @@ fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.s
             std.sys.Stdio.eprintln("Kooler: checkpoint $index total_ms=${Native.millis()-start} catalog_ms=$catalog_ms")
         }
     }
+    if batch>0 { Catalog.batch("COMMIT")? }
 }
 
 fn apply_committed(applied: u64) needs { Native, std.sys.Fs, std.sys.Stdio }

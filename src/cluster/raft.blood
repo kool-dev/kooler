@@ -14,6 +14,7 @@ struct Voter {
     builder: i32 = 0
     applied: u64 = 0
     retry_build: u64 = 0
+    next_replay: u64 = 0
     profile: bool = false
 }
 
