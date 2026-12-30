@@ -87,7 +87,7 @@ selected marker. To copy a previous version, supply its data version ID.
 | UploadPartCopy | Core | Local object or version, optional inclusive byte range. |
 | ListParts | Core | Part-number marker, checksums and up to 1,000 parts per page. |
 | ListMultipartUploads | Partial | Prefix, delimiter and paired markers. Deleting an older random upload ID can invalidate its marker. |
-| CompleteMultipartUpload | Partial | Ordered parts, conditional writes and checksums. Identical retries work while the completed version remains current. |
+| CompleteMultipartUpload | Partial | Ordered parts, conditional writes and checksums. On `main`, [identical retries](OPERATIONS.md#retry-a-multipart-completion) also return a retained version after overwrite or deletion. External write quorum above one requires the completed version to be current. |
 | AbortMultipartUpload | Core | Removes pending parts. |
 | GetPart | Partial | Signed `?part` reads by upload ID and part number, including ranges and retained versions. Completed uploads require consecutive numbering from 1 and the [new index](OPERATIONS.md#multipart-storage-upgrade). |
 

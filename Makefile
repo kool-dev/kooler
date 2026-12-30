@@ -37,6 +37,7 @@ test: build
 	uv run --with boto3 python tests/shard_test.py
 	uv run --with boto3 python tests/version_test.py
 	uv run --with boto3==1.45.9 python tests/delete_marker_test.py
+	uv run --with boto3==1.45.9 python tests/completion_retry_test.py
 	uv run --with boto3 --with requests python tests/post_test.py
 	uv run --with boto3 python tests/lifecycle_test.py
 	uv run --with boto3 python tests/transitions_test.py

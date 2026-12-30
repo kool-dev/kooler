@@ -122,6 +122,7 @@ fn remove_version(dir: str, key: str, id: str, override_governance: bool, condit
     let meta = metadata(target)?
     if !delete_matches(meta,conditions)? { return error_response(412,"PreconditionFailed") }
     if protected(meta,override_governance) { return error_response(403, "AccessDenied") }
+    retire_upload(dir,meta)?
     if meta.deleted { result = result.with_header("x-amz-delete-marker", "true") }
     event_intent(dir,target,transfer.event_id,transfer.notices.len(),[Notice { key:key.clone(),name:"ObjectRemoved:Delete",version:id.clone() }])?
     if !current {

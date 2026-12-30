@@ -1,0 +1,33 @@
+namespace kooler
+
+test "completion history matches only the retained key and receipt without external write quorum" {
+    provide { std.sys.MemFs, std.sys.Env.Test, Native } {
+        let archive=history("/photos","item")
+        std.sys.Fs.make_dir_all(archive)?
+        let meta=Metadata { key:"item",version:"null",completion:"receipt",size:0,modified:"",
+            media:"image/png",etag:"etag",headers:Map.new<str,str>() }
+        std.sys.write_text("$archive/null.ver","${std.json.encode(meta)}\n")?
+        assert retained_completion("/photos","item","receipt")?.is_some()
+        assert retained_completion("/photos","item","other")?.is_none()
+        assert retained_completion("/photos","elsewhere","receipt")?.is_none()
+        std.sys.Env.Test.set("KOOLER_WRITE_QUORUM","2")
+        assert retained_completion("/photos","item","receipt")?.is_none()
+    }
+}
+
+test "sparse completion retires only its own leftover parts and cannot serve numbered GetPart" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Stdio.Null, Native } {
+        let id="0123456789abcdef0123456789abcdef0123456789abcdef"
+        let dir="/photos"
+        std.sys.Fs.make_dir_all("$dir/upload-$id")?
+        std.sys.Fs.make_dir_all("$dir/upload-other")?
+        std.sys.write_text("$dir/upload-$id/7","part")?
+        let meta=Metadata { key:"item",upload_id:"upload-$id",size:0,modified:"",
+            media:"image/png",etag:"etag",headers:Map.new<str,str>() }
+        std.sys.write_text(object_path(dir,"item"),"${std.json.encode(meta)}\n")?
+        assert completed_part_path(dir,"item",id,true)?.is_empty()
+        retire_upload(dir,meta)?
+        retire_upload(dir,meta)?
+        assert !std.sys.Fs.exists("$dir/upload-$id")? && std.sys.Fs.exists("$dir/upload-other")?
+    }
+}

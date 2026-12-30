@@ -82,8 +82,10 @@ deletes in `0.9.0`.**
   and abort. Uploads survive restarts. New upload IDs include initiation time
   so clients can abort uploads as they page through a key. For older random
   IDs, fetch the next page before aborting the upload used as its marker.
-  Retrying completion with the same
-  upload ID and body returns the original result while that generation is current.
+  On `main`, [retrying completion](OPERATIONS.md#retry-a-multipart-completion)
+  with the same upload ID and exact body returns the completed version
+  while it is retained. With external write quorum above one, this works
+  only while that version is current.
   On `main`, new multipart objects support GET and HEAD by `partNumber`.
   `GetPart` reads a part by upload ID before or after completion. Number
   parts consecutively from 1 to keep that ID usable after completion.

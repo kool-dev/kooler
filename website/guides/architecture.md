@@ -117,6 +117,20 @@ Lookup time can grow with the number of versions. The multipart index
 stores each part's size, ETag and available checksum. Kooler streams the
 requested bytes from the object file without keeping separate part files.
 
+On `main`, the completed object header binds the upload ID to the hash
+of the completion body. A retry checks the current header first. If the
+upload directory is gone, it can also search that key's retained version
+headers. This search takes time proportional to the number of versions
+in the worst case. A match returns the saved version ID, ETag and checksums
+without republishing the object or sending another notification.
+
+Standalone publication can leave part files behind if the worker exits
+after renaming the completed object. Before replacing or removing that
+generation, Kooler removes the leftover upload directory and syncs its
+parent. Sparse completions store the directory name for cleanup so their
+IDs cannot match a numbered `GetPart` lookup. HA commits the object and
+part removal together.
+
 On `main`, [bucket ABAC](OPERATIONS.md#bucket-tag-conditions) stores an
 `Enabled` marker in `.abac`. Without that file, bucket tag conditions
 do not match. The worker reads `.tags` when evaluating the bucket policy

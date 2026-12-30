@@ -29,6 +29,24 @@ Existing v0.1 files remain readable. Verification uses MD5 for old single-part
 objects; old multipart ETags cannot verify a whole file. Re-upload those from
 a trusted copy to populate SHA-256.
 
+### Retry a multipart completion
+
+If you lose the `CompleteMultipartUpload` response, retry with the same
+bucket, key, upload ID and exact XML body. Keep the part order and ETag
+quoting unchanged. Kooler checks any supplied checksum and object size again.
+
+On `main`, a successful retry can identify a retained version even after
+another writer overwrites the key or adds a delete marker. The response
+identifies the completed upload. Use its `VersionId` to read those bytes.
+A plain GET still selects the latest version. Retrying leaves live usage
+unchanged and emits no second completion event.
+
+After an unversioned overwrite or permanent removal of the completed
+version, expect `404 NoSuchUpload`. With `KOOLER_WRITE_QUORUM` above one,
+Kooler can only confirm the current version against external mirrors.
+Check version history before starting another upload. A missing upload
+alone cannot tell you whether the first completion succeeded.
+
 ### Multipart storage upgrade
 
 On `main` after 0.9.0, multipart completion appends the ordered part sizes,

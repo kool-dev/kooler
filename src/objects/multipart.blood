@@ -273,7 +273,9 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
         public_read:info.public_read, completion: std.enc.hex_32(std.crypto.sha256("${leaf(folder)}:${transfer.sha256}")),
         // Strictly increasing numbers ending at the count are consecutive.
-        upload_id:if last==numbers.len() { q.get("uploadId") ?? "" } else { "" },
+        // Keep the cleanup identity even for sparse uploads. GetPart only
+        // matches a bare ID because its index requires consecutive numbers.
+        upload_id:if last==numbers.len() { q.get("uploadId") ?? "" } else { leaf(folder) },
         index_size:index.len(), index_sha256:std.enc.hex_32(std.crypto.sha256(index)),
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
         tags: info.tags.clone(), legal: info.legal, until: info.until.clone(), retention:info.retention.clone(),
@@ -288,6 +290,46 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     changed(folder)?
     sync_dir(dir)?
     version_header(completion_xml(bucket,meta), result)
+}
+
+// A standalone worker can die between publishing the object and removing
+// the parts. Retire those parts before losing the last reference to the ID.
+// HA already publishes both changes in one entry.
+fn retire_upload(dir: str, meta: Metadata) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if meta.upload_id.is_empty() || cluster_member() { return }
+    let id=meta.upload_id.clone()
+    if id.starts_with("upload-") { id=id[7..id.len()].clone() }
+    if id.len()!=48 || (try std.enc.hex_decode_vec(id)).is_err() { fail std.sys.io(.Invalid,dir) }
+    let folder="$dir/upload-$id"
+    if std.sys.Fs.exists(folder)? {
+        std.sys.Fs.remove_tree(folder)?
+        sync_dir(dir)?
+    }
+}
+
+fn completion_reply(req: http.Request, q: Map<str,str>, bucket: str, meta: Metadata) -> http.Response {
+    if !valid_completion(req,q,meta) { return error_response(400,"BadDigest") }
+    let reply=completion_xml(bucket,meta)
+    if meta.version!="null" { reply=reply.with_header("x-amz-version-id",meta.version) }
+    encryption_headers(move reply,meta)
+}
+
+// External write quorum can only acknowledge the live generation. Never
+// use replication of a later PUT as proof that an earlier upload reached it.
+fn retained_completion(dir: str, key: str, receipt: str) -> Option<Metadata>
+    needs { std.sys.Fs, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if (std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1")!="1" { return .None }
+    let archive=history(dir,key)
+    if !std.sys.Fs.exists(archive)? { return .None }
+    for entry in std.sys.Fs.list(archive)? {
+        if entry.kind!=.File || !entry.name.ends_with(".ver") { continue }
+        let saved=metadata("$archive/${entry.name}")?
+        if !saved.deleted && saved.key==key && saved.completion==receipt && entry.name=="${saved.version}.ver" {
+            return .Some(move saved)
+        }
+    }
+    .None
 }
 
 fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str>, mut transfer: Transfer) -> http.Response
@@ -333,6 +375,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
     if q.contains("part") { return get_part(req,dir,bucket,key,q,mut transfer)? }
     if req.method() == .Post {
         let current = object_path(dir, key)
+        let receipt=std.enc.hex_32(std.crypto.sha256("upload-$id:${transfer.sha256}"))
         let live = false
         let etag = ""
         if std.sys.Fs.exists(current)? {
@@ -342,18 +385,25 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             // A client may have lost the response after rename, including
             // before the old upload directory was removed. Return that exact
             // generation only for the same upload ID and completion body.
-            if live && meta.completion == std.enc.hex_32(std.crypto.sha256("upload-$id:${transfer.sha256}")) {
-                if !valid_completion(req,q,meta) { return error_response(400,"BadDigest") }
+            if live && meta.completion == receipt {
+                let reply=completion_reply(req,q,bucket,meta)
+                if reply.status!=200 { return reply }
                 if std.sys.Fs.exists(folder)? {
                     std.sys.Fs.remove_tree(folder)?
                     changed(folder)?
                     sync_dir(dir)?
                 }
-                let reply = completion_xml(bucket,meta)
-                reply = with_expiration(move reply,dir,meta)
-                if meta.version != "null" { reply = reply.with_header("x-amz-version-id", meta.version) }
-                return encryption_headers(move reply,meta)
+                return with_expiration(move reply,dir,meta)
             }
+            if meta.upload_id==id || meta.upload_id=="upload-$id" { return error_response(404,"NoSuchUpload") }
+        }
+        // Only a missing upload needs a history lookup. A retained result
+        // is independent of conditions on the newer current generation.
+        if !std.sys.Fs.exists("$folder/info")? {
+            if retained_completion(dir,key,receipt)? is .Some(saved) {
+                return completion_reply(req,q,bucket,saved)
+            }
+            return error_response(404,"NoSuchUpload")
         }
         if req.header("if-match") is .Some(expected) {
             if !live { return error_response(404,"NoSuchKey") }
@@ -363,7 +413,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             if live && etag_matches(excluded,etag) { return error_response(412, "PreconditionFailed") }
         }
     }
-    if !std.sys.Fs.exists("$folder/info")? { return error_response(404, "NoSuchUpload") }
+    if req.method()!=.Post && !std.sys.Fs.exists("$folder/info")? { return error_response(404, "NoSuchUpload") }
     let info = metadata("$folder/info")?
     if info.key != key { return error_response(404, "NoSuchUpload") }
     if req.method()==.Post && info.public_read {

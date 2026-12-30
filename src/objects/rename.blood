@@ -95,7 +95,9 @@ fn rename_object(req: http.Request, dir: str, target: str) -> http.Response
         let old=metadata(dst)?
         if old.key!=target { fail std.sys.io(.Invalid,dst) }
         if read_condition(req,old,"")?!=200 { return error_response(412,"PreconditionFailed") }
+        retire_upload(dir,old)?
     } else if req.header("if-match").is_some() { return error_response(412,"PreconditionFailed") }
+    retire_upload(dir,meta)?
     let base=root()
     let stage="$base/.rename-data"
     meta.key=target.clone()

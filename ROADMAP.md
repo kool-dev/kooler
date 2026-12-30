@@ -23,9 +23,9 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** test multipart retries after an intervening overwrite. Verify that
-retrying an old completion never replaces a newer version. Record the response
-and check version history, usage and notification counts in both modes.
+**Next:** measure multipart retry latency and memory for keys with deep
+version histories. Check the impact on unrelated small requests during HA
+failover before choosing whether to index completed uploads.
 
 ## Partial operation audit
 
@@ -99,6 +99,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] On `main`, [multipart retries](tests/completion_retry_test.py) returned
+  the retained version after overwrite and a delete marker. Standalone tests
+  recreated leftover parts across two restarts with versioning on and off.
+  Encrypted HA passed after leader loss with whole-file and chunk replication.
+  The newer three-byte object counted once, a marker counted zero and the
+  consumed completion notification stayed deleted. All 119 Blood tests passed
+  in debug and release.
 - [x] Audit all 57 Partial operations. [The matrix test](tests/compatibility_test.py)
   checks that each appears once in the audit.
 - [x] On `main`, [signed marker tests](tests/delete_marker_test.py) verified

@@ -147,9 +147,9 @@ fn publish(stage: str, path: str, input: Metadata, event_id: str = "", kind: str
     let obsolete: Option<Metadata> = .None
     if object_file {
         if !reserve(bucket,meta.key,meta.size)? { return error_response(403,"QuotaExceeded") }
-        if std.sys.Fs.exists(path)? && (versioned || std.sys.Fs.exists("$folder/.acls")? ||
-            std.sys.Fs.exists("$folder/.annotations")? || std.sys.Fs.exists("$folder/.restores")?) {
+        if std.sys.Fs.exists(path)? {
             let previous = metadata(path)?
+            retire_upload(folder,previous)?
             if versioned && (previous.version != "null" || meta.version != "null") {
                 let archive = history(folder, meta.key)
                 std.sys.Fs.make_dir_all(archive)?
@@ -157,7 +157,10 @@ fn publish(stage: str, path: str, input: Metadata, event_id: str = "", kind: str
                 changed("$archive/${previous.version}.ver")?
                 sync_dir(archive)?
                 sync_dir(folder)?
-            } else { obsolete=.Some(previous.clone()) }
+            } else if versioned || std.sys.Fs.exists("$folder/.acls")? ||
+                std.sys.Fs.exists("$folder/.annotations")? || std.sys.Fs.exists("$folder/.restores")? {
+                obsolete=.Some(previous.clone())
+            }
         }
         // Prepare a grant before publishing its unique generation. Until
         // rename, readers of the old object cannot address the new grant.
@@ -207,6 +210,7 @@ fn erase(dir: str, key: str) needs { std.sys.Env, Catalog, std.sys.Fs, std.sys.S
     let bucket = leaf(dir)
     if !reserve(bucket,key,0)? { fail std.sys.io(.Invalid,"catalog reservation") }
     let old=metadata(path)?
+    retire_upload(dir,old)?
     std.sys.Fs.remove(path)?
     changed(path)?
     sync_dir(dir)?
