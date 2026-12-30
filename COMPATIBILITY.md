@@ -163,13 +163,23 @@ Some upstream cases target Ceph extensions, including delete conditions on
 size and modification time. AWS limits those headers to directory buckets.
 Passing those cases does not imply support for directory buckets.
 
+On `main`, a `Content-MD5` header must contain the standard Base64
+encoding of 16 bytes. An empty or malformed value returns `400 InvalidDigest`.
+If the digest is valid but the body differs, Kooler returns `400 BadDigest`.
+
+For SigV4 requests signed with headers, a malformed `X-Amz-Date` returns
+`403 AccessDenied`. A signing time more than 15 minutes ahead or behind
+the server returns `403 RequestTimeTooSkewed`. For presigned URLs, a
+malformed signing date or invalid lifetime returns
+`400 AuthorizationQueryParametersError`. Expired URLs return `403 AccessDenied`.
+
 | Area | Covered | Still missing or unverified |
 | --- | --- | --- |
 | Conditional reads | [GET, HEAD and copy precedence](tests/headers_test.py), ETag lists, weak validators, 304 metadata | Repeated validator headers and quoted commas |
 | Conditional writes | Quoted and bare ETags, `*`, absent keys, delete markers, multipart completion | Competing conditional completions during leader loss |
 | Conditional deletes | Current and explicit versions, size, time and ETag; [mixed quiet batches](tests/version_test.py) | Concurrent replacement during conditional batch deletes |
 | Headers | Metadata, response overrides, matching request IDs, [expiration and owner checks](tests/headers_test.py) | Duplicate override headers and presigned owner checks across SDKs |
-| Errors | Missing key with `If-Match` returns 404; stale values return 412; per-entry batch errors; `Content-Range` on 416 | Malformed date and digest errors, XML messages for less common codes |
+| Errors | [Signing dates and Content-MD5](tests/headers_test.py), missing key with `If-Match` returns 404; stale values return 412; per-entry batch errors; `Content-Range` on 416 | XML messages for less common codes |
 | Pagination | [Paired upload markers](tests/system_test.py), grouped keys, [part attributes](tests/checksum_test.py) | Listing during concurrent abort and completion with mixed legacy IDs |
 
 Run `make test` for the SDK and matrix checks. To run Ceph, set `S3_TESTS`

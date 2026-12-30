@@ -36,11 +36,14 @@ test "range ends are inclusive and suffixes clamp" {
 
 test "SigV4 expiration, clock skew and maximum lifetime" {
     let now = std.time.parse_rfc3339("2026-01-01T00:00:00Z")?
-    assert valid_time("20260101T000000Z", now, 60)
-    assert !valid_time("20251231T235858Z", now, 60)
-    assert !valid_time("20260101T003000Z", now, 60)
-    assert !valid_time("20260101T000000Z", now, 604801)
-    assert !valid_time("20260101T000000Z", now, 0)
+    assert signing_time("20260101T000000Z", now, 60) is .Valid
+    assert signing_time("20251231T235900Z", now, 60) is .Valid
+    assert signing_time("20260101T001500Z", now, 60) is .Valid
+    assert signing_time("20251231T235858Z", now, 60) is .Late
+    assert signing_time("20260101T003000Z", now, 60) is .Early
+    assert signing_time("20260101T000000Z", now, 604801) is .Malformed
+    assert signing_time("20260101T000000Z", now, 0) is .Malformed
+    assert signing_time("20260229T000000Z", now, 60) is .Malformed
 }
 
 test "canonical query sorts and encodes once" {

@@ -121,7 +121,10 @@ with tempfile.TemporaryDirectory() as tmp, server(tmp) as (client, url):
                     "pytest",
                     "-q",
                     "--tb=short",
-                    *[f"s3tests/functional/test_s3.py::test_{test}" for test in cases],
+                    *[
+                        f"s3tests/functional/test_{module or 's3'}.py::test_{test}"
+                        for module, _, test in (case.rpartition(":") for case in cases)
+                    ],
                 ],
                 env=env,
                 cwd=repo,

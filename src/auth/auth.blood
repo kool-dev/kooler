@@ -3,15 +3,21 @@ namespace kooler
 fn access_key() -> str needs { std.sys.Env } { std.sys.Env.var("KOOLER_ACCESS_KEY") ?? "" }
 fn secret_key() -> str needs { std.sys.Env } { std.sys.Env.var("KOOLER_SECRET_KEY") ?? "" }
 
-fn valid_time(date: str, now: std.time.Timestamp, ttl: u64) -> bool {
-    if date.len() != 16 || date.byte(8) != 84 || date.byte(15) != 90 { return false }
+@derive(Copy)
+enum SigningTime { Valid, Malformed, Early, Late }
+
+fn signing_time(date: str, now: std.time.Timestamp, ttl: u64) -> SigningTime {
+    if ttl == 0 || ttl > 604800 || date.len() != 16 || date.byte(8) != 84 || date.byte(15) != 90 { return .Malformed }
     for i in 0..16 {
-        if i != 8 && i != 15 && (date.byte(i) < 48 || date.byte(i) > 57) { return false }
+        if i != 8 && i != 15 && (date.byte(i) < 48 || date.byte(i) > 57) { return .Malformed }
     }
     let iso = "${date[0..4]}-${date[4..6]}-${date[6..11]}:${date[11..13]}:${date[13..15]}Z"
-    let .Some(start) = (try std.time.parse_rfc3339(iso)).ok() else { return false }
-    let age = std.time.between(start, now).ns
-    ttl > 0 && ttl <= 604800 && age >= -900000000000 && age <= ttl.to_i64() * 1000000000
+    let .Some(start) = (try std.time.parse_rfc3339(iso)).ok() else { return .Malformed }
+    if start.ns<0 || now.ns<0 { return .Malformed }
+    let age = std.time.between(start,now).ns
+    if age < -900000000000 { return .Early }
+    if age > ttl.to_i64() * 1000000000 { return .Late }
+    .Valid
 }
 
 fn canonical_query(q: Map<str, str>) -> str {
@@ -62,7 +68,11 @@ fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> boo
         // body. The transport compares the incremental hash before dispatch.
         if payload != "UNSIGNED-PAYLOAD" && payload.len() != 64 && !stream_mode(payload) { return false }
     }
-    if !valid_time(date, std.sys.Clock.wall(), ttl) { return false }
+    let time=signing_time(date,std.sys.Clock.wall(),ttl)
+    if !(time is .Valid) {
+        ctx.time_error=time
+        return false
+    }
     let parts = credential.split("/")
     if parts.len() != 5 || parts[0].is_empty() || parts[1] != date[0..8] ||
         parts[2].is_empty() || parts[3] != "s3" || parts[4] != "aws4_request" { return false }

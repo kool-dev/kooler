@@ -282,3 +282,7 @@ block_public_put_bucket_acls
 block_public_policy
 put_get_delete_public_block
 bucket_create_delete_bucket_ownership
+headers:object_create_bad_md5_invalid_short
+headers:object_create_bad_md5_bad
+headers:object_create_bad_md5_empty
+headers:object_create_bad_md5_none

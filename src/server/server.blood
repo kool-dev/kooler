@@ -170,6 +170,12 @@ fn matches_checksum(req: http.Request, params: Map<str, str>, name: str, actual:
     true
 }
 
+fn valid_content_md5(value: str) -> bool {
+    if value.len()!=24 { return false }
+    let digest=std.enc.base64_decode_vec(value,.Standard) ?? []
+    digest.len()==16 && std.enc.base64_str(digest,.Standard)==value
+}
+
 fn verified(req: http.Request, params: Map<str, str>, transfer: Transfer) -> bool {
     if req.header("x-amz-content-sha256") is .Some(hash) {
         if !stream_mode(hash) && hash != "UNSIGNED-PAYLOAD" && hash != transfer.sha256 { return false }
@@ -367,8 +373,16 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         !head.chunked && head.content_length==0
     for name in headers { if name.starts_with("x-amz-") { anonymous=false } }
     if !website && !preflight && !anonymous && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
-        audit_request(req, bucket, target, "", 403, 0, 0)
-        return send_reply(peer, error_response(403, "SignatureDoesNotMatch"), head_only)?
+        let presigned=params.contains("X-Amz-Signature")
+        let code=match ctx.time_error {
+            .Valid => "SignatureDoesNotMatch",
+            .Malformed => if presigned { "AuthorizationQueryParametersError" } else { "AccessDenied" },
+            .Early => "RequestTimeTooSkewed",
+            .Late => if presigned { "AccessDenied" } else { "RequestTimeTooSkewed" }
+        }
+        let status=if code=="AuthorizationQueryParametersError" { 400u16 } else { 403u16 }
+        audit_request(req, bucket, target, "", status, 0, 0)
+        return send_reply(peer, error_response(status, code), head_only)?
     }
     // All buckets belong to one installation, including both ends of a
     // local copy. Check before staging a body or acknowledging Expect.
@@ -385,6 +399,14 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     if stream && !allowed_request(ctx.access, req, params) {
         audit_request(req, bucket, target, ctx.access, 403, 0, 0)
         return send_reply(peer, error_response(403, "AccessDenied"), head_only)?
+    }
+    if !website && !preflight && !anonymous {
+        if req.header("content-md5") is .Some(value) {
+            if !valid_content_md5(value) {
+                audit_request(req,bucket,target,ctx.access,400,0,0)
+                return send_reply(peer,error_response(400,"InvalidDigest"),head_only)?
+            }
+        }
     }
     // Never stage plaintext for a request that explicitly requires SSE.
     if stream && Native.encrypted()!=1 {

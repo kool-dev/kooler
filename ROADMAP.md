@@ -6,7 +6,7 @@ of cluster services. Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
 requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
-**Next:** test sustained HA failures and malformed dates and digests.
+**Next:** test sustained HA failures, including full disks during log and checkpoint writes.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -166,8 +166,11 @@ tag identifies a build; production readiness requires the checks below.
 - [x] Add nine upstream cases and [signed SDK tests](tests/headers_test.py)
   for mixed validators, copy and destination owner checks, expiration dates,
   combined tag filters and unsatisfiable byte ranges.
-- [ ] Test malformed date and digest responses with upstream cases and SDK regressions. Track
-  unsupported features explicitly, including KMS, SSE-C and broader IAM.
+- [x] Distinguish malformed `Content-MD5` from a payload mismatch on `main`.
+  All 288 selected Ceph cases passed, including four digest cases.
+  [Signed SDK tests](tests/headers_test.py) verified malformed SigV4 dates,
+  clock skew in both directions and unchanged bytes after rejected overwrites.
+- [ ] Track unsupported features explicitly, including KMS, SSE-C and broader IAM.
 
 ## 3. Lightweight Blood implementation
 
