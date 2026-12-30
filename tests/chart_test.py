@@ -96,6 +96,10 @@ render(*ha_args, "--set", "replicas=3", ha=True)  # Older values files.
 render("--set", "mode=multi", reject=True)
 render("--set", "mode=raft", reject=True)
 assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "0"} in containers[0]["env"]
+for args in ([], ha_args):
+    _, _, jobs = render(*args, "--set", "restoreSeconds=5", ha=bool(args))
+    assert {"name": "KOOLER_RESTORE_SECONDS", "value": "5"} in jobs[0]["env"]
+render("--set", "restoreSeconds=86401", reject=True)
 _, _, enabled = render(*ha_args, "--set", "haExpirySeconds=900", ha=True)
 assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "900"} in enabled[0]["env"]
 render("--set", "haExpirySeconds=1", reject=True)

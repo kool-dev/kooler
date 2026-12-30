@@ -233,6 +233,16 @@ PVC separately with `kubelet_volume_stats_available_bytes` where the
 storage driver supports it. See [storage usage](../../OPERATIONS.md#storage-usage)
 for the Grafana dashboard, quota query and accounting limits.
 
+### Background archive restores
+
+On `main`, set `restoreSeconds: 5` for standalone or HA to queue new
+[archive restores](../../OPERATIONS.md#restore-an-archived-object) for at
+least five seconds. The chart accepts `0` (immediate, the default) or
+`1`–`86400` and sets `KOOLER_RESTORE_SECONDS` on the serving container.
+Upgrade every voter before enabling this option. Jobs survive pod replacement
+with the original PVC and resume on a new leader. They run independently
+of `maintenance` and `haExpirySeconds`. Drain pending jobs before downgrading.
+
 ### HA lifecycle cleanup
 
 The chart and binary on `main` support automatic expiration and storage

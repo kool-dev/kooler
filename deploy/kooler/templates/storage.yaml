@@ -162,6 +162,10 @@ spec:
             - secretRef:
                 name: {{ $.Values.existingSecret | quote }}
           env:
+            {{- if eq $mode "serve" }}
+            - name: KOOLER_RESTORE_SECONDS
+              value: {{ $.Values.restoreSeconds | default 0 | quote }}
+            {{- end }}
             {{- if $ha }}
             - name: KOOLER_HA_EXPIRY_SECONDS
               value: {{ $.Values.haExpirySeconds | default 0 | quote }}

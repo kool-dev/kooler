@@ -4,6 +4,7 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let base = root()
     let endpoint = site_endpoint()?
+    let _=restore_delay()?
     if cluster_member() && (port!=9002 || base!="/data/.work" || epoch()==0) {
         fail std.sys.io(.Invalid, "reserved cluster environment")
     }

@@ -64,6 +64,7 @@ fn event_generation(path: str, notices: Vec<Notice>) -> str needs { std.sys.Fs, 
     // A transition preserves the version, modification time and ETag.
     // Keep the original fingerprint for intents written by older servers.
     if !notices.is_empty() && notices[0].name=="LifecycleTransition" { fields.push(storage_class(meta)) }
+    if meta.headers.lookup("restore-due") is .Some(due) { fields.push(due.clone()) }
     std.enc.hex_32(std.crypto.sha256(std.json.encode(fields)))
 }
 
@@ -215,6 +216,11 @@ fn retry_events(mut pending: Vec<str>, reserve: u64)
                     continue
                 }
             }
+            if std.sys.Fs.exists("$dir/.restore-jobs")? {
+                for job in std.sys.Fs.list("$dir/.restore-jobs")? {
+                    if job.kind==.File && job.name.len()==64 { pending.push("$dir/.restore-jobs/${job.name}") }
+                }
+            }
             if !std.sys.Fs.exists("$dir/.events")? { continue }
             for entry in std.sys.Fs.list("$dir/.events")? { pending.push("$dir/.events/${entry.name}") }
         }
@@ -223,6 +229,13 @@ fn retry_events(mut pending: Vec<str>, reserve: u64)
     if cluster_member() && (std.sys.Fs.exists("$base/.changes")? || !barrier("check")) { return }
     for _ in 0..8 {
         let .Some(path)=(try pending.pop()).ok() else { break }
-        if std.sys.Fs.exists(path)? { let _=send_event(path,reserve) ?? false }
+        if !std.sys.Fs.exists(path)? { continue }
+        if leaf(std.path.parent(path) ?? "")==".restore-jobs" {
+            let finished: Option<bool> = try { finish_restore(path,reserve)?; true }
+            if finished.is_none() {
+                std.sys.Stdio.eprintln("Kooler: restore job deferred: $path")
+                return
+            }
+        } else { let _=send_event(path,reserve) ?? false }
     }
 }

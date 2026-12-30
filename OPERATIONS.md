@@ -1160,7 +1160,7 @@ the version. Omit `Days`:
 s3.restore_object(Bucket="example", Key="photos/cover", RestoreRequest={})
 ```
 
-The version becomes readable immediately and its timer restarts. Add
+When the restore completes, the version becomes readable and its timer restarts. Add
 `VersionId` for a historical version. Kooler has no physical cold storage
 or separate pricing tiers for online data.
 
@@ -1239,12 +1239,15 @@ initiation, or use a lifecycle transition. This example uses a signed
 boto3 client and an existing bucket:
 
 ```python
+import time
+
 item = {"Bucket": "example", "Key": "records/2025.csv"}
 s3.put_object(**item, Body=b"year,count\n2025,42\n", StorageClass="GLACIER")
 s3.restore_object(**item, RestoreRequest={
     "Days": 7, "GlacierJobParameters": {"Tier": "Standard"}
 })
-print(s3.head_object(**item)["Restore"])
+while s3.head_object(**item).get("Restore") == 'ongoing-request="true"':
+    time.sleep(2)
 print(s3.get_object(**item)["Body"].read())
 ```
 
@@ -1269,12 +1272,34 @@ If the access key ID is missing, maintenance defers expiry notifications.
 After setting it, run another scan. Older grants lack the key information
 needed for scan delivery until renewed on `main`.
 
-The first request returns 202 and the bytes are available immediately.
+The first request returns 202. By default the bytes are available immediately.
 A repeat during the window returns 200 and sets a new deadline from
 the request time. Choose 1–36,500 days. Kooler adds that many days and
 rounds up to the next midnight UTC. `Standard` and `Bulk` work for both
 classes. Only `GLACIER` accepts `Expedited`. All tiers use the same
 local operation.
+
+On `main`, set `KOOLER_RESTORE_SECONDS=5` to queue new restores for at
+least five seconds. Use `0` (default) for immediate access or `1`–`86400`
+for background jobs. The delay applies to all retrieval tiers, including
+Intelligent-Tiering archives. The bytes stay on the same volume.
+Worker zero checks jobs automatically, even with lifecycle scans disabled.
+Allow extra time for a busy worker or a backlog.
+
+While a job is pending, HEAD reports `ongoing-request="true"`, listings
+with `RestoreStatus` report `IsRestoreInProgress=true`, and a second
+valid restore returns `409 RestoreAlreadyInProgress`. Reads remain blocked.
+Wait for `Completed` or check HEAD again. Temporary access starts at
+completion. For Intelligent-Tiering, both `ArchiveStatus` and the pending
+restore header disappear when access resumes.
+
+Upgrade all voters before enabling jobs and set the same delay on each.
+A restart or leader change resumes pending jobs with their original deadlines.
+Setting the delay back to zero affects new requests only. Before downgrading,
+stop submitting restores and let all pending jobs finish. If a job stalls,
+check quorum, disk space and server logs for `restore job deferred`. Correct
+the cause and let the worker retry. Preserve `.restore-jobs` and `.restores`
+together when recovering a store.
 
 Check `HeadObject` for `StorageClass` and the `Restore` header, or pass
 `OptionalObjectAttributes=["RestoreStatus"]` when listing objects or

@@ -278,6 +278,21 @@ download, so expiry needs no scheduled scan. An open download can finish.
 Each generation keeps at most one record. A repeat restore replaces it
 and permanent deletion removes it.
 
+With `KOOLER_RESTORE_SECONDS` enabled on `main`, the same record holds the
+pending job's earliest completion time, requested days, source key and version.
+Kooler syncs a marker under `.restore-jobs/` first. Its name is the generation
+hash. The marker lets worker zero find jobs without scanning all grants.
+An interrupted standalone write can leave an extra marker. Only a pending
+record can open access, and the worker removes obsolete markers.
+
+The worker shares the notification retry loop, checking up to eight queued
+items per pass under the publication lock. It checks the current version
+and history for the original generation and rechecks the storage class.
+In HA the leader commits the new grant, marker removal and completion
+notification together. Standalone uses the notification intent journal
+to recover an interrupted change. A new leader or a restarted server can
+resume from disk without the previous process's queue.
+
 On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses
 the S3 request handler, so writing an event never triggers another event.
@@ -309,8 +324,8 @@ matching changes and revisits a key if it has more history to process.
 HA commits each batch with its pending notifications. The successor
 can retry delivery even when the original version has already expired.
 
-A [restore](src/objects/restore.blood) queues initiation and completion
-together when it opens access. Each temporary grant records its source key
+An immediate [restore](src/objects/restore.blood) queues initiation and completion
+together. Background jobs queue each event separately. Each temporary grant records its source key
 and version. Maintenance examines up to 16 grant names per batch, rechecks
 the deadline and generation under the publication lock and removes elapsed
 grants before delivery. A new restore can also replace an elapsed grant

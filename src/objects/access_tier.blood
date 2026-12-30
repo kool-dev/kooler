@@ -53,6 +53,7 @@ fn archive_idle(dir: str, meta: Metadata, rules: Vec<ArchiveRule>, now: i64) -> 
         if last<=now-rule.days*86400000000000 && expiry_matches(rule.filter,meta) { target=rule.tier.clone() }
     }
     if target==current { return false }
+    if restore_pending(dir,meta)? { return false }
     save_access(dir,meta,stamp,target,"${root()}/.staging/tier")?
     true
 }

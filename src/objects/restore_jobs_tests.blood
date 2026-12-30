@@ -1,0 +1,68 @@
+namespace kooler
+
+test "queued restore stays locked, survives expiry scans and cancels with its generation" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        std.sys.Env.Test.set("KOOLER_RESTORE_SECONDS","86401")
+        assert (try restore_delay()).is_err()
+        std.sys.Env.Test.set("KOOLER_RESTORE_SECONDS","60")
+        let dir="/photos"
+        std.sys.Fs.make_dir_all(dir)?
+        let meta=Metadata { key:"old",acl_id:"one",size:0,media:"text/plain",etag:"identical",
+            modified:"1970-01-01T00:00:00Z",headers:Map.new<str,str>() }
+        meta.headers.insert("x-amz-storage-class","GLACIER")
+        let request=bucket_request("POST","restore","<RestoreRequest><Days>1</Days></RestoreRequest>")?
+        let transfer=Transfer { stage:"/stage",notify:true }
+        assert restore_object(request,dir,meta,mut transfer)?.status==202
+        assert restore_object(request,dir,meta,mut transfer)?.status==409
+        assert transfer.notices.len()==1 && transfer.notices[0].name=="ObjectRestore:Post"
+        let name=acl_name(dir,meta)
+        let pending: Vec<str>=[name.clone()]
+        assert expire_restores(dir,mut pending)?.is_empty()
+        assert archive_locked(dir,meta)? && restore_pending(dir,meta)?
+        let .Some(job)=restore_record(dir,meta)? else { assert false; return }
+        assert job.headers.lookup("restore-due")==.Some("60000000000")
+        let other=meta.clone()
+        other.acl_id="two"
+        std.sys.write_text(object_path(dir,meta.key),"${std.json.encode(other)}\n")?
+        assert restore_source(dir,job)?.is_none()
+        assert !restore_pending(dir,other)?
+        remove_sidecars(dir,meta)?
+        assert !std.sys.Fs.exists("$dir/.restore-jobs/$name")?
+        assert !restore_pending(dir,meta)?
+    }
+}
+
+test "Intelligent-Tiering job preserves archive access until completion and ignores stale markers" {
+    provide { std.sys.Host, Native } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db=catalog_db(tmp.path())?
+        provide { CatalogDB(move db,0,.None), std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.MemFs } {
+            std.sys.Env.Test.set("KOOLER_DATA","/store")
+            std.sys.Env.Test.set("KOOLER_RESTORE_SECONDS","1")
+            let dir="/store/photos"
+            std.sys.Fs.make_dir_all(dir)?
+            let meta=Metadata { key:"cold",size:131072,media:"text/plain",etag:"same",
+                modified:"1970-01-01T00:00:00Z",headers:Map.new<str,str>() }
+            meta.headers.insert("x-amz-storage-class","INTELLIGENT_TIERING")
+            std.sys.write_text(object_path(dir,meta.key),"${std.json.encode(meta)}\n${std.text.repeat("x",131072)}")?
+            save_access(dir,meta,meta.modified,"ARCHIVE_ACCESS","/stage")?
+            let request=bucket_request("POST","restore","<RestoreRequest/>")?
+            let transfer=Transfer { stage:"/stage" }
+            assert restore_object(request,dir,meta,mut transfer)?.status==202
+            let marker="$dir/.restore-jobs/${acl_name(dir,meta)}"
+            finish_restore(marker,0)?
+            assert archive_locked(dir,meta)? && restore_pending(dir,meta)?
+            let .Some(job)=restore_record(dir,meta)? else { assert false; return }
+            job.headers.insert("restore-due","0")
+            store_sidecar(dir,".restores",job,"/stage")?
+            finish_restore(marker,0)?
+            assert !archive_locked(dir,meta)? && !restore_pending(dir,meta)?
+            assert !std.sys.Fs.exists(marker)?
+            std.sys.write_text(marker,"1")?
+            finish_restore(marker,0)?
+            assert !std.sys.Fs.exists(marker)?
+            assert restore_status(dir,meta)?.is_empty()
+        }
+    }
+}

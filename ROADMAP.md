@@ -44,7 +44,7 @@ local queue filters matter to self-hosted clients even when AWS SQS is absent.
 | Access control | `GetBucketAcl`, `PutBucketAcl`, `PutBucketPolicy`, `PutPublicAccessBlock`, `GetObjectAcl`, `PutObjectAcl` | Policy conditions, XML grants and public access blocks. Preserve private defaults. |
 | Data protection | `PutObjectLockConfiguration`, `PutObjectRetention`, `GetBucketLifecycle`, `PutBucketLifecycle`, `PutBucketLifecycleConfiguration`, `PutBucketReplication` | Retention boundaries, legacy rules, tag filters and replication of version history. |
 | Reports and events | `GetBucketNotification`, `PutBucketNotification`, `PutBucketNotificationConfiguration`, `PutBucketAnalyticsConfiguration`, `PutBucketInventoryConfiguration`, `PutBucketLogging`, `PutBucketMetricsConfiguration` | Legacy queue responses, event coverage, report formats and tag filters. |
-| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, restore jobs and scan ranges. |
+| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, retrieval speed upgrades, SELECT restores and scan ranges. |
 
 ### Local design or AWS service dependencies (22)
 
@@ -137,6 +137,13 @@ tag identifies a build; production readiness requires the checks below.
   disappeared. All 114 Blood tests passed in debug and release.
   `GetBucketNotificationConfiguration` now meets the core criteria
   (62 core, 57 partial).
+- [x] On `main`, add [durable background restores](src/objects/restore_jobs.blood).
+  [Signed tests](tests/restore_test.py) checked pending HEAD and list status,
+  duplicate rejection, blocked reads and separate initiation and completion
+  events. An encrypted standalone job survived SIGKILL and two restarts.
+  Both HA transfer modes recovered a job after leader loss and retained its
+  grant after a second leader loss. Identical bytes in a newer version stayed
+  locked. All 122 Blood tests passed in debug and release.
 - [x] Add `s3:ObjectRestore:Post` and `s3:ObjectRestore:Delete` on `main`.
   [Standalone tests](tests/restore_test.py) verified one expiry after two
   scans, restart and encryption migration. [Encrypted QEMU](tests/power/power.py)

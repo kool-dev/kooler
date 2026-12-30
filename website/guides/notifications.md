@@ -114,9 +114,11 @@ becomes readable. **If you use `s3:ObjectRestore:*`, check `eventName` before
 downloading.** The wildcard now includes three events:
 
 - `Post` means Kooler accepted a new restore.
-- `Completed` means the version is readable. Local restores finish immediately,
-  so a wildcard subscription receives `Post` followed by `Completed` in the
-  same `Records` array with the same request ID.
+- `Completed` means the version is readable. By default a wildcard subscription
+  receives `Post` followed by `Completed` in the same `Records` array with
+  the same request ID. With [background restores](OPERATIONS.md#restore-an-archived-object)
+  on `main`, they arrive in separate messages with different IDs. Match the
+  bucket, key and version. Retries can change delivery order.
 - `Delete` means temporary access expired. The archived object still exists.
   Intelligent-Tiering restores have no expiry.
 

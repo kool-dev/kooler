@@ -76,7 +76,15 @@ def profile_summary(nodes):
 
 @contextmanager
 def deployment(
-    image, ha, workers, profile, volumes=None, encryption=None, backup=None, kms=None
+    image,
+    ha,
+    workers,
+    profile,
+    volumes=None,
+    encryption=None,
+    backup=None,
+    kms=None,
+    restore_seconds=0,
 ):
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
@@ -115,13 +123,15 @@ def deployment(
         for i in range(3 if ha else 1):
             name = f"{group}-{i}"
             options = []
+            if restore_seconds:
+                options += ["-e", f"KOOLER_RESTORE_SECONDS={restore_seconds}"]
             if volumes:
                 volumes[i].joinpath(".raft/state").write_text(
                     json.dumps(
                         {"member": name, "term": 1, "base": 1, "last": 1, "commit": 1}
                     )
                 )
-                options = ["--user", f"{os.getuid()}:{os.getgid()}"]
+                options += ["--user", f"{os.getuid()}:{os.getgid()}"]
             if encryption:
                 options += [
                     "-v",

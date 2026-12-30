@@ -25,14 +25,23 @@ fn remove_restore(dir: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, std
     std.sys.Fs.remove(path)?
     changed(path)?
     sync_dir("$dir/.restores")?
+    clear_restore_job(dir,acl_name(dir,meta))?
+}
+
+fn restore_window(dir: str, meta: Metadata, now: i64) -> (i64,bool)
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !archive_class(meta) && !monitored(meta) { return (0,false) }
+    let .Some(record)=restore_record(dir,meta)? else { return (0,false) }
+    if record.headers.contains("restore-due") { return (0,true) }
+    if monitored(meta) { return (0,false) }
+    let expiry=std.time.parse_rfc3339(record.until)?.ns
+    (if expiry>now { expiry } else { 0 },false)
 }
 
 fn restore_expiry(dir: str, meta: Metadata, now: i64) -> i64
     needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if !archive_class(meta) { return 0 }
-    let .Some(record)=restore_record(dir,meta)? else { return 0 }
-    let expiry=std.time.parse_rfc3339(record.until)?.ns
-    if expiry>now { expiry } else { 0 }
+    let (expiry,_)=restore_window(dir,meta,now)?
+    expiry
 }
 
 fn archive_locked(dir: str, meta: Metadata) -> bool
@@ -52,7 +61,10 @@ fn restore_header(move reply: http.Response, expiry: i64) -> http.Response fails
 
 fn restore_status(dir: str, meta: Metadata) -> str
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let expiry=restore_expiry(dir,meta,std.sys.Clock.wall().ns)?
+    let (expiry,pending)=restore_window(dir,meta,std.sys.Clock.wall().ns)?
+    if pending {
+        return "<RestoreStatus><IsRestoreInProgress>true</IsRestoreInProgress></RestoreStatus>"
+    }
     if expiry==0 { return "" }
     let stamp=std.time.format_rfc3339(std.time.Timestamp { ns:expiry })
     "<RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>$stamp</RestoreExpiryDate></RestoreStatus>"
@@ -91,11 +103,13 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Tra
     -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if monitored(meta) {
-        let (tier,_)=access_state(dir,meta)?
+        let (tier,stamp)=access_state(dir,meta)?
         if tier.is_empty() { return error_response(403,"InvalidObjectState") }
         if (try restore_days(req.body_bytes(),tier=="DEEP_ARCHIVE_ACCESS",true)).is_err() {
             return error_response(400,"InvalidRequest")
         }
+        if restore_pending(dir,meta)? { return error_response(409,"RestoreAlreadyInProgress") }
+        if restore_delay()?>0 { return queue_restore(dir,meta,0,tier,stamp,mut transfer)? }
         restored_notice(mut transfer,meta,"")
         event_intent(dir,"$dir/.restores/${acl_name(dir,meta)}",transfer.event_id,0,transfer.notices)?
         save_access(dir,meta,std.time.format_rfc3339(std.sys.Clock.wall()),"",transfer.stage)?
@@ -107,10 +121,14 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Tra
     }
     let now=std.sys.Clock.wall()
     let prior=restore_record(dir,meta)?
+    if prior is .Some(saved) && saved.headers.contains("restore-due") { return error_response(409,"RestoreAlreadyInProgress") }
     let active=if prior is .Some(grant) { std.time.parse_rfc3339(grant.until)?.ns>now.ns } else { false }
-    let day=now.ns/86400000000000+days+1
-    if day>std.i64.MAX/86400000000000 { return error_response(400,"InvalidArgument") }
-    let expiry=std.time.format_rfc3339(std.time.Timestamp { ns:day*86400000000000 })
+    let .Some(expiry)=(try restore_deadline(now.ns,days)).ok() else { return error_response(400,"InvalidArgument") }
+    if !active {
+        // A fresh restore may replace an elapsed window before maintenance.
+        if prior.is_some() && transfer.notify { transfer.notices.push(restore_notice("Delete",meta)) }
+        if restore_delay()?>0 { return queue_restore(dir,meta,days,"",std.time.format_rfc3339(now),mut transfer)? }
+    }
     let record=Metadata { key:acl_name(dir,meta),size:0,media:"application/x-kooler-restore",
         modified:std.time.format_rfc3339(now),etag:meta.etag.clone(),until:expiry,
         sha256:std.enc.hex_32(std.crypto.sha256("")),headers:Map.new<str,str>() }
@@ -122,8 +140,6 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Tra
         store_sidecar(dir,".restores",record,transfer.stage)?
         return http.Response.empty(200)
     }
-    // A fresh restore may replace an elapsed window before maintenance.
-    if prior.is_some() && transfer.notify { transfer.notices.push(restore_notice("Delete",meta)) }
     restored_notice(mut transfer,meta,record.until)
     event_intent(dir,"$dir/.restores/${record.key}",transfer.event_id,0,transfer.notices)?
     store_sidecar(dir,".restores",record,transfer.stage)?
@@ -161,6 +177,7 @@ fn expire_restores(dir: str, mut names: Vec<str>, id: str = "") -> Vec<Notice>
         let path="$dir/.restores/$name"
         if !std.sys.Fs.exists(path)? { continue }
         let record=metadata(path)?
+        if record.headers.contains("restore-due") { continue }
         let .Some(key)=record.headers.lookup("restore-key") else { continue }
         if !archive_class(record) || !valid_version(record.version) || std.time.parse_rfc3339(record.until)?.ns>now { continue }
         for source in [object_path(dir,key),"${history(dir,key)}/${record.version}.ver"] {

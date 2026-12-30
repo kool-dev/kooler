@@ -359,10 +359,13 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     }
     // An expired grant must not revalidate a cached payload with a 304.
     let expiry=0i64
+    let pending=false
     let (tier,_)=access_state(dir,meta)?
     if !tier.is_empty() && method==.Get && !params.contains("attributes") { return error_response(403,"InvalidObjectState") }
     if archive_class(meta) && !params.contains("attributes") {
-        expiry=restore_expiry(dir,meta,std.sys.Clock.wall().ns)?
+        let (until,queued)=restore_window(dir,meta,std.sys.Clock.wall().ns)?
+        expiry=until
+        pending=queued
         if method==.Get && expiry==0 { return error_response(403,"InvalidObjectState") }
     }
     let condition = read_condition(req, meta, "")?
@@ -421,6 +424,9 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     }
     let response = http.Response { status, content_type: meta.media.clone(), headers: "", body: .SizedEmpty(b-a) }
     response=restore_header(move response,expiry)?
+    if method==.Head && (pending || (!tier.is_empty() && restore_pending(dir,meta)?)) {
+        response=response.with_header("x-amz-restore","ongoing-request=\"true\"")
+    }
     if !tier.is_empty() { response=response.with_header("x-amz-archive-status",tier) }
     if path.ends_with(".obj") { response = with_expiration(move response,dir,meta) }
     response=encryption_headers(move response,meta)

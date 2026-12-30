@@ -143,6 +143,9 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
     if archive_class(meta) {
         reply=restore_header(move reply,expiry)?.with_header("x-amz-storage-class",storage_class(meta))
     }
+    if req.method()==.Head && expiry==0 && restore_pending(dir,meta)? {
+        reply=reply.with_header("x-amz-restore","ongoing-request=\"true\"")
+    }
     if result==206 { reply=reply.with_header("Content-Range","bytes $start-${end-1}/${meta.size}") }
     if !tier.is_empty() { reply=reply.with_header("x-amz-archive-status",tier) }
     for name in ["cache-control","content-encoding","content-language","expires"] {

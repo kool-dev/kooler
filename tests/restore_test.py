@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -363,6 +364,120 @@ def ha(root):
     )
 
 
+def queue_job(client):
+    client.create_bucket(Bucket=bucket)
+    client.create_bucket(Bucket=events.QUEUE)
+    client.put_bucket_versioning(
+        Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+    )
+    subscribe(client, ["s3:ObjectRestore:*"])
+    v = client.put_object(**obj, Body=DATA, StorageClass="DEEP_ARCHIVE")["VersionId"]
+    old = dict(obj, VersionId=v)
+    response = client.restore_object(**obj, RestoreRequest=DAY)
+    assert response["ResponseMetadata"]["HTTPStatusCode"] == 202
+    assert client.head_object(**old)["Restore"] == 'ongoing-request="true"'
+    expect(
+        409,
+        "RestoreAlreadyInProgress",
+        client.restore_object,
+        **old,
+        RestoreRequest=DAY,
+    )
+    expect(403, "InvalidObjectState", client.get_object, **old)
+    listing = client.list_objects_v2(
+        Bucket=bucket, OptionalObjectAttributes=["RestoreStatus"]
+    )
+    assert listing["Contents"][0]["RestoreStatus"] == {"IsRestoreInProgress": True}
+    client.put_object(**obj, Body=DATA, StorageClass="DEEP_ARCHIVE")
+    versions = client.list_object_versions(
+        Bucket=bucket, OptionalObjectAttributes=["RestoreStatus"]
+    )["Versions"]
+    assert [
+        v["VersionId"]
+        for v in versions
+        if v.get("RestoreStatus", {}).get("IsRestoreInProgress")
+    ] == [old["VersionId"]]
+    assert len(events.messages(client)) == 1
+    assert client.head_object(**old)["Restore"] == 'ongoing-request="true"'
+    return old
+
+
+def check_job(client, old):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        head = client.head_object(**old)
+        if (
+            'ongoing-request="false"' in head.get("Restore", "")
+            and len(events.messages(client)) == 2
+        ):
+            break
+        time.sleep(0.15)
+    else:
+        raise AssertionError(head)
+    assert head["ServerSideEncryption"] == "AES256"
+    expiry = parsedate_to_datetime(head["Restore"].split('"')[3])
+    assert client.get_object(**old)["Body"].read() == DATA
+    locked(client, obj)
+    rows = []
+    for key in events.messages(client):
+        [row] = json.load(client.get_object(Bucket=events.QUEUE, Key=key)["Body"])[
+            "Records"
+        ]
+        assert row["s3"]["object"]["versionId"] == old["VersionId"]
+        if row["eventName"] == "ObjectRestore:Completed":
+            data = row["glacierEventData"]["restoreEventData"]
+            assert (
+                datetime.fromisoformat(data["lifecycleRestorationExpiryTime"]) == expiry
+            )
+        rows.append(row["eventName"])
+    assert sorted(rows) == ["ObjectRestore:Completed", "ObjectRestore:Post"]
+
+
+def jobs(root, cluster):
+    key = root / "job-key"
+    key.write_bytes(os.urandom(32))
+    if cluster:
+        volumes = seed(root, 0)
+        with deployment(
+            "kooler:local", True, 4, False, volumes, key, restore_seconds=6
+        ) as (connect, nodes):
+            clients, _ = connect()
+            leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
+            old = queue_job(clients[leader])
+            docker("kill", nodes[leader])
+            client = clients[(leader + 1) % 3]
+            successor = int(ready(client.meta.endpoint_url).split("-")[-1])
+            assert successor != leader
+            check_job(client, old)
+            docker("start", nodes[leader])
+            clients, _ = connect()
+            ready(clients[leader].meta.endpoint_url)
+            docker("kill", nodes[successor])
+            ready(clients[leader].meta.endpoint_url)
+            check_job(clients[leader], old)
+        print(
+            "Encrypted HA: pending restore survived leader loss and restored only the retained version"
+        )
+    else:
+        store = str(root / "jobs")
+        procs = []
+        with server(
+            store,
+            processes=procs,
+            KOOLER_SSE_KEY_FILE=str(key),
+            KOOLER_RESTORE_SECONDS="3",
+        ) as (client, _):
+            old = queue_job(client)
+            procs[0].kill()
+            procs[0].wait(timeout=5)
+        with server(store, KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
+            check_job(client, old)
+            assert not list((Path(store) / bucket / ".restore-jobs").iterdir())
+        with server(store, KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
+            check_job(client, old)
+        print("Encrypted standalone: pending restore survived SIGKILL and two restarts")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -370,3 +485,5 @@ if __name__ == "__main__":
             ha(root)
         else:
             standalone(root / "store")
+    with tempfile.TemporaryDirectory() as directory:
+        jobs(Path(directory), "--ha" in sys.argv)

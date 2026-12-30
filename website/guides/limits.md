@@ -100,6 +100,9 @@ deletes in `0.9.0`.**
 - On `main`, `GLACIER` and `DEEP_ARCHIVE` use the same local capacity as
   `STANDARD`. [RestoreObject](OPERATIONS.md#restore-an-archived-object)
   opens a read window of 1–36,500 days, rounded up to UTC midnight.
+  `KOOLER_RESTORE_SECONDS` sets a minimum delay of 1–86,400 seconds for
+  background restores. The default `0` keeps immediate access. A pending
+  job blocks reads and cannot be upgraded to a faster tier.
   [Local queues](/kooler/notifications/#wait-for-a-restore) support restore
   initiation, completion and expiry. No offline retrieval or SELECT restore jobs.
 - Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,

@@ -1,0 +1,131 @@
+namespace kooler
+
+fn restore_delay() -> i64 needs { std.sys.Env } fails { std.Malformed } {
+    let seconds=std.num.parse_u64(std.sys.Env.var("KOOLER_RESTORE_SECONDS") ?? "0") ?? 86401
+    if seconds>86400 { fail std.Malformed { at:0 } }
+    seconds.to_i64()*1000000000
+}
+
+fn restore_deadline(now: i64, days: i64) -> str fails { std.Malformed } {
+    if days<1 || days>36500 { fail std.Malformed { at:0 } }
+    let day=now/86400000000000+days+1
+    if day>std.i64.MAX/86400000000000 { fail std.Malformed { at:0 } }
+    std.time.format_rfc3339(std.time.Timestamp { ns:day*86400000000000 })
+}
+
+fn restore_pending(dir: str, meta: Metadata) -> bool
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let (_,pending)=restore_window(dir,meta,0)?
+    pending
+}
+
+fn clear_restore_job(dir: str, name: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let path="$dir/.restore-jobs/$name"
+    if !std.sys.Fs.exists(path)? { return }
+    std.sys.Fs.remove(path)?
+    changed(path)?
+    sync_dir("$dir/.restore-jobs")?
+}
+
+// The marker is only a scan hint. Sync it first so a crash can leave a
+// redundant marker but cannot hide a pending job from the next worker.
+fn queue_restore(dir: str, meta: Metadata, days: i64, tier: str, stamp: str, mut transfer: Transfer)
+    -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let name=acl_name(dir,meta)
+    let job=Metadata { key:name.clone(),version:meta.version.clone(),etag:meta.etag.clone(),
+        size:0,modified:stamp.clone(),media:"application/x-kooler-restore",
+        sha256:std.enc.hex_32(std.crypto.sha256("")),headers:Map.new<str,str>() }
+    job.headers.insert("x-amz-storage-class",storage_class(meta))
+    if !tier.is_empty() { job.headers.insert("x-amz-archive-status",tier.clone()) }
+    job.headers.insert("restore-key",meta.key.clone())
+    job.headers.insert("restore-days","$days")
+    job.headers.insert("restore-due","${std.sys.Clock.wall().ns+restore_delay()?}")
+    let folder="$dir/.restore-jobs"
+    if !std.sys.Fs.exists(folder)? {
+        std.sys.Fs.make_dir_all(folder)?
+        sync_dir(dir)?
+    }
+    raft_write(folder,name,"1")?
+    changed("$folder/$name")?
+    if transfer.notify { transfer.notices.push(restore_notice("Post",meta)) }
+    event_intent(dir,"$dir/.restores/$name",transfer.event_id,0,transfer.notices)?
+    store_sidecar(dir,".restores",job,transfer.stage)?
+    http.Response.empty(202)
+}
+
+// The current key may have been overwritten since acceptance. Only the
+// original generation can receive access, even for identical payloads.
+fn restore_source(dir: str, job: Metadata) -> Option<Metadata>
+    needs { std.sys.Env, std.sys.Fs, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let .Some(key)=job.headers.lookup("restore-key") else { fail std.Malformed { at:0 } }
+    if !valid_version(job.version) { fail std.Malformed { at:0 } }
+    for path in [object_path(dir,key),"${history(dir,key)}/${job.version}.ver"] {
+        if !std.sys.Fs.exists(path)? { continue }
+        let meta=metadata(path)?
+        if meta.deleted || meta.key!=key || acl_name(dir,meta)!=job.key { continue }
+        if restore_record(dir,meta)?.is_some() { return .Some(move meta) }
+    }
+    .None
+}
+
+// Called by worker zero under the outbox's exclusive lock and quorum
+// check. A committed grant wins over any marker left by an interruption.
+fn finish_restore(marker: str, reserve: u64)
+    needs { Catalog, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir=std.path.parent(std.path.parent(marker) ?? "") ?? ""
+    let name=leaf(marker)
+    let path="$dir/.restores/$name"
+    let now=std.sys.Clock.wall()
+    let source: Option<Metadata> = .None
+    let expiry=""
+    if std.sys.Fs.exists(path)? {
+        let job=metadata(path)?
+        if job.key!=name { fail std.sys.io(.Invalid,path) }
+        if job.headers.lookup("restore-due") is .Some(due) {
+            let deadline=std.num.parse_i64(due) ?? fail std.Malformed { at:0 }
+            if deadline>now.ns { return }
+            source=restore_source(dir,job)?
+            let days=std.num.parse_i64(job.headers.get("restore-days") ?? "") ?? -1
+            if archive_class(job) {
+                expiry=restore_deadline(now.ns,days)?
+            } else if days!=0 || storage_class(job)!="INTELLIGENT_TIERING" { fail std.Malformed { at:0 } }
+        }
+    }
+    let ha=cluster_member()
+    let journal="${root()}/.changes"
+    if ha && std.sys.Fs.exists(journal)? { fail std.sys.io(.Invalid,journal) }
+    if !ha { let _=seal_intents(dir)? }
+    let done=false
+    defer { if ha && !done { let _=barrier("abort") } }
+    if ha { begin_publication(journal)? }
+    let paths=Vec.new<str>()
+    if source is .Some(meta) {
+        let notify=std.sys.Fs.exists("$dir/.notification")?
+        let id=if notify { random_id()? } else { "" }
+        let notices: Vec<Notice>=[restore_notice("Completed",meta,expiry)]
+        event_intent(dir,path,id,0,notices)?
+        let stage="${root()}/.staging/restore"
+        let stamp=std.time.format_rfc3339(now)
+        if monitored(meta) {
+            save_access(dir,meta,stamp,"",stage)?
+        } else {
+            let grant=metadata(path)?
+            let _=grant.headers.remove("restore-days")
+            let _=grant.headers.remove("restore-due")
+            grant.modified=stamp
+            grant.until=move expiry
+            store_sidecar(dir,".restores",grant,stage)?
+        }
+        if notify { paths=if ha { enqueue_events(dir,id,notices)? } else { seal_intents(dir)? } }
+    }
+    clear_restore_job(dir,name)?
+    if ha {
+        if !publish_changes() { fail std.sys.io(.Invalid,"restore commit") }
+        std.sys.Fs.remove(journal)?
+    }
+    done=true
+    send_events(paths,reserve)
+}
