@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import time
 import urllib.request
@@ -11,7 +12,7 @@ from contextlib import contextmanager
 import boto3
 import pexpect
 from botocore.config import Config
-from botocore.exceptions import ClientError, HTTPClientError
+from botocore.exceptions import ClientError, ConnectionClosedError, HTTPClientError
 
 BUCKET = "power-test"
 ITEM = {"Bucket": BUCKET, "Key": "history"}
@@ -56,7 +57,7 @@ def boot(first=False):
         vm.expect_exact("GUEST_READY")
         yield vm
     except Exception:
-        print("Guest serial output:", vm.before[-1500:])
+        print("Guest serial output:", vm.before[-4096:])
         raise
     finally:
         if vm.isalive():
@@ -141,8 +142,8 @@ def verify(vm, leader, versions, marker, current):
     expected.update({(k, v): body for k, (v, body) in current.items()})
     for row in history["Versions"]:
         key, version = row["Key"], row["VersionId"]
-        if key == "trigger" and key not in current:
-            # Commit 128 was durable but the caller never received its reply.
+        if key in ("trigger", "checkpoint-full") and key not in current:
+            # The checkpoint trigger committed before the caller lost its reply.
             current[key] = (version, b"x")
             expected[key, version] = b"x"
         assert row["IsLatest"] == (current[key][0] == version)
@@ -163,6 +164,64 @@ def verify(vm, leader, versions, marker, current):
     print(
         f"All {len(history['Versions'])} versions and delete marker verified at commit {commit}"
     )
+
+
+def failed_write(error):
+    if isinstance(error, ClientError):
+        assert error.response["ResponseMetadata"]["HTTPStatusCode"] == 503, error
+        return "HTTP 503"
+    assert isinstance(error, ConnectionClosedError), error
+    return "connection closed"
+
+
+def exhaust_log(vm, leader):
+    followers = [i for i in range(3) if i != leader]
+    cut = state(vm, leader)["commit"]
+    for i in followers:
+        assert "LOG_LIMIT" in command(vm, "limit", i)
+    try:
+        client(leader).put_object(**ITEM, Body=os.urandom(2 * 1024 * 1024))
+    except (ClientError, ConnectionClosedError) as exc:
+        outcome = failed_write(exc)
+    else:
+        raise AssertionError("acknowledged overwrite without durable majority")
+    disk = state(vm, leader)
+    assert disk["last"] == cut + 1 and disk["commit"] == cut, disk
+    for i in followers:
+        disk = state(vm, i)
+        assert disk["last"] == disk["commit"] == cut, disk
+        partial = command(vm, "partial", i)
+        assert "No space left on device" in partial, partial
+        size = max(map(int, re.findall(r"PARTIAL (\d+)", partial)))
+        assert 131072 <= size < 2 * 1024 * 1024, partial
+        print(f"Full follower {i}: partial Raft file {size} bytes, commit {cut}")
+    print(f"No acknowledgement for overwrite at {cut + 1}: {outcome}")
+    return followers
+
+
+def exhaust_checkpoint(vm, leader, current):
+    s3 = client(leader)
+    states = [state(vm, i) for i in range(3)]
+    before = states[leader]
+    target = before["base"] + 128
+    for n in range(before["commit"] + 1, target):
+        key = f"checkpoint/{n}"
+        current[key] = put(s3, key, b"c")
+    assert state(vm, leader)["commit"] == target - 1
+    with ThreadPoolExecutor(1) as pool:
+        vm.sendline(f"exhaust {leader}")
+        pending = pool.submit(put, s3, "checkpoint-full", b"x")
+        vm.expect_exact("CHECKPOINT_IN_PROGRESS", timeout=15)
+        vm.expect_exact("No space left on device")
+        vm.expect_exact("CHECKPOINT_FAILED")
+        vm.expect_exact("DONE")
+        outcome = failed_write(pending.exception(timeout=15))
+    disk = state(vm, leader)
+    assert disk["base"] == before["base"] and disk["commit"] == target, disk
+    print(
+        f"Full checkpoint at commit {target}: previous base {disk['base']} intact, {outcome}"
+    )
+    return [disk["base"] for disk in states]
 
 
 def main():
@@ -230,7 +289,36 @@ def main():
     with boot() as vm:
         for i in range(3):
             command(vm, "start", i)
-        verify(vm, ready(), versions, marker, current)
+        leader = ready()
+        verify(vm, leader, versions, marker, current)
+        followers = exhaust_log(vm, leader)
+
+    with boot() as vm:
+        # Elect from the two matching prefixes before the old leader can
+        # replicate its longer, uncommitted suffix.
+        for i in followers:
+            command(vm, "release", i)
+            command(vm, "start", i)
+        winner = ready(followers[0])
+        command(vm, "start", leader)
+        verify(vm, winner, versions, marker, current)
+        bases = exhaust_checkpoint(vm, winner, current)
+
+    with boot() as vm:
+        command(vm, "release", winner)
+        for i in range(3):
+            command(vm, "start", i)
+        leader = ready()
+        versions.append(put(client(leader), "history", os.urandom(8197)))
+        current["history"] = versions[-1]
+        verify(vm, leader, versions, marker, current)
+        # Each follower compacts after local replay, so the bases can differ.
+        for i, base in enumerate(bases):
+            disk = state(vm, i)
+            assert base + 128 <= disk["base"] <= disk["commit"], disk
+            print(f"Voter {i}: checkpoint {base} -> {disk['base']}")
+        assert "checkpoint-full" in current
+        print("Recovered checkpoint on all voters and verified a new overwrite")
 
 
 if __name__ == "__main__":

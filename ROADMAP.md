@@ -6,7 +6,7 @@ of cluster services. Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
 requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
-**Next:** test sustained HA failures, including full disks during log and checkpoint writes.
+**Next:** test prolonged partitions and qualify recovery on deployment storage.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -303,9 +303,16 @@ tag identifies a build; production readiness requires the checks below.
   volume](tests/docker_test.py) and 8 MiB per HA voter, all on tmpfs.
   Both modes preserved the previous object and accepted a smaller write.
   Both encrypted HA versions survived leader isolation.
-- [ ] Test full disks during log and checkpoint writes, prolonged partitions
-  and physical power loss on deployment storage. Compare recovered versions and
-  bytes against the acknowledged write history.
+- [x] Fill [virtual ext4 disks](tests/power/power.py) during Raft log and
+  checkpoint writes on `main`. Both followers stopped at 438,272 bytes
+  and commit 131. The overwrite received no acknowledgement. Electing
+  from the matching prefixes preserved all 125 versions and the delete
+  marker. The leader then ran out of space building checkpoint 257.
+  Its previous base stayed at 129. After restart and another overwrite,
+  all 251 versions and the marker matched at commit 259. All three
+  catalogs passed integrity and quota checks with no pending writes.
+- [ ] Test prolonged partitions and physical power loss on deployment storage.
+  Compare recovered versions and bytes against the acknowledged write history.
 - [ ] Measure failover and restore times on real persistent volumes. Rehearse
   upgrade, rollback and disaster recovery using the published runbooks.
 - [ ] Evaluate online voter replacement, rebalancing and live erasure coding

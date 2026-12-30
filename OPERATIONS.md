@@ -777,11 +777,18 @@ free space, filesystem errors and the storage key on that voter. Kooler
 retries from the committed log. Never edit `.work` or `.raft` to advance
 the index manually.
 
+If a voter runs out of space during Raft replication or checkpointing,
+expand the volume or remove unrelated files. Leave Kooler's files intact.
+Restart any stopped voter on its original volume and check that its
+commit index catches up. If a PUT lost its reply, check the object's
+checksum and version history before retrying. A failed checkpoint can
+leave a committed version even when the client saw a connection error.
+
 Before production use, run workload-specific sustained load, disk-full and
 power-loss tests on the target filesystem, exercise backup restoration,
 measure recovery time and replica lag, and arrange independent security
 review. The included tests cover process failure, byte corruption,
-upload space exhaustion and guest power loss on virtual ext4 disks.
+upload space exhaustion, full Raft volumes and guest power loss on virtual ext4 disks.
 `make power-test` drops the guest's RAM and filesystem cache. The host
 and its drives stay powered. Test the actual storage controller, write
 cache and volume provider separately before relying on their durability.

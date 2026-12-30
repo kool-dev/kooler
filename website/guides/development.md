@@ -67,7 +67,7 @@ make js-test       # AWS SDK v3; needs Node 24+ and npm
 make console-test  # Playwright; needs Chromium on PATH or installed by Playwright
 make image
 make ha-test       # same image, disposable four-node kind cluster
-make power-test    # cut power to a disposable Linux guest with four ext4 disks
+make power-test    # power loss and full disks in a disposable Linux guest
 python3 tests/docker_test.py
 uv run --with boto3 python tests/load.py --objects 10000
 uv run --with boto3 python tests/large_test.py  # requires 10 GiB free
@@ -100,3 +100,16 @@ client's records. It cuts guest power again after a successful overwrite
 and repeats the checks. SQLite's integrity check, current keys, version
 IDs, encryption flags, sizes, quota usage and pending writes must agree
 with the recovered objects on each volume.
+
+The same guest exercises two disk failures on `main`:
+
+1. Leave 512 KiB free on each follower and overwrite a versioned object
+   with 2 MiB. Check that both Raft transfers stopped partway through,
+   neither follower sealed the entry and the client received no success.
+   Free the space and start the followers first so they elect a leader
+   from their common prefix. Rejoin the old leader and verify every version.
+2. Pause the leader while it links a new checkpoint, fill its disk and
+   resume it. The commit must survive even though the checkpoint failed
+   and the client lost the reply. Free the space, restart all voters and
+   write another version. Each voter must advance its own checkpoint and
+   apply the same committed history.

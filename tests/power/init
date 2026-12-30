@@ -35,6 +35,18 @@ export KOOLER_GROUP=store KOOLER_WORKERS=2
 export KOOLER_ACCESS_KEY=test KOOLER_SECRET_KEY=secret KOOLER_DATA=/data
 export KOOLER_BIND=0.0.0.0
 export KOOLER_SSE_KEY_FILE=/storage.key
+# Charge only this disposable 256 MiB ext4 image. Preallocate most of it
+# and require an actual failed write, even with root's reserved blocks.
+fill() {
+    sync
+    fallocate -l 200M "$vol/ballast"
+    if dd if=/dev/zero of="$vol/tail" bs=65536 count=1024 2>/run/fill; then
+        echo FILL_FAILED
+        return 1
+    fi
+    grep 'No space left on device' /run/fill
+    sync
+}
 echo GUEST_READY
 while read -r op i; do
     vol=/mnt/$i
@@ -58,15 +70,43 @@ while read -r op i; do
                 SELECT key,json_extract(meta,"$.version"),size,json_extract(meta,"$.encrypted") FROM objects ORDER BY key;'
             ;;
         cursor) cat "$vol/.work/.resume" 2>/dev/null || true; echo ;;
-        arm)
+        limit)
+            fallocate -l 524288 "$vol/reserve"
+            fill
+            rm "$vol/reserve"
+            sync
+            echo LOG_LIMIT
+            ;;
+        partial)
+            # A failed append must leave an unsealed, short payload.
+            test ! -e "$vol/.raft/tmp/entry"
+            stat -c 'PARTIAL %s' "$vol"/.raft/tmp/[0-9]*
+            if dd if=/dev/zero of="$vol/probe" bs=131072 count=1 2>/run/probe; then
+                echo SPACE_REMAINING
+            else
+                grep 'No space left on device' /run/probe
+            fi
+            rm -f "$vol/probe"
+            ;;
+        release) rm "$vol/ballast" "$vol/tail"; sync ;;
+        arm|exhaust)
             pid=$(cat "/run/pid$i")
             # Ordinary appends contain fewer than nine files in this workload.
             # Freeze the coordinator while it is linking the checkpoint.
-            while [ ! -e "$vol/.raft/tmp/8" ]; do test ! -e "$vol/.raft/s128"; done
+            while [ ! -e "$vol/.raft/tmp/8" ]; do kill -0 "$pid"; done
             kill -STOP "$pid"
             test -e "$vol/.raft/tmp/8"
-            test ! -e "$vol/.raft/s128"
             echo CHECKPOINT_IN_PROGRESS
+            if [ "$op" = exhaust ]; then
+                fill
+                kill -CONT "$pid"
+                while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+                test -e "$vol/.raft/tmp/8"
+                test ! -s "$vol/.raft/tmp/entry"
+                echo CHECKPOINT_FAILED
+            else
+                test ! -e "$vol/.raft/s128"
+            fi
             ;;
     esac
     echo DONE

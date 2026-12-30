@@ -5,7 +5,7 @@ mkdir -p root/bin root/dev root/proc root/sys root/run root/tmp root/mnt root/ap
 cp /bin/busybox root/bin/
 cp init root/init
 chmod +x root/init
-for tool in ip socat sqlite3; do
+for tool in ip socat sqlite3 fallocate; do
     cp "$(command -v "$tool")" root/bin/
     ldd "$(command -v "$tool")" | awk '/=> \// {print $3} /^\s*\// {print $1}' |
         xargs -r cp -L --parents -t root

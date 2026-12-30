@@ -44,7 +44,7 @@ jobs:
       - run: make image
       - run: python3 tests/docker_test.py
       - run: uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
-      - name: Cut VM power during checkpoint and after acknowledged overwrite
+      - name: Test guest power loss and full Raft log and checkpoint volumes
         run: make power-test
       - name: Validate chart and test Kubernetes pod replacement
         run: |

@@ -207,6 +207,12 @@ least 100 GiB **on each voter**, plus space for history, staged uploads,
 the Raft log and recovery. Three 100 GiB volumes won't hold 300 GiB of
 distinct photos.
 
+On `main`, a follower that runs out of space while receiving an entry
+cannot count toward that write's majority. A checkpoint can also fail
+after the majority has stored the write. The previous checkpoint and
+the committed log still cover the new data. Voters compact independently,
+so their checkpoint indexes can differ even when their commit indexes agree.
+
 ### When a request fails
 
 | Situation | What your application should do |
