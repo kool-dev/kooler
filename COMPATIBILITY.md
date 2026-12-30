@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates scheduled bucket inventories,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -149,7 +149,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
 | RenameObject | No | Directory buckets |
 | RestoreObject | No | Archive retrieval |
-| SelectObjectContent | No | S3 Select |
+| SelectObjectContent | Partial | [SQL subset](OPERATIONS.md#query-an-object) over CSV, JSON Lines and JSON documents, including gzip. Streams CSV or JSON with progress, statistics and terminal events. No Parquet, BZIP2 or `ScanRange`. |
 | UpdateBucketMetadataAnnotationTableConfiguration | No | Metadata tables |
 | UpdateBucketMetadataInventoryTableConfiguration | No | Metadata tables |
 | UpdateBucketMetadataJournalTableConfiguration | No | Metadata tables |

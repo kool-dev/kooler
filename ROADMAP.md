@@ -57,6 +57,13 @@ tag identifies a build; production readiness requires the checks below.
   Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
+- [x] Stream [S3 Select](OPERATIONS.md#query-an-object) on `main`.
+  [Blood tests](src/objects/select_tests.blood) exercise byte boundaries,
+  event CRCs, SQL validation and object permissions. [Signed clients](tests/select_test.py)
+  verified CSV, gzip JSON, terminal errors, a concurrent 8 MiB overwrite
+  and scoped reads after encrypted HA failover. A local single-worker
+  CSV count took 0.289 s for 524,288 rows (64 MiB). The worker's peak RSS
+  rose from 16,084 KiB after the 4 MiB run to 16,260 KiB after the 64 MiB run.
 - [x] Add the four [bucket inventory APIs](OPERATIONS.md#bucket-inventory)
   and scheduled gzip CSV delivery on `main`. [Blood tests](src/buckets/inventory_tests.blood)
   cover weekly scheduling, 300 catalog rows, revoked access and a recreated

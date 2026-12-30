@@ -44,6 +44,7 @@ fn error_response(status: u16, code: str) -> http.Response {
         "NoSuchUpload" => "The specified multipart upload does not exist.",
         "BucketNotEmpty" => "The bucket you tried to delete is not empty.",
         "InvalidRange" => "The requested range is not satisfiable.",
+        "InvalidExpression" => "The SQL expression is invalid or uses an unsupported Select feature.",
         "PreconditionFailed" => "At least one of the preconditions you specified did not hold.",
         "BadDigest" => "The supplied digest did not match the received data.",
         "InvalidDigest" => "The Content-MD5 you specified is not valid.",
@@ -88,12 +89,18 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, Native, std.sys.Stdio, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = request_path(req)?
     let method = req.method()
-    if method != .Get && method != .Head && std.sys.Fs.exists("$base/.fenced")? {
+    let selecting=params.contains("select")
+    if selecting && (method!=.Post || path=="/" || path.starts_with("/.kooler/") || params.lookup("select-type")!=.Some("2") ||
+        req.header("x-amz-copy-source").is_some() || req.header("range").is_some() || browser_post(req)) {
+        return error_response(400,"InvalidRequest")
+    }
+    if !selecting && method != .Get && method != .Head && std.sys.Fs.exists("$base/.fenced")? {
         return error_response(503, "ServiceUnavailable")
     }
     if path=="/.kooler/keys" { return key_api(req,transfer.access)? }
     let annotation=params.contains("annotation")
     let controls = if annotation { 1u64 } else { 0u64 }
+    if selecting { controls+=1 }
     for name in ["policy", "policyStatus", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
         "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "metrics", "inventory", "intelligent-tiering", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
@@ -120,7 +127,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     if !valid_bucket(bucket) { return error_response(400, "InvalidBucketName") }
     let dir = "$base/$bucket"
     let has_key = end + 1 < path.len()
-    if annotation && !has_key { return error_response(400,"InvalidRequest") }
+    if (annotation || selecting) && !has_key { return error_response(400,"InvalidRequest") }
     if params.contains("policyStatus") {
         if has_key || method!=.Get { return error_response(400,"InvalidRequest") }
         return policy_status(dir,bucket,transfer.access)?
@@ -270,6 +277,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             "max-keys", "continuation-token", "start-after", "marker", "location", "fetch-owner"]
     for name in params.keys_view() {
         if name == "x-id" || name.starts_with("X-Amz-") { continue }
+        if selecting && (name=="select" || name=="select-type") { continue }
         if params.contains("X-Amz-Signature") && (name=="x-amz-expected-bucket-owner" || name=="x-amz-source-expected-bucket-owner" ||
             name == "x-amz-checksum-mode" || name=="x-amz-checksum-crc64nvme" ||
             name == "x-amz-sdk-checksum-algorithm" || name == "x-amz-checksum-crc32" ||
@@ -338,6 +346,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             if c < 32 || c == 65534 || c == 65535 { return error_response(400, "InvalidObjectName") }
         }
         if annotation { return object_annotation(req,dir,key,params,mut transfer)? }
+        if selecting { return select_object(req,dir,key,mut transfer)? }
         let response = if multi { multipart(req, dir, bucket, key, params, mut transfer)? }
             else { object(req, base, dir, key, params, mut transfer)? }
         let committed = if multi { method == .Post && params.contains("uploadId") && !params.contains("uploads") }

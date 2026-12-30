@@ -33,6 +33,14 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
+On `main`, [S3 Select](OPERATIONS.md#query-an-object) pins the same file
+as a GET. In HA, the leader checks quorum first. The worker releases the
+locks before processing 64 KiB blocks. The [Blood query parser](src/objects/select_plan.blood)
+builds a plan for one object. Queries never run against SQLite. The
+[streaming reader](src/objects/select_stream.blood) carries partial records
+between blocks, checks encrypted blocks before decoding and frames results
+with CRC32 checksums. A slow client occupies a worker until the query ends.
+
 On `main`, the [Blood encryption code](src/storage/encryption.blood) buffers up to
 64 KiB of plaintext per staged write. Multipart completion uses the same
 buffer across part boundaries and the part index. OpenSSL authenticates

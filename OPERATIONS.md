@@ -390,6 +390,67 @@ restore access to a previously public file whose grant you revoked.
 For rollback, restore a complete pre-upgrade backup to fresh storage and
 review public access before serving traffic.
 
+### Query an object
+
+On `main`, `SelectObjectContent` reads the current object with
+`s3:GetObject` permission. Use a signed client. A public ACL alone
+doesn't authorize a query. For a CSV file with a `name,qty` header:
+
+```python
+import sys
+
+response = s3.select_object_content(
+    Bucket="example",
+    Key="orders.csv",
+    ExpressionType="SQL",
+    Expression="SELECT s.name, CAST(s.qty AS INT) AS qty FROM S3Object s "
+               "WHERE CAST(s.qty AS INT) >= 10 LIMIT 100",
+    InputSerialization={"CSV": {"FileHeaderInfo": "USE"}},
+    OutputSerialization={"JSON": {}},
+    RequestProgress={"Enabled": True},
+)
+complete = False
+for event in response["Payload"]:
+    if "Records" in event:
+        sys.stdout.buffer.write(event["Records"]["Payload"])
+    elif "Stats" in event:
+        print(event["Stats"]["Details"], file=sys.stderr)
+    elif "End" in event:
+        complete = True
+if not complete:
+    raise RuntimeError("Incomplete Select result")
+```
+
+Treat `Records` as a byte stream. A query can fail after sending rows,
+even with HTTP 200. Wait for `End` before accepting the result. If a
+leader fails midstream, discard partial results and retry. A retry reads
+the current generation, which may have changed.
+
+Use `SELECT *`, a list of columns with optional `AS` aliases, or
+`COUNT(*)`. `WHERE` supports comparisons (`=`, `!=`, `<>`, `<`, `<=`,
+`>`, `>=`) against string, number or boolean literals joined by `AND`.
+Use single quotes around strings and double quotes around field names
+with spaces. Field names are case-sensitive. `CAST` supports `INT`,
+`INTEGER`, `FLOAT` and `STRING`. Joins, grouping, sorting, `OR` and
+other aggregate functions are unavailable.
+
+- **CSV:** Use `FileHeaderInfo: USE` for names, `IGNORE` to skip a header,
+  or `NONE` for headerless input. With `IGNORE` or `NONE`, use `_1`, `_2`
+  and so on. Input uses LF or CRLF, a single-byte field delimiter, double
+  quotes and doubled quotes for escapes. Lines starting with `#` are
+  comments by default. Set `AllowQuotedRecordDelimiter` for multiline fields.
+- **JSON:** Use `{"JSON": {"Type": "LINES"}}` for one value per line.
+  For `DOCUMENT`, use `FROM S3Object` for one value or `FROM S3Object[*] s`
+  to stream a top-level array. Use an alias for nested paths like `s.user.id`.
+- **Compression:** Add `"CompressionType": "GZIP"` alongside `CSV` or
+  `JSON` in `InputSerialization`. Gzip input can expand to 1 GiB. For
+  example, query a [bucket inventory](#bucket-inventory) data file with
+  `{"CSV": {}, "CompressionType": "GZIP"}` and positional columns.
+
+`BytesScanned` counts source bytes read, `BytesProcessed` counts decoded
+input consumed and `BytesReturned` counts result bytes before event
+framing. `LIMIT` can stop a query before the end of the object.
+
 ### Object annotations
 
 On `main`, attach UTF-8 text to a specific object version without changing

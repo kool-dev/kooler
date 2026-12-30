@@ -49,6 +49,8 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/chunk_recovery.py
       - name: Verify inventory delivery across leader failures
         run: uv run --with boto3==1.45.9 python tests/inventory_test.py --ha
+      - name: Query encrypted CSV and JSON through a follower and after failover
+        run: uv run --with boto3==1.45.9 python tests/select_test.py --ha
       - name: Test guest power loss, full Raft volumes and aged lifecycle failover
         run: make power-test
       - name: Validate chart and test Kubernetes pod replacement

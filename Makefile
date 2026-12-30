@@ -11,6 +11,7 @@ test: build
 	uv run --with boto3 python tests/s3.py
 	uv run --with boto3==1.45.9 python tests/annotations_test.py
 	uv run --with boto3==1.45.9 python tests/inventory_test.py
+	uv run --with boto3==1.45.9 python tests/select_test.py
 	uv run --with boto3 python tests/buckets_test.py
 	uv run --with boto3 python tests/get_part_test.py
 	uv run --with boto3 --with awscrt python tests/checksum_test.py

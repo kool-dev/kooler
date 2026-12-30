@@ -45,6 +45,7 @@ shareable extern service Native {
 }
 
 struct Transfer {
+    selection: Option<SelectPlan> = .None
     tail: UploadTail = UploadTail {}
     assembly: str = ""
     notify: bool = false

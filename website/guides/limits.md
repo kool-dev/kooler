@@ -30,6 +30,12 @@ deletes in `0.9.0`.**
   markers and continuation tokens. SQLite indexes current keys. Version and
   multipart upload listings scan the filesystem and support prefix, delimiter,
   URL encoding and paired pagination markers.
+- On `main`, [S3 Select](OPERATIONS.md#query-an-object) reads UTF-8 CSV
+  or JSON. The request XML limit is 64 KiB. Queries allow 1,024 tokens,
+  64 projected columns and 16 comparisons. Input and output records are
+  limited to 1 MiB each, CSV to 4,096 fields and JSON to 64 nesting levels.
+  Each element of a streamed JSON array counts as a separate record.
+  Gzip input has a 1 GiB decoded limit.
 - On `main`, [bucket inventory](OPERATIONS.md#bucket-inventory) supports
   1,000 configurations per bucket and 100 per list page. IDs use 1–64
   ASCII letters, digits, dots, underscores or hyphens. Daily or weekly

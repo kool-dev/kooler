@@ -514,7 +514,8 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer close_file(move lock)
     // Global, bucket, object in that order. Cross-bucket copies and namespace
     // changes take the global lock alone to avoid inverted lock ordering.
-    let cluster_write = Native.member()!=0 && head.method!=.Get && !head_only && head.method!=.Options
+    let selecting=head.method==.Post && params.contains("select")
+    let cluster_write = Native.member()!=0 && head.method!=.Get && !head_only && head.method!=.Options && !selecting
     let exclusive = cluster_write || req.header("x-amz-copy-source").is_some() ||
         (!object_request && (head.method == .Put || head.method == .Delete))
     let waiting = if profile { Native.millis() } else { 0u64 }
@@ -523,7 +524,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     // any narrower locks, then recheck the settings during delivery.
     let logging = !preflight && !params.contains("logging") && valid_bucket(bucket) &&
         std.sys.Fs.exists("${root()}/$bucket/.logging")?
-    transfer.notify = (object_request || browser_post(req) || params.contains("delete")) &&
+    transfer.notify = !selecting && (object_request || browser_post(req) || params.contains("delete")) &&
         (head.method==.Put || head.method==.Post || head.method==.Delete) &&
         valid_bucket(bucket) && std.sys.Fs.exists("${root()}/$bucket/.notification")?
     if (logging || transfer.notify) && !exclusive {
@@ -539,7 +540,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     std.sys.Fs.lock(bucket_lock, if website || (!object_request && !head_only) { .Exclusive } else { .Shared })?
     let key_lock = std.sys.Fs.open("${root()}/.locks/k${key_hash[0..4]}", .ReadWriteCreateNoFollow)?
     defer close_file(move key_lock)
-    std.sys.Fs.lock(key_lock, if head.method == .Get || head_only { .Shared } else { .Exclusive })?
+    std.sys.Fs.lock(key_lock, if head.method == .Get || head_only || selecting { .Shared } else { .Exclusive })?
     let journal = "/data/.work/.changes"
     if Native.member()!=0 {
         if std.sys.Fs.exists(journal)? || !barrier("check") {
@@ -563,7 +564,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         }
         std.sys.Fs.remove(journal)?
     }
-    audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)
+    if transfer.selection.is_none() { audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length) }
     let rules=Map.new<str,MetricRule>()
     if object_request && !anonymous && !website && !preflight && !browser_post(req) {
         rules=metric_rules("${root()}/$bucket/.metrics") ?? {
@@ -616,6 +617,20 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     std.sys.Fs.lock(key_lock, .Unlock)?
     std.sys.Fs.lock(bucket_lock, .Unlock)?
     std.sys.Fs.lock(lock, .Unlock)?
+    if transfer.selection is .Some(plan) {
+        keep=false
+        let request_id=if id.is_empty() { random_id()? } else { id.clone() }
+        let tx=std.bytes.Bytes.new()
+        tx.push_str("HTTP/1.1 200 OK\r\n")
+        tx.push_bytes(http.date_header(std.sys.Clock.wall()))
+        tx.push_str("${reply.headers}x-amz-request-id: $request_id\r\nContent-Type: application/vnd.amazon.eventstream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+        send_bytes(peer,tx.view_of())?
+        stream_select(peer,file,plan,transfer.offset,transfer.length,mut sent)?
+        sample.processing_ms=Native.millis()-started
+        audit_request(req,bucket,target,ctx.access,200,transfer.size,sent)
+        let _=Native.count(6,sent)
+        return
+    }
     send_reply(peer, move reply, true, keep, id)?
     let buf = std.bytes.Bytes.new()
     while sent < transfer.length {

@@ -1,0 +1,245 @@
+namespace kooler
+
+struct SelectColumn {
+    path: Vec<str>
+    label: str
+    cast: str = ""
+}
+
+struct SelectTest {
+    column: SelectColumn
+    op: str
+    literal: std.json.Value
+}
+
+struct SelectPlan {
+    gzip: bool = false
+    json_in: bool = false
+    json_out: bool = false
+    document: bool = false
+    array: bool = false
+    header: str = "NONE"
+    separator: u8 = 44
+    output: str = ","
+    ending: str = "\n"
+    comments: u8 = 35
+    multiline: bool = false
+    quote_all: bool = false
+    progress: bool = false
+    columns: Vec<SelectColumn> = []
+    filters: Vec<SelectTest> = []
+    count: str = ""
+    limit: u64 = std.u64.MAX
+}
+
+fn select_object(req: http.Request, dir: str, key: str, mut transfer: Transfer) -> http.Response
+    needs { Native, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path=object_path(dir,key)
+    if !std.sys.Fs.exists(path)? { return error_response(404,"NoSuchKey") }
+    let meta=metadata(path)?
+    if meta.deleted || meta.key!=key { return error_response(404,"NoSuchKey") }
+    let .Some(fields)=(try elements(req.body_bytes(),"SelectObjectContentRequest")).ok() else { return error_response(400,"MalformedXML") }
+    let .Some(plan)=(try select_options(fields)).ok() else { return error_response(400,"InvalidRequest") }
+    let sql=value_of(fields,"SelectObjectContentRequest/Expression")
+    if (try parse_select(sql,mut plan)).is_err() { return error_response(400,"InvalidExpression") }
+    transfer.offset=std.sys.Fs.stat(path)?.len-overhead(meta)-meta.size
+    transfer.length=meta.size
+    transfer.encrypted=meta.encrypted
+    transfer.download=path.clone()
+    transfer.selection=.Some(move plan)
+    http.Response.empty(200)
+}
+
+fn select_options(fields: Vec<Element>) -> SelectPlan fails { std.Malformed } {
+    let root="SelectObjectContentRequest/"
+    let values=Map.new<str,str>()
+    let containers: Vec<str>=["InputSerialization","OutputSerialization","RequestProgress","InputSerialization/CSV",
+        "InputSerialization/JSON","OutputSerialization/JSON","OutputSerialization/CSV"]
+    let options: Vec<str>=["Expression","ExpressionType","RequestProgress/Enabled","InputSerialization/CompressionType",
+        "InputSerialization/JSON/Type","InputSerialization/CSV/FileHeaderInfo","InputSerialization/CSV/FieldDelimiter",
+        "InputSerialization/CSV/RecordDelimiter","InputSerialization/CSV/QuoteCharacter","InputSerialization/CSV/QuoteEscapeCharacter",
+        "InputSerialization/CSV/Comments","InputSerialization/CSV/AllowQuotedRecordDelimiter","OutputSerialization/JSON/RecordDelimiter",
+        "OutputSerialization/CSV/RecordDelimiter","OutputSerialization/CSV/FieldDelimiter","OutputSerialization/CSV/QuoteCharacter",
+        "OutputSerialization/CSV/QuoteEscapeCharacter","OutputSerialization/CSV/QuoteFields"]
+    for field in fields {
+        if field.name.len()<root.len() {
+            if !field.value.trim().is_empty() { fail std.Malformed { at:0 } }
+            continue
+        }
+        let name=field.name[root.len()..field.name.len()]
+        if values.contains(name) || (!options.contains(name) && (!containers.contains(name) || !field.value.trim().is_empty())) {
+            fail std.Malformed { at:0 }
+        }
+        values.insert(name.clone(),field.value.clone())
+    }
+    let input="InputSerialization/CSV"
+    let output="OutputSerialization/CSV"
+    let plan=SelectPlan { json_in:values.contains("InputSerialization/JSON"),json_out:values.contains("OutputSerialization/JSON") }
+    let kind=values.get("InputSerialization/JSON/Type") ?? "DOCUMENT"
+    let compression=values.get("InputSerialization/CompressionType") ?? "NONE"
+    plan.gzip=compression=="GZIP"
+    plan.document=plan.json_in && kind=="DOCUMENT"
+    plan.header=values.get("$input/FileHeaderInfo") ?? "NONE"
+    let delimiter=values.get("$input/FieldDelimiter") ?? ","
+    let comments=values.get("$input/Comments") ?? "#"
+    let quote=values.get("$output/QuoteFields") ?? "ASNEEDED"
+    let progress=values.get("RequestProgress/Enabled") ?? "false"
+    let multiline=values.get("$input/AllowQuotedRecordDelimiter") ?? "false"
+    plan.output=values.get("$output/FieldDelimiter") ?? ","
+    let format=if plan.json_out { "JSON" } else { "CSV" }
+    plan.ending=values.get("OutputSerialization/$format/RecordDelimiter") ?? "\n"
+    if values.lookup("ExpressionType")!=.Some("SQL") || plan.json_in==values.contains(input) || plan.json_out==values.contains(output) ||
+        (!plan.gzip && compression!="NONE") || (kind!="DOCUMENT" && kind!="LINES") ||
+        (plan.header!="NONE" && plan.header!="USE" && plan.header!="IGNORE") || (values.get("$input/RecordDelimiter") ?? "\n")!="\n" ||
+        (quote!="ASNEEDED" && quote!="ALWAYS") || (progress!="true" && progress!="false") ||
+        (multiline!="true" && multiline!="false") || comments.len()!=1 || plan.ending.is_empty() || plan.ending.len()>2 {
+        fail std.Malformed { at:0 }
+    }
+    for side in [input,output] {
+        if (values.get("$side/QuoteCharacter") ?? "\"")!="\"" || (values.get("$side/QuoteEscapeCharacter") ?? "\"")!="\"" {
+            fail std.Malformed { at:0 }
+        }
+    }
+    for sep in [delimiter.clone(),plan.output.clone()] {
+        if sep.len()!=1 || sep=="\"" || sep=="\n" || sep=="\r" { fail std.Malformed { at:0 } }
+    }
+    plan.separator=delimiter.byte(0)
+    plan.comments=comments.byte(0)
+    plan.multiline=multiline=="true"
+    plan.progress=progress=="true"
+    plan.quote_all=quote=="ALWAYS"
+    plan
+}
+
+// Keep quotes on tokens so keywords inside quoted names and string
+// literals cannot become SQL syntax. No SQL reaches the catalog.
+fn select_tokens(sql: str) -> Vec<str> fails { std.Malformed } {
+    let tokens=Vec.new<str>()
+    let i=0u64
+    while i<sql.len() {
+        let start=i
+        let c=sql.byte(i)
+        i+=1
+        if c==32 || c==9 || c==10 || c==13 { continue }
+        if c==39 || c==34 {
+            while true {
+                if i==sql.len() { fail std.Malformed { at:i } }
+                i+=1
+                if sql.byte(i-1)!=c { continue }
+                if i==sql.len() || sql.byte(i)!=c { break }
+                i+=1
+            }
+        } else if c==60 || c==62 || c==33 {
+            if i<sql.len() && (sql.byte(i)==61 || (c==60 && sql.byte(i)==62)) { i+=1 }
+        } else if std.text.is_ascii_alpha(c) || c==95 || std.text.is_ascii_digit(c) || c==45 {
+            let numeric=std.text.is_ascii_digit(c) || c==45
+            while i<sql.len() {
+                let b=sql.byte(i)
+                if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b!=95 && !(numeric && b==46) { break }
+                i+=1
+            }
+        } else if c>=128 { fail std.Malformed { at:start } }
+        if tokens.len()>=1024 || i-start>4096 { fail std.Malformed { at:start } }
+        tokens.push(sql[start..i].clone())
+    }
+    // Sentinel for lookahead; never consume it as an identifier.
+    tokens.push("")
+    tokens
+}
+
+fn select_name(token: str) -> str fails { std.Malformed } {
+    if token.len()>256 || token.is_empty() { fail std.Malformed { at:0 } }
+    if token.starts_with("\"") && token.len()>2 { return token[1..token.len()-1].clone().replace("\"\"","\"") }
+    if token.starts_with("_") || std.text.is_ascii_alpha(token.byte(0)) { return token.clone() }
+    fail std.Malformed { at:0 }
+}
+
+fn select_column(tokens: Vec<str>, mut i: u64) -> SelectColumn fails { std.Malformed } {
+    let cast=tokens[i].eq_ignore_ascii_case("cast") && tokens[i+1]=="("
+    if cast { i+=2 }
+    let path=Vec.new<str>()
+    while true {
+        path.push(select_name(tokens[i])?)
+        i+=1
+        if tokens[i]!="." { break }
+        i+=1
+    }
+    let label=path[path.len()-1].clone()
+    let kind=""
+    if cast {
+        if !tokens[i].eq_ignore_ascii_case("as") { fail std.Malformed { at:i } }
+        kind=std.text.ascii_upper_str(tokens[i+1])
+        if (kind!="INT" && kind!="INTEGER" && kind!="FLOAT" && kind!="STRING") || tokens[i+2]!=")" { fail std.Malformed { at:i } }
+        i+=3
+    }
+    SelectColumn { path,label,cast:kind }
+}
+
+fn parse_select(sql: str, mut plan: SelectPlan) fails { std.Malformed } {
+    let t=select_tokens(sql)?
+    if !t[0].eq_ignore_ascii_case("select") { fail std.Malformed { at:0 } }
+    let i=1u64
+    let star=""
+    if t[i]=="*" { i+=1 }
+    else if !t[i].is_empty() && t[i+1]=="." && t[i+2]=="*" { star=select_name(t[i])?; i+=3 }
+    else if t[i].eq_ignore_ascii_case("count") && t[i+1]=="(" && t[i+2]=="*" && t[i+3]==")" {
+        i+=4
+        plan.count="_1"
+        if t[i].eq_ignore_ascii_case("as") { plan.count=select_name(t[i+1])?; i+=2 }
+    } else {
+        let labels=Set.new<str>()
+        while true {
+            let col=select_column(t,mut i)?
+            if t[i].eq_ignore_ascii_case("as") { col.label=select_name(t[i+1])?; i+=2 }
+            if plan.columns.len()>=64 || (plan.json_out && !labels.insert(col.label.clone())) { fail std.Malformed { at:i } }
+            plan.columns.push(col)
+            if t[i]!="," { break }
+            i+=1
+        }
+    }
+    if !t[i].eq_ignore_ascii_case("from") || !t[i+1].eq_ignore_ascii_case("s3object") { fail std.Malformed { at:i } }
+    i+=2
+    if t[i]=="[" && t[i+1]=="*" && t[i+2]=="]" {
+        if !plan.json_in { fail std.Malformed { at:i } }
+        plan.array=plan.document
+        i+=3
+    }
+    let alias="S3Object"
+    if t[i].eq_ignore_ascii_case("as") { alias=select_name(t[i+1])?; i+=2 }
+    else if !t[i].is_empty() && t[i]!=";" && !t[i].eq_ignore_ascii_case("where") && !t[i].eq_ignore_ascii_case("limit") {
+        alias=select_name(t[i])?
+        i+=1
+    }
+    if !star.is_empty() && !star.eq_ignore_ascii_case(alias) { fail std.Malformed { at:i } }
+    if t[i].eq_ignore_ascii_case("where") {
+        let ops: Vec<str>=["=","!=","<>","<","<=",">",">="]
+        while true {
+            i+=1
+            let column=select_column(t,mut i)?
+            if !ops.contains(t[i]) || plan.filters.len()>=16 { fail std.Malformed { at:i } }
+            let raw=t[i+1]
+            let literal: std.json.Value=if raw.starts_with("'") {
+                .Str { value:raw[1..raw.len()-1].clone().replace("''","'") }
+            } else { std.json.Value.parse(std.text.ascii_lower_str(raw)) ?? fail std.Malformed { at:i } }
+            if !literal.is_number() && !literal.is_bool() && !raw.starts_with("'") { fail std.Malformed { at:i } }
+            plan.filters.push(SelectTest { column,op:t[i].clone(),literal })
+            i+=2
+            if !t[i].eq_ignore_ascii_case("and") { break }
+        }
+    }
+    if t[i].eq_ignore_ascii_case("limit") {
+        plan.limit=std.num.parse_u64(t[i+1]) ?? fail std.Malformed { at:i }
+        i+=2
+    }
+    if t[i]==";" { i+=1 }
+    if !t[i].is_empty() { fail std.Malformed { at:i } }
+    for j in 0..plan.columns.len() { resolve_column(mut plan.columns[j],alias)? }
+    for j in 0..plan.filters.len() { resolve_column(mut plan.filters[j].column,alias)? }
+}
+
+fn resolve_column(mut col: SelectColumn, alias: str) fails { std.Malformed } {
+    if col.path.len()>1 {
+        if !col.path[0].eq_ignore_ascii_case(alias) { fail std.Malformed { at:0 } }
+        let _=col.path.remove(0) ?? fail std.Malformed { at:0 }
+    }
+}

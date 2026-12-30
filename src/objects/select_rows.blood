@@ -1,0 +1,162 @@
+namespace kooler
+
+fn csv_fields(line: str, sep: u8) -> Vec<str> fails { std.Malformed } {
+    let fields=Vec.new<str>()
+    let i=0u64
+    while true {
+        if fields.len()>=4096 { fail std.Malformed { at:i } }
+        if i<line.len() && line.byte(i)==34 {
+            i+=1
+            let start=i
+            while true {
+                if i==line.len() { fail std.Malformed { at:i } }
+                i+=1
+                if line.byte(i-1)!=34 { continue }
+                if i==line.len() || line.byte(i)!=34 { break }
+                i+=1
+            }
+            fields.push(line[start..i-1].clone().replace("\"\"","\""))
+        } else {
+            let start=i
+            while i<line.len() && line.byte(i)!=sep {
+                if line.byte(i)==34 { fail std.Malformed { at:i } }
+                i+=1
+            }
+            fields.push(line[start..i].clone())
+        }
+        if i==line.len() { break }
+        if line.byte(i)!=sep { fail std.Malformed { at:i } }
+        i+=1
+    }
+    fields
+}
+
+fn select_value(row: std.json.Value, col: SelectColumn) -> std.json.Value fails { std.Malformed } {
+    let value=row.get(col.path[0]) ?? .Null
+    for i in 1..col.path.len() { value=value.get(col.path[i]) ?? .Null }
+    if value.is_null() || col.cast.is_empty() { return value }
+    let text=value.as_str() ?? value.encode()
+    if col.cast=="STRING" { return .Str { value:text } }
+    if col.cast=="FLOAT" {
+        let n=std.num.parse_f64(text)?
+        if !std.f64.is_finite(n) { fail std.Malformed { at:0 } }
+        return std.json.Value.from_f64(n)
+    }
+    std.json.Value.from_i64(std.num.parse_i64(text) ?? fail std.Malformed { at:0 })
+}
+
+fn select_matches(row: std.json.Value, predicate: SelectTest) -> bool fails { std.Malformed } {
+    let left=select_value(row,predicate.column)?
+    if left.is_null() { return false }
+    let right=predicate.literal
+    let less=false
+    let equal=false
+    if right.is_number() {
+        let a=left.as_str() ?? left.encode()
+        let b=right.encode()
+        if (try std.num.parse_i64(a)).ok() is .Some(x) && (try std.num.parse_i64(b)).ok() is .Some(y) {
+            less=x<y
+            equal=x==y
+        } else {
+            let x=std.num.parse_f64(a)?
+            let y=std.num.parse_f64(b)?
+            if !std.f64.is_finite(x) || !std.f64.is_finite(y) { fail std.Malformed { at:0 } }
+            less=x<y
+            equal=x==y
+        }
+    } else {
+        let a=left.as_str() ?? left.encode()
+        let b=right.as_str() ?? right.encode()
+        less=a<b
+        equal=a==b
+    }
+    match predicate.op {
+        "=" => equal,
+        "<" => less,
+        ">" => !less && !equal,
+        "<=" => less || equal,
+        ">=" => !less,
+        _ => !equal,
+    }
+}
+
+fn csv_output(plan: SelectPlan, value: std.json.Value) -> str {
+    if value.is_null() { return if plan.quote_all { "\"\"" } else { "" } }
+    let text=value.as_str() ?? value.encode()
+    if plan.quote_all || text.contains(plan.output) || text.contains(plan.ending) || text.contains("\"") ||
+        text.contains("\n") || text.contains("\r") { return "\"${text.replace("\"","\"\"")}\"" }
+    text
+}
+
+fn select_output(plan: SelectPlan, row: std.json.Value) -> str fails { std.Malformed } {
+    let out=""
+    if plan.columns.is_empty() {
+        if plan.json_out { out=row.encode() }
+        else if row is .Object { keys, values } {
+            for i in 0..keys.len() {
+                if i>0 { out.push(plan.output) }
+                out.push(csv_output(plan,values[i]))
+            }
+        } else { out=csv_output(plan,row) }
+    } else {
+        if plan.json_out { out.push("{") }
+        for i in 0..plan.columns.len() {
+            let col=plan.columns[i]
+            let value=select_value(row,col)?
+            if i>0 { out.push(if plan.json_out { "," } else { plan.output }) }
+            if plan.json_out { out.push("${std.json.encode(col.label)}:${value.encode()}") }
+            else { out.push(csv_output(plan,value)) }
+            if out.len()>1048576 { break }
+        }
+        if plan.json_out { out.push("}") }
+    }
+    out.push(plan.ending)
+    out
+}
+
+fn select_record(plan: SelectPlan, mut scan: SelectScan) {
+    let len=scan.row.len()
+    if len>0 && scan.row.byte(len-1)==13 { len-=1 }
+    let .Some(line)=(try std.text.from_utf8_slice(scan.row.view_range(0,len))).ok() else { scan.error="InvalidTextEncoding"; return }
+    scan.row.clear()
+    if line.is_empty() { return }
+    let row: std.json.Value=.Null
+    if plan.json_in {
+        let .Some(value)=(try std.json.decode_value_bytes(line,64)).ok() else { scan.error="JSONParsingError"; return }
+        row=move value
+    } else {
+        let .Some(fields)=(try csv_fields(line,plan.separator)).ok() else { scan.error="CSVParsingError"; return }
+        if !scan.header_seen && plan.header!="NONE" {
+            scan.header_seen=true
+            if plan.header=="USE" {
+                let seen=Set.new<str>()
+                for field in fields {
+                    if field.is_empty() || !seen.insert(field.clone()) { scan.error="AmbiguousFieldName"; return }
+                }
+                for column in plan.columns {
+                    if !seen.contains(column.path[0]) { scan.error="InvalidColumnName"; return }
+                }
+                for predicate in plan.filters {
+                    if !seen.contains(predicate.column.path[0]) { scan.error="InvalidColumnName"; return }
+                }
+                scan.names=move fields
+            }
+            return
+        }
+        let obj=std.json.object()
+        for i in 0..fields.len() {
+            let key=if i<scan.names.len() { scan.names[i].clone() } else { "_${i+1}" }
+            obj.push(key,.Str { value:fields[i].clone() })
+        }
+        row=std.json.ObjectBuilder.finish(move obj)
+    }
+    for predicate in plan.filters {
+        let .Some(ok)=(try select_matches(row,predicate)).ok() else { scan.error="CastFailed"; return }
+        if !ok { return }
+    }
+    scan.matched+=1
+    if !plan.count.is_empty() { return }
+    let .Some(out)=(try select_output(plan,row)).ok() else { scan.error="CastFailed"; return }
+    if out.len()>1048576 { scan.error="OverMaxRecordSize"; return }
+    scan.output.push(out)
+}

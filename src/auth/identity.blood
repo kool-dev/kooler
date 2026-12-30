@@ -75,6 +75,9 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
     }
     if bypass(req) && !permits(rules,"s3:BypassGovernanceRetention",arn) { return false }
     let get = req.method() == .Get
+    if q.contains("select") {
+        return has_key && req.method()==.Post && permits(rules,"s3:GetObject",arn)
+    }
     if q.contains("annotation") {
         let action=match req.method() {
             .Get => if q.contains("annotationName") { "s3:GetObjectAnnotation" } else { "s3:ListObjectAnnotations" },
