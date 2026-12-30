@@ -1,0 +1,17 @@
+namespace kooler
+
+layer UnavailableRandom: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
+test "generation IDs encode all 16 random bytes and fail on entropy errors" {
+    provide { std.sys.Random.Fixed } {
+        let expected=std.sys.Random.bytes(16)?
+        assert random_id()?==std.enc.hex_str(expected)
+    }
+    provide { UnavailableRandom } {
+        assert (try random_id()).is_err()
+    }
+}

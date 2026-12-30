@@ -40,7 +40,7 @@ fn versioning(req: http.Request, dir: str) -> http.Response needs { std.sys.Fs, 
 }
 
 fn delete_marker(dir: str, key: str, stage: str) -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let meta = Metadata { key: key.clone(), size: 0, deleted: true, etag: "\"\"",
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), media: "application/octet-stream",
@@ -89,7 +89,7 @@ fn delete_matches(meta: Metadata, conditions: DeleteConditions) -> bool fails { 
 }
 
 fn delete_current(dir: str, key: str, mut transfer: Transfer, conditions: DeleteConditions) -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Catalog, std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = object_path(dir,key)
     let existed = std.sys.Fs.exists(path)?
     if existed {

@@ -20,7 +20,7 @@ layer PausedLeader: ElectionTransport needs { std.sys.Fs } {
 }
 
 test "replacement wins before a second paused leader timeout costs the ballot" {
-    provide { std.sys.MemFs, std.sys.Stdio.Null, Native, PausedLeader } {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Random.Fixed, Native, PausedLeader } {
         std.sys.Fs.make_dir_all("/data/.raft/e4")?
         std.sys.write_text("/data/.raft/e4/term","2")?
         let disk=HardState { member:"replacement",term:2,base:3,commit:3,last:4 }
@@ -48,7 +48,7 @@ layer LostSupporter(term: u64): ElectionTransport {
 
 test "a lost ballot falls back to the other peer but a higher term stops the campaign" {
     for term in [0u64,4u64] {
-        provide { std.sys.MemFs, std.sys.Stdio.Null, Native, LostSupporter(term) } {
+        provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Random.Fixed, Native, LostSupporter(term) } {
             std.sys.Fs.make_dir_all("/data/.raft")?
             let disk=HardState { member:"candidate",term:2 }
             let voter=Voter { id:1,hosts:["fallback","candidate","supporter"],disk }

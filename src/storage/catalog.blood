@@ -6,7 +6,7 @@ service Catalog {
     fn limit() -> u64
     fn batch(sql: str) fails { std.sys.IoError }
     fn run(sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 fails { std.sys.IoError }
-    fn query(sql: str, params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet fails { std.sys.IoError }
+    fn query(sql: str, params: Vec<bsqlite.OwnedVal> = []) -> bsqlite.RowSet fails { std.sys.IoError }
 }
 
 fn wrap_db(move db: bsqlite.Database) -> std.sync.Mutex<bsqlite.Database> {
@@ -207,7 +207,7 @@ fn seed_queue(targets: Vec<str>,resync: bool) needs { Catalog } fails { std.sys.
     Catalog.batch("BEGIN IMMEDIATE")?
     errdefer { let _=try Catalog.batch("ROLLBACK") }
     enable_tracking()?
-    let previous=Catalog.query("SELECT id FROM destinations",[])?
+    let previous=Catalog.query("SELECT id FROM destinations")?
     for row in previous.rows {
         let id=column(row,0)?
         if targets.contains(id) { continue }

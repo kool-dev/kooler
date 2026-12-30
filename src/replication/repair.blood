@@ -36,7 +36,7 @@ fn compare_inventory(base: str, peers: Vec<Peer>) -> u64
 fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
     needs { Native, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.json.Bad } {
     Catalog.batch("BEGIN")?
-    let check=Catalog.query("PRAGMA integrity_check",[])?
+    let check=Catalog.query("PRAGMA integrity_check")?
     if check.len()!=1 || column(check.rows[0],0)?!="ok" || number("SELECT count(*) FROM pending")?!=0 {
         std.sys.Stdio.eprintln("Kooler: inventory unavailable, corrupt, or has incomplete writes")
         fail std.sys.io(.Invalid, "inventory")

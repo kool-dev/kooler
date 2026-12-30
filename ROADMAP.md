@@ -174,6 +174,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 3. Lightweight Blood implementation
 
+- [x] Upgrade `main` to Blood 0.0.27 and pin all seven dependencies.
+  Use service defaults for catalog queries and `std.sys.Random` for IDs
+  and election timing. All 50 Blood tests passed in debug and release
+  builds, along with 288 selected Ceph cases. Alternating 0.0.26 and
+  0.0.27 builds on one encrypted volume preserved 12 versions. Mixed
+  Raft quorums committed writes in both directions. KinD restored commit
+  360 and the full-disk VM recovered 251 versions at commit 259.
 - [x] Run standalone and three-voter Blood Raft from one executable and image.
   Verify a 4 GiB + 17 byte upload, replication, ETag and range reads.
 - [x] Run [standalone and three-voter benchmarks](benchmarks/README.md).

@@ -54,7 +54,7 @@ fn records(body: [u8], envelope: str, item: str) -> (Vec<Map<str, str>>, bool) f
     (rows, quiet)
 }
 
-fn delete_many(req: http.Request, dir: str, mut transfer: Transfer) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native, std.sys.Net, std.sys.Dns }
+fn delete_many(req: http.Request, dir: str, mut transfer: Transfer) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, quiet)) = (try records(req.body_bytes(), "Delete", "Object")).ok()
         else { return error_response(400, "MalformedXML") }
@@ -206,7 +206,7 @@ fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs
 }
 
 fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, mut transfer: Transfer, q: Map<str,str>) -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, _)) = (try records(req.body_bytes(), "CompleteMultipartUpload", "Part")).ok()
         else { return error_response(400, "MalformedXML") }
     let numbers = Vec.new<u64>()
@@ -293,7 +293,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
     }
     let fields = "<Bucket>$bucket</Bucket><Key>${escape(key)}</Key>"
     if req.method() == .Post && q.contains("uploads") {
-        let .Some(bytes) = (try std.sys.Random.bytes(16)).ok() else { return error_response(500, "InternalError") }
+        let .Some(token) = (try random_id()).ok() else { return error_response(500, "InternalError") }
         let now = std.sys.Clock.wall()
         let stamp: [u8;8] = [0;8]
         let ns = now.ns
@@ -301,7 +301,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             stamp[7-i] = (ns % 256).to_u8()
             ns = ns / 256
         }
-        let id = "${std.enc.hex_str(stamp)}${std.enc.hex_str(bytes)}"
+        let id = "${std.enc.hex_str(stamp)}$token"
         let folder = "$dir/upload-$id"
         let info = Metadata { key: key.clone(), size: 0, etag: "", media: req.header("content-type") ?? "application/octet-stream",
             modified: std.time.format_rfc3339(now), headers: stored_headers(req) }

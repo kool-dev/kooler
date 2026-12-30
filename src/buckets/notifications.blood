@@ -91,7 +91,7 @@ fn filter_text(value: str) -> str fails { std.Malformed } {
 }
 
 fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let dir="${root()}/$bucket"
     let path="$dir/.notification"
@@ -127,8 +127,7 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
     if rule.dest.bucket==bucket || !std.sys.Fs.exists("$target/.created")? || std.sys.Fs.exists("$target/.object-lock")? {
         return error_response(400,"InvalidArgument")
     }
-    if rule.id.is_empty() { rule.id=request_id() }
-    if rule.id.is_empty() { return error_response(500,"InternalError") }
+    if rule.id.is_empty() { rule.id=random_id()? }
     rule.dest.installer=access.clone()
     rule.dest.created=std.sys.Fs.read_text("$target/.created")?
     if !can_deliver(rule.dest,"events/*") { return error_response(403,"AccessDenied") }
@@ -138,7 +137,7 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
 }
 
 fn deliver_notifications(event: LogEvent, notices: Vec<Notice>, stage: str, reserve: u64) -> bool
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns }
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path="${root()}/${event.bucket}/.notification"
     let rule=std.json.decode<Subscription>(std.sys.Fs.read_text(path)?)?

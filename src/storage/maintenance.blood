@@ -151,7 +151,7 @@ fn collect_uploads(max_age: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Env,
 }
 
 fn maintenance(once: bool)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns }
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad, std.Overflow } {
     let ttl = std.num.parse_u64(std.sys.Env.var("KOOLER_UPLOAD_TTL_SECONDS") ?? "604800")?
     let interval = std.num.parse_u64(std.sys.Env.var("KOOLER_SCRUB_SECONDS") ?? "86400")?
@@ -164,7 +164,7 @@ fn maintenance(once: bool)
 }
 
 fn maintain(once: bool,ttl: u64,interval: u64)
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns }
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     Native.signals()
     while Native.stopping() == 0 {

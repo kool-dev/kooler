@@ -1,16 +1,21 @@
 # Build from source
 
-On `main`, install Blood 0.0.26, Clang 16+ and the OpenSSL 3 development
+On `main`, install Blood 0.0.27, Clang 16+ and the OpenSSL 3 development
 headers (`libssl-dev` on Ubuntu 24.04). For v0.9.0, also install
 `libsqlite3-dev` and `libcurl4-openssl-dev`.
 
 ```sh
-blood pkg fetch
+blood --frozen pkg fetch
 blood build --release -o kooler
 export KOOLER_ACCESS_KEY=local
 export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
 ./kooler serve
 ```
+
+If Blood warns about Clang 23.1.3, use Clang 23.1.8 or later, or set
+`BLOOD_CC` to an unaffected Clang 16+ driver. For local testing with
+23.1.3, `blood build --release --opt 1 -o kooler` avoids the affected
+optimization levels.
 
 The binary listens on `127.0.0.1:9000` and writes to `./data` by default.
 Give each standalone server its own data directory. To try a local image,
@@ -44,14 +49,16 @@ Blood handles S3 requests, Raft messages, file transfers between voters
 and [signed replication and repair requests](src/replication/transport.blood).
 The [Blood socket code](src/server/sockets.blood) resolves names, opens connections,
 relays signed S3 requests and handles partial TLS reads and writes. Plain
-HTTP mirrors use Blood's `std.sys.Net` directly.
+HTTP mirrors use Blood's `std.sys.Net` directly. Kooler uses Blood's
+`std.sys.Random` for IDs and election timing. On Linux it gets random
+bytes from the operating system.
 The `bsqlite` package reads and writes each local catalog. Four C files
 remain in the executable:
 
 | File | What it handles |
 | --- | --- |
 | [channel.c](src/native/channel.c) | Child processes, monotonic time, socket options, OpenSSL sessions, certificate checks and individual TLS reads and writes |
-| [native.c](src/native/native.c) | Worker supervision, Linux page policy for HA workers, signals, socket timeouts, shared counters, hard links, free space, file permissions, random IDs and incremental OpenSSL MD5 for ETags |
+| [native.c](src/native/native.c) | Worker supervision, Linux page policy for HA workers, signals, socket timeouts, shared counters, hard links, free space, file permissions and incremental OpenSSL MD5 for ETags |
 | [storage_crypto.c](src/native/storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
 | [tls.c](src/native/tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
 

@@ -155,7 +155,7 @@ fn access_record(req: http.Request, event: LogEvent, target: str, principal: str
 // Caller holds the global exclusive lock. Publish directly to avoid
 // recursive logging and never overwrite an existing object.
 fn deliver_log(event: LogEvent, line: str, stage: str, reserve: u64) -> bool
-    needs { Catalog, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns }
+    needs { Catalog, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
     let bucket = event.bucket
@@ -167,7 +167,7 @@ fn deliver_log(event: LogEvent, line: str, stage: str, reserve: u64) -> bool
 // Internal delivery bypasses HTTP dispatch, so even reciprocal destinations
 // cannot recursively generate logs or notifications.
 fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, reserve: u64, media: str) -> bool
-    needs { Catalog, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns }
+    needs { Catalog, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
     let bucket = event.bucket

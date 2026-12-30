@@ -259,7 +259,7 @@ struct LifecycleStats {
     transitioned: u64 = 0
 }
 
-fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns }
+fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
     let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
@@ -292,7 +292,7 @@ fn expiry_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoErr
 // Only names survive between batches. Read the current rules, generation,
 // tags and retention under the same exclusive lock that covers publication.
 fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleStats) -> u64
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns }
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let today = std.sys.Clock.wall().ns / 86400000000000
     let rules = expiry_rules(elements(std.sys.Fs.read_text("$dir/.lifecycle")?,"LifecycleConfiguration")?)?
@@ -358,7 +358,7 @@ struct ExpiryScan {
 // Worker zero exists only on the active storage backend. Each new term
 // starts from committed paths, so losing the cursor only repeats checks.
 fn cluster_expiry(mut scan: ExpiryScan) -> bool
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns }
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = root()
     let lock = std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?

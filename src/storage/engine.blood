@@ -16,7 +16,6 @@ shareable extern service Native {
     fn encrypted() -> i32 = "ko_encrypted"
     fn salt(mut bytes: [u8]) -> i32 = "ko_salt"
     fn gcm(salt: [u8], iv: [u8], input: [u8], mut out: [u8], aad: i32, encrypt: i32) -> i32 = "ko_gcm"
-    fn version(mut id: [u8]) -> i32 = "ko_version"
     fn link(src: [u8], dest: [u8]) -> i32 = "ko_link"
     fn mirror_tls(host: [u8], fd: i32) -> i32 = "ko_mirror_tls"
     fn tls_init() -> i32 = "ko_tls_init"
@@ -103,7 +102,7 @@ fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native, std.sys
 
 // Keep the existing JSON-line format. Reserve the first 16 KiB for metadata;
 // legacy objects still locate their payload by subtracting size from file length.
-fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Stdio, Native }
+fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Random, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let folder = std.path.parent(path) ?? "."
     let object_file=path.ends_with(".obj")
@@ -112,14 +111,11 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Cata
     meta.version = "null"
     if versioned && std.sys.Fs.read_text("$folder/.versioning")? == "Enabled" {
         inherit_lock(folder,mut meta)?
-        let id: [u8; 16] = [0; 16]
-        if Native.version(mut id) != 1 { fail std.sys.io(.Invalid, "version ID") }
-        meta.version = std.enc.hex_str(id)
+        meta.version = random_id()?
     }
     meta.acl_id=""
     if object_file && meta.version=="null" && !meta.deleted {
-        meta.acl_id=request_id()
-        if meta.acl_id.is_empty() { fail std.sys.io(.Invalid,"ACL identity") }
+        meta.acl_id=random_id()?
     }
     let grant=object_file && meta.public_read
     meta.public_read=false
