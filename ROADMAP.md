@@ -6,8 +6,8 @@ of cluster services. Protect acknowledged writes in both modes.
 
 **Completed on main:** [S3 operation matrix](COMPATIBILITY.md), conditional
 requests, owner checks, opt-in HA lifecycle cleanup and [streaming benchmarks](benchmarks/README.md).
-**Next:** measure storage monitoring overhead for large deployments, test
-prolonged partitions and qualify recovery on deployment storage.
+**Next:** move large transfers off the Raft coordinator, test prolonged
+partitions and qualify recovery on deployment storage.
 
 Update this page with each milestone. Check an item only when its test,
 measurement or review is recorded here or linked from the change. A release
@@ -355,18 +355,23 @@ copy, and [bounded buffers](src/cluster/peer_stream.blood) keep memory use indep
 of object size. Recovery can replay complete files from the log.
 
 The tradeoff is that [Raft](src/cluster/raft.blood) handles file transfers while
-other requests wait. An interrupted file starts again at byte zero.
+other requests wait. The default transfer restarts at byte zero.
 [Multipart completion](src/objects/multipart.blood) also assembles a new object and
 replicates the bytes that voters already stored as parts.
 
-- [ ] Measure the current cost of large PUTs and multipart completion.
-  Record bytes sent between voters, time from the last upload byte to the
-  S3 response, peak memory, heartbeat delays and small-request p99 latency.
+- [x] [Measure large PUTs and multipart completion](benchmarks/ha-writes.md#resumable-transfers).
+  Record file bytes sent, response delay, peak memory, gaps between
+  leader contacts and concurrent HEAD latency.
+- [x] Add opt-in resumable transfers in Blood. The [encrypted recovery
+  test](tests/chunk_recovery.py) reused 36 MiB after follower loss and
+  repaired a corrupt chunk. All three manifests matched, checkpoint 129
+  retained the manifest and the object survived two leader failures,
+  including one during an uncommitted overwrite.
 - [ ] Prototype a separate transfer path in Blood. Stream immutable chunks
   to followers during upload, with bounded queues and backpressure. After
   a disconnect, verify saved chunks and resend only missing or damaged
   chunks. Keep staged bytes private until the request passes all checks.
-- [ ] Commit a compact manifest through Raft. Require the same majority
+- [x] Commit a compact per-file manifest through Raft. Require the same majority
   of voters to verify and durably store **every** referenced chunk before
   they acknowledge the entry. Bind chunk order, lengths, checksums and
   encryption metadata to the object version. Return success only after

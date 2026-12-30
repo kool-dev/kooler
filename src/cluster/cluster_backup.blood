@@ -33,7 +33,8 @@ fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.S
     }
     state.base = reply.base
     state.commit = reply.commit
-    let paths = committed_paths(state)?
+    let manifests=Map.new<str,str>()
+    let paths = committed_paths(state,mut manifests)?
     let point = BackupPoint { generation:state.generation.clone(),term:reply.term,commit:reply.commit }
     for name in paths.keys_view() {
         // Restores require fresh credentials, including scoped access keys.
@@ -42,7 +43,7 @@ fn pin_checkpoint(dir: str) -> BackupPoint needs { Native, std.sys.Fs, std.sys.S
         std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/data/.backup-pin")?
         let src = paths.get(name) ?? ""
         if Native.link(src,path)!=1 { fail std.sys.io(.Invalid,"checkpoint pin; retry backup") }
-        point.files.push(LogFile { name:name.clone(),size:std.sys.Fs.stat(path)?.len })
+        point.files.push(LogFile { name:name.clone(),size:std.sys.Fs.stat(path)?.len,chunks:manifests.get(src) ?? "" })
     }
     raft_write(dir,".checkpoint",std.json.encode(point))?
     point
@@ -60,6 +61,11 @@ fn verify_point(dir: str, point: BackupPoint) needs { Native, std.sys.Fs, std.sy
         }
         let path = "$dir/${file.name}"
         if std.sys.Fs.stat(path)?.len != file.size { fail std.sys.io(.Invalid,path) }
+        if !file.chunks.is_empty() {
+            let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+            defer close_file(move fd)
+            if chunk_manifest(fd,file.name,file.size)?!=file.chunks { fail std.sys.io(.Invalid,path) }
+        }
         if file.name.contains("/upload-") {
             let meta = metadata(path)?
             if !file.name.ends_with("/info") { verify_payload(path,meta)? }

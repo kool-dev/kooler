@@ -75,7 +75,7 @@ def profile_summary(nodes):
 
 
 @contextmanager
-def deployment(image, ha, workers, profile, volumes=None):
+def deployment(image, ha, workers, profile, volumes=None, encryption=None):
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
     env = dict(os.environ, KOOLER_SECRET_KEY=secret)
@@ -121,6 +121,13 @@ def deployment(image, ha, workers, profile, volumes=None):
                 )
                 options = ["--user", f"{os.getuid()}:{os.getgid()}"]
             if ha:
+                if encryption:
+                    options += [
+                        "-v",
+                        f"{encryption}:/key:ro",
+                        "-e",
+                        "KOOLER_SSE_KEY_FILE=/key",
+                    ]
                 options += [
                     "--network-alias",
                     f"{name}.{group}-headless",
@@ -130,6 +137,8 @@ def deployment(image, ha, workers, profile, volumes=None):
                     "KOOLER_BOOTSTRAP=1",
                     "-e",
                     f"KOOLER_HA_PROFILE={int(profile)}",
+                    "-e",
+                    "KOOLER_HA_CHUNKS",
                     "-v",
                     f"{peer}:/peer:ro",
                 ]

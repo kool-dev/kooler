@@ -5,6 +5,45 @@ from **551 to 504 ms** in four interleaved trials per build. Three of the
 four pairs improved. Throughput rose from 8.13 to 8.60 MiB/s. The global
 write lock remains the largest source of request delay.
 
+## Resumable transfers
+
+On `main`, run these commands on a Linux host with local Docker:
+
+```sh
+make image
+uv run --with boto3==1.45.9 python tests/large_ha_bench.py 128 3
+KOOLER_HA_CHUNKS=1 uv run --with boto3==1.45.9 python tests/large_ha_bench.py 128 3
+uv run --with boto3 python tests/chunk_recovery.py
+```
+
+Each run starts three voters with four S3 workers and profiling enabled.
+The client sends a 128 MiB PUT, then uploads eight 16 MiB parts and
+times completion separately. It repeats three times and verifies each
+download with SHA-256. Both runs converged at commit 36.
+
+Medians from the [raw trials](large-ha.jsonl), with times in milliseconds:
+
+| Mode | Operation | Total | After send | File bytes to followers | Peak anon MiB | Max contact gap | HEAD p99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Default | PUT | 1038 | 603 | 268468224 | 31.65 | 283 | 327 |
+| Chunks | PUT | 1052 | 696 | 268468224 | 32.23 | 301 | 446 |
+| Default | Complete | 927 | 925 | 268469134 | 34.03 | 301 | 941 |
+| Chunks | Complete | 995 | 993 | 268469134 | 35.89 | 295 | 989 |
+
+After send starts when the SDK finishes its last socket send. File bytes
+exclude protocol overhead. The gap measures time between leader messages
+at a follower, including heartbeats and appends. Memory sums cgroup
+anonymous bytes across all voters at 20 ms intervals. A second client
+repeatedly reads metadata for a one-byte object. With fewer than 100 HEADs
+per trial, p99 equals the maximum. Only four default and six chunk-mode
+HEADs finished across the completion trials, so these show individual stalls.
+
+Hashing added latency and saved no bytes on uninterrupted transfers.
+The separate encrypted recovery test killed a follower, damaged one
+saved chunk and restarted it. The follower reused 36 MiB, repaired the
+damaged chunk and matched the other two manifests. After compaction and
+two leader failures the acknowledged payload still matched byte for byte.
+
 ## Where the time went
 
 Run on the [baseline host](README.md#what-the-numbers-cover) with the same

@@ -10,6 +10,7 @@ struct Voter {
     retry: Vec<u64> = [0,0,0]
     deadline: u64 = 0
     heartbeat: u64 = 0
+    last_contact: u64 = 0
     backend: i32 = 0
     builder: i32 = 0
     applied: u64 = 0
@@ -39,6 +40,7 @@ struct Answer {
     ok: bool = false
     want: u64 = 0
     checkpoint: bool = false
+    chunk_v1: bool = false
 }
 
 fn reset_timer(mut voter: Voter) needs { Native, std.sys.Random } fails { std.sys.IoError } {
@@ -99,17 +101,33 @@ fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native,
     let entry = LogEntry { epoch: req.epoch }
     let transfer = 0u64
     let flush = 0u64
+    let bytes = 0u64
     for i in 0..req.count {
         let .Some(file) = (try std.json.decode<LogFile>(message(0))).ok() else { return false }
         if !safe_file(file.name) { return false }
         if !file.removed {
-            let fd = std.sys.Fs.open("/data/.raft/tmp/$i",.ReadWriteCreateNew)?
-            defer close_file(move fd)
             let start = if profile { Native.millis() } else { 0u64 }
-            if !receive_log_file(fd,file.size) { return false }
+            let target="/data/.raft/tmp/$i"
+            let chunked=!file.chunks.is_empty()
+            let path=if chunked { "/data/.raft/incoming" } else { target.clone() }
+            if chunked && std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.len>file.size {
+                std.sys.Fs.remove(path)?
+            }
+            let fd = std.sys.Fs.open(path,if chunked { .ReadWriteCreateNoFollow } else { .ReadWriteCreateNew })?
+            defer close_file(move fd)
+            let reused=0u64
+            if chunked {
+                if !receive_chunks(fd,file,mut reused)? { return false }
+            } else if !receive_log_file(fd,file.size) { return false }
             let received = if profile { Native.millis() } else { 0u64 }
             std.sys.Fs.sync(fd,.Stable)?
+            if chunked {
+                std.sys.Fs.rename(path,target)?
+                sync_dir("/data/.raft")?
+            }
             if profile {
+                bytes+=file.size-reused
+                if chunked { std.sys.Stdio.eprintln("ha_ms chunks reused=$reused") }
                 transfer+=received-start
                 flush+=Native.millis()-received
             }
@@ -119,7 +137,7 @@ fn receive_entry(req: Rpc, profile: bool, previous: str) -> bool needs { Native,
     let prefix = if req.op == "snapshot" { "s" } else { "e" }
     let sealing = if profile { Native.millis() } else { 0u64 }
     seal_entry("/data/.raft/$prefix${req.index}",entry,profile,previous)?
-    if profile { std.sys.Stdio.eprintln("ha_ms follower receive=${transfer} payload_sync=$flush seal=${Native.millis()-sealing}") }
+    if profile { std.sys.Stdio.eprintln("ha_ms follower bytes=$bytes receive=${transfer} payload_sync=$flush seal=${Native.millis()-sealing}") }
     true
 }
 
@@ -162,6 +180,11 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     if !beat && (req.index==0 || req.epoch==0 || req.epoch>req.term) { return no }
     if snapshot && req.index>req.commit { return no }
     if !voter.disk.learner { follow(mut voter,req.term,req.id)? }
+    if voter.profile {
+        let now=Native.millis()
+        if voter.last_contact>0 { std.sys.Stdio.eprintln("ha_ms contact gap=${now-voter.last_contact}") }
+        voter.last_contact=now
+    }
     reset_timer(mut voter)?
     let prev = if beat || snapshot { req.index } else { req.index-1 }
     if !snapshot && (prev < voter.disk.base || prev > voter.disk.last || log_term(voter.disk,prev)? != req.previous) {
@@ -179,7 +202,7 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
                 persist(voter.disk)?
                 sweep_log(voter.disk)?
             }
-            let ready = Answer { term: voter.disk.term, want: req.index }
+            let ready = Answer { term: voter.disk.term, want: req.index, chunk_v1:true }
             // The preceding term was checked against local disk above.
             let previous = term_source(voter.disk,req)
             if !send_message(0,std.json.encode(ready)) || !receive_entry(req,voter.profile,previous)? { return no }
@@ -215,11 +238,14 @@ fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Ans
     if first.term!=req.term || first.ok || first.want!=req.index || dir.is_empty() { return first }
     for i in 0..entry.files.len() {
         let file = entry.files[i]
+        if !file.chunks.is_empty() && !first.chunk_v1 { return no }
         if !send_message(slot,std.json.encode(file)) { return no }
         if !file.removed {
             let fd = std.sys.Fs.open("$dir/$i",.ReadNonBlockNoFollow)?
             defer close_file(move fd)
-            if !send_log_file(slot,fd,file.size) { return no }
+            if !file.chunks.is_empty() {
+                if !send_chunks(slot,fd,file.size)? { return no }
+            } else if !send_log_file(slot,fd,file.size) { return no }
         }
     }
     std.json.decode<Answer>(message(slot)) ?? no
@@ -375,7 +401,7 @@ layer PeerElection: ElectionTransport needs { Native, std.sys.Fs, std.sys.Stdio,
 }
 
 fn campaign(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, ElectionTransport, std.sys.Random }
-    fails { std.sys.IoError, std.Malformed } {
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     follow(mut voter,voter.disk.term,3)?
     reset_timer(mut voter)?
     let probe = Rpc { op:"preVote", generation:voter.disk.generation.clone(), id:voter.id, term:voter.disk.term+1,index:voter.disk.last,epoch:log_term(voter.disk,voter.disk.last)? }

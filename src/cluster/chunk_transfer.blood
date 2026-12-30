@@ -1,0 +1,112 @@
+namespace kooler
+
+// The S3 worker holds the publication lock. Keep the full-file hash pass
+// off the coordinator so elections and heartbeats continue during hashing.
+fn stage_manifests() -> bool needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let base="/data/.work"
+    let roots=Map.new<str,str>()
+    for name in std.sys.Fs.read_text("$base/.changes")?.lines() {
+        if name.is_empty() || roots.contains(name) { continue }
+        if !safe_file(name) { fail std.sys.io(.Invalid,name) }
+        let path="$base/$name"
+        if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len<4194304 { continue }
+        let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        roots.insert(name.clone(),chunk_manifest(fd,name,std.sys.Fs.size(fd)?)?)
+    }
+    if roots.is_empty() { return false }
+    std.sys.write_text("$base/.staging/manifests",std.json.encode(roots))?
+    true
+}
+
+// Fixed 4 MiB extents of the *stored* generation, including its header,
+// index, ciphertext and tags. The last extent can be short. Hashing the
+// ordered fixed-width digests keeps the durable descriptor constant size.
+fn manifest_start(name: str, size: u64) -> std.crypto.Sha256 {
+    let hash=std.crypto.Sha256.new()
+    hash.update("kooler-chunks-v1:$size:${name.len()}:$name")
+    hash
+}
+
+fn extent_digest(fd: std.os.Fd, offset: u64, size: u64) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hash=std.crypto.Sha256.new()
+    let buf=std.bytes.Bytes.with_capacity(131072)
+    let at=0u64
+    while at<size {
+        buf.clear()
+        let n=std.sys.Fs.read_at(fd,offset+at,std.num.min(size-at,131072),mut buf)?
+        if n==0 { fail std.sys.io(.UnexpectedEof,"replication chunk") }
+        hash.update(buf.view_of())
+        at+=n
+    }
+    std.enc.hex_32(hash.finish())
+}
+
+fn chunk_manifest(fd: std.os.Fd, name: str, size: u64) -> str
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root=manifest_start(name,size)
+    let at=0u64
+    while at<size {
+        let n=std.num.min(size-at,4194304)
+        root.update(extent_digest(fd,at,n)?)
+        at+=n
+    }
+    std.enc.hex_32(root.finish())
+}
+
+// Only a retry pays for exchanging digests. Never trust a remote offset
+// alone, even for a retry at the same log index: leaders can change.
+fn send_chunks(slot: i32, fd: std.os.Fd, size: u64) -> bool
+    needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    let saved=std.num.parse_u64(message(slot)) ?? std.u64.MAX
+    if saved>size { return false }
+    let at=0u64
+    while at<size {
+        let n=std.num.min(size-at,4194304)
+        if at+n>saved { return send_log_file(slot,fd,size-at,at) }
+        let digest=message(slot)
+        if digest.len()!=64 { return false }
+        let keep=digest==extent_digest(fd,at,n)?
+        if !send_message(slot,if keep { "keep" } else { "send" }) { return false }
+        if !keep && !send_log_file(slot,fd,n,at) { return false }
+        at+=n
+    }
+    true
+}
+
+fn receive_chunks(fd: std.os.Fd, file: LogFile, mut reused: u64) -> bool
+    needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    let saved=std.sys.Fs.size(fd)?
+    if file.chunks.len()!=64 || saved>file.size || !send_message(0,"$saved") { return false }
+    let root=manifest_start(file.name,file.size)
+    let buf: [u8;131072]=[0;131072]
+    let at=0u64
+    while at<file.size {
+        let n=std.num.min(file.size-at,4194304)
+        if at+n<=saved {
+            let digest=extent_digest(fd,at,n)?
+            if !send_message(0,digest) { return false }
+            let decision=message(0)
+            if decision=="keep" {
+                root.update(digest)
+                reused+=n
+                at+=n
+                continue
+            }
+            if decision!="send" { return false }
+        }
+        let hash=std.crypto.Sha256.new()
+        let end=at+n
+        while at<end {
+            let length=std.num.min(end-at,131072)
+            if !channel_exact(0,mut buf[0..length]) { return false }
+            if std.sys.Fs.write_at(fd,at,buf[0..length])?!=length { return false }
+            hash.update(buf[0..length])
+            at+=length
+        }
+        root.update(std.enc.hex_32(hash.finish()))
+    }
+    std.enc.hex_32(root.finish())==file.chunks && std.sys.Fs.size(fd)?==file.size
+}

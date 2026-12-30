@@ -29,6 +29,7 @@ and `KOOLER_UI=/console`. The defaults below apply to the standalone binary.
 | `KOOLER_PEERS`, `KOOLER_WRITE_QUORUM` | Optional [standalone S3 mirrors](OPERATIONS.md#standalone-s3-mirrors). On `main`, [filtered peers](/kooler/replication/) require quorum 1. Leave both unset in cluster mode. |
 | `KOOLER_PEER_CA` | PEM CA bundle for HTTPS replication and repair. The image uses `/etc/ssl/certs/ca-certificates.crt`. Include all required roots if you supply a custom bundle. |
 | `KOOLER_HA_PEERS` | On `main`, optional [filtered peers](/kooler/replication/) for HA. Set the same JSON on every voter. Only the leader sends copies. |
+| `KOOLER_HA_CHUNKS` | On `main`, set to `1` on all three upgraded voters to [resume large file transfers](OPERATIONS.md#resumable-ha-transfers). Off by default. |
 
 ## Bucket CORS
 

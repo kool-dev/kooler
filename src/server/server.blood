@@ -429,7 +429,8 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         .Some(move file)
     } else { .None }
     defer { match move out { .Some(file) => close_file(move file), .None => () } }
-    let profile = Native.member()!=0 && head.method==.Put && std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
+    let completion=head.method==.Post && params.contains("uploadId")
+    let profile = Native.member()!=0 && (head.method==.Put || completion) && std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
     let started = Native.millis()
     // A presigned URL may specify checksums for the subsequent PUT. They
     // do not describe the empty OPTIONS request.
@@ -541,7 +542,8 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         std.sys.Fs.lock(bucket_lock, .Unlock)?
         std.sys.Fs.lock(lock, .Unlock)?
         if profile && reply.status==200 {
-            std.sys.Stdio.eprintln("ha_ms put bytes=${transfer.size} stage=${waiting-started} preflush=${flushed-staged} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${Native.millis()-handled}")
+            let section=if completion { "complete" } else { "put" }
+            std.sys.Stdio.eprintln("ha_ms $section bytes=${transfer.size} stage=${waiting-started} preflush=${flushed-staged} lock=${acquired-waiting} check=${checked-acquired} apply=${handled-checked} publish=${Native.millis()-handled}")
         }
         return send_reply(peer, move reply, head_only, keep, id)?
     }

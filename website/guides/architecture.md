@@ -172,9 +172,23 @@ before taking the publication lock. This lets other writes commit during
 the flush. The worker still checks conditions under lock, writes the
 final metadata and syncs the file before publication.
 
-If a transfer breaks, the leader resends the file from the beginning.
-The roadmap describes
-a [proposal for resumable chunk transfers](ROADMAP.md#large-object-replication-proposal).
+By default an interrupted transfer starts again at byte zero. On `main`,
+[resumable transfers](OPERATIONS.md#resumable-ha-transfers) divide the
+immutable file into 4 MiB chunks. While holding the publication lock,
+the worker computes a SHA-256 manifest over the internal path, stored
+length and ordered chunk digests. This includes the version header and
+any encryption metadata. The coordinator can send heartbeats during
+this pass. The leader pins and syncs the file and records the manifest
+in the same Raft entry.
+
+On retry the follower hashes each complete saved chunk. The sender
+checks each digest against its pinned file and sends only missing or
+damaged chunks. The follower checks the final manifest, syncs the file
+and seals the entry before acknowledging it. The same majority must
+store every file in the entry. Checkpoints retain the manifests alongside
+the complete files. A retry can reuse one interrupted file per voter.
+Transfer still runs inside the coordinator. The [roadmap](ROADMAP.md#large-object-replication-proposal)
+tracks concurrent staging and multipart chunk reuse.
 
 On `main`, a candidate asks the voter that granted its pre-vote for the
 first binding vote. This avoids a second wait on a paused leader while the

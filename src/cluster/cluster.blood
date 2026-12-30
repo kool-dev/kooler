@@ -21,18 +21,20 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.F
     if req.term != voter.disk.term || voter.leader != voter.id || voter.backend<=0 { return no }
     if req.op == "abort" { follow(mut voter,voter.disk.term,3)?; return no }
     let start = if voter.profile { Native.millis() } else { 0u64 }
-    if req.op == "publish" {
+    let chunks=req.op=="publish-chunks"
+    let publish=chunks || req.op=="publish"
+    if publish {
         if std.sys.Fs.stat("/data/.work/.changes")?.len > 0 {
-            add_local(mut voter.disk,false,voter.profile)?
+            add_local(mut voter.disk,false,voter.profile,chunks)?
         }
     } else if req.op != "check" && req.op != "backup" { return no }
     let added = if voter.profile { Native.millis() } else { 0u64 }
     if !majority(mut voter)? {
-        if req.op == "publish" { follow(mut voter,voter.disk.term,3)? }
+        if publish { follow(mut voter,voter.disk.term,3)? }
         return no
     }
-    if req.op=="publish" { save_prefix(voter.disk)? }
-    if voter.profile && req.op=="publish" {
+    if publish { save_prefix(voter.disk)? }
+    if voter.profile && publish {
         std.sys.Stdio.eprintln("ha_ms leader local=${added-start} replicate_commit=${Native.millis()-added}")
     }
     Answer { term:voter.disk.term,ok:true,base:voter.disk.base,commit:voter.disk.commit }
@@ -62,6 +64,7 @@ fn tick(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.T
     }
     if voter.backend == 0 {
         if !catch_up(mut voter)? { return }
+        if std.sys.Fs.exists("/data/.raft/incoming")? { std.sys.Fs.remove("/data/.raft/incoming")? }
         // A former writer must validate the on-disk prefix under the owner lock.
         voter.applied = 0
         voter.backend = Native.child("member","/data/.work",voter.disk.term)

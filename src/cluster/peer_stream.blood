@@ -26,12 +26,12 @@ fn message(slot: i32) -> str needs { Native } {
 }
 
 // Copy raw on-disk bytes, including encrypted headers and authentication tags.
-fn send_log_file(slot: i32, fd: std.os.Fd, size: u64) -> bool needs { Native, std.sys.Fs } {
+fn send_log_file(slot: i32, fd: std.os.Fd, size: u64, offset: u64 = 0) -> bool needs { Native, std.sys.Fs } {
     let buf=std.bytes.Bytes.with_capacity(std.num.min(size,131072))
     let at=0u64
     while at<size {
         buf.clear()
-        let n=std.sys.Fs.read_at(fd,at,std.num.min(size-at,131072),mut buf) ?? 0
+        let n=std.sys.Fs.read_at(fd,offset+at,std.num.min(size-at,131072),mut buf) ?? 0
         if n==0 || !channel_send(slot,buf.view_of()) { return false }
         at+=n
     }

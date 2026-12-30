@@ -1,0 +1,31 @@
+namespace kooler
+
+test "chunk manifest binds the stored name, length, chunk order and short tail" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file=std.sys.Fs.open("${tmp.path()}/data",.ReadWriteCreateNew)?
+        defer close_file(move file)
+        let block: [u8;65536]=[7;65536]
+        let first=std.crypto.Sha256.new()
+        for _ in 0..64 {
+            std.sys.Fs.write_all(file,block)?
+            first.update(block)
+        }
+        std.sys.Fs.write_all(file,"abc")?
+        let head=std.enc.hex_32(first.finish())
+        let tail=std.enc.hex_32(std.crypto.sha256("abc"))
+        let digest=chunk_manifest(file,"bucket/a",4194307)?
+        assert digest==std.enc.hex_32(std.crypto.sha256("kooler-chunks-v1:4194307:8:bucket/a$head$tail"))
+        assert digest!=std.enc.hex_32(std.crypto.sha256("kooler-chunks-v1:4194307:8:bucket/a$tail$head"))
+        assert digest!=chunk_manifest(file,"bucket/b",4194307)?
+        assert digest!=chunk_manifest(file,"bucket/a",4194304)?
+        assert (try chunk_manifest(file,"bucket/a",4194308)).is_err()
+    }
+}
+
+test "legacy log descriptors and replies do not negotiate resumable transfers" {
+    let file=std.json.decode<LogFile>("{\"name\":\"bucket/a\",\"size\":4194304}")?
+    let answer=std.json.decode<Answer>("{\"term\":2,\"want\":3}")?
+    assert file.chunks.is_empty() && !answer.chunk_v1
+}
