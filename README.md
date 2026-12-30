@@ -67,3 +67,7 @@ aws s3 cp s3://example/hello.txt -
 See the [client guide](https://kool-dev.github.io/kooler/clients/) for presigned URLs,
 [configuration](https://kool-dev.github.io/kooler/configuration/) for server settings,
 and [operations](https://kool-dev.github.io/kooler/operations/) for backups and recovery.
+
+## License
+
+Kooler is available under the [MIT License](LICENSE).
