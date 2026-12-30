@@ -33,7 +33,7 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
-On `main`, the [Blood encryption code](encryption.blood) buffers up to
+On `main`, the [Blood encryption code](src/storage/encryption.blood) buffers up to
 64 KiB of plaintext per staged write. Multipart completion uses the same
 buffer across part boundaries and the part index. OpenSSL authenticates
 each record separately. Even a one-byte range request verifies the entire
@@ -128,7 +128,7 @@ so use an SDK or the CLI for large transfers.
 through the Service. Followers forward requests to the elected leader,
 which runs the same S3 handler as a standalone server.
 
-On `main`, the [Blood gateway](sockets.blood) forwards signed bytes
+On `main`, the [Blood gateway](src/server/sockets.blood) forwards signed bytes
 unchanged over mutual TLS. It watches both sockets so the client can
 wait for `100 Continue` before sending the body. Each worker reads up to
 64 KiB at a time from the client and up to 16 KiB from the leader.
@@ -145,7 +145,7 @@ voters over mutual TLS. A successful write requires a majority: the leader
 and at least one follower. Reads also require quorum confirmation, so an
 isolated former leader can't serve a stale copy of the photo.
 
-On `main`, [Blood](peer_stream.blood) reads and writes the Raft wire
+On `main`, [Blood](src/cluster/peer_stream.blood) reads and writes the Raft wire
 format. A four-byte big-endian length precedes each JSON message, which
 can contain up to 4,096 bytes. A file descriptor message gives the exact
 number of file bytes that follow. Voters transfer those bytes in chunks
@@ -227,7 +227,7 @@ lock before streaming. After delivery it checks quorum again and commits
 the receipt only if the token still matches. A new leader resumes pending
 copies from Raft. Each destination has its own receipt.
 
-On `main`, the [external S3 client](transport.blood) signs the escaped
+On `main`, the [external S3 client](src/replication/transport.blood) signs the escaped
 request path and headers with SigV4. It reads the open file in chunks of
 up to 64 KiB, decrypting each block locally when necessary. HTTPS uses a
 separate OpenSSL session so a synchronous mirror write can run while the
@@ -236,9 +236,9 @@ file and verifies the expected size and digest before replacing local data.
 
 ## Where to read the code
 
-The [server](server.blood) streams requests and takes locks.
-[Storage](engine.blood) publishes files, and [Raft](raft.blood) coordinates
-replication. On `main`, the [catalog](catalog.blood) uses Blood's `bsqlite`
+The [server](src/server/server.blood) streams requests and takes locks.
+[Storage](src/storage/engine.blood) publishes files, and [Raft](src/cluster/raft.blood) coordinates
+replication. On `main`, the [catalog](src/storage/catalog.blood) uses Blood's `bsqlite`
 package to read and write the existing SQLite tables. Each worker opens
 its own connection. A listing reads up to 64 rows at a time from one
 snapshot. Sockets, cryptography and some operating system calls still

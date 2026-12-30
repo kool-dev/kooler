@@ -19,21 +19,40 @@ Review the [storage upgrade notes](OPERATIONS.md#multipart-storage-upgrade)
 before using an existing volume. For deployments, pin the registry digest
 from the [release checklist](ROADMAP.md#1-release-verification).
 
+## Source layout
+
+On `main`, the sources are in `src/`:
+
+| Folder | What it holds |
+| --- | --- |
+| `src/` | `main.blood`, with the entry point and request routing |
+| `src/server/` | Listener, workers, chunked uploads and admin endpoints |
+| `src/auth/` | Request signatures, scoped keys, policies, ACLs and public access |
+| `src/buckets/` | Bucket settings such as CORS, lifecycle, logging, notifications and websites |
+| `src/objects/` | Object reads and writes, listing, multipart uploads, versions and locks |
+| `src/storage/` | Files on disk, the SQLite catalog, encryption, shards and maintenance |
+| `src/cluster/` | Raft, voter streams, cluster backups and replication between voters |
+| `src/replication/` | Replication to other S3 servers, and repair |
+| `src/native/` | C sources |
+
+All folders share `namespace kooler`. Unit tests sit beside the code in
+`*_tests.blood` files; `tests/` holds the integration suites.
+
 ## Native dependencies on main
 
 Blood handles S3 requests, Raft messages, file transfers between voters
-and [signed replication and repair requests](transport.blood).
-The [Blood socket code](sockets.blood) resolves names, opens connections
+and [signed replication and repair requests](src/replication/transport.blood).
+The [Blood socket code](src/server/sockets.blood) resolves names, opens connections
 and relays signed S3 requests to the leader.
 The `bsqlite` package reads and writes each local catalog. Four C files
 remain in the executable:
 
 | File | What it handles |
 | --- | --- |
-| [channel.c](channel.c) | Child processes, monotonic time, socket options, mirror I/O, OpenSSL mutual TLS between voters and outbound TLS verification |
-| [native.c](native.c) | Worker supervision, Linux page policy for HA workers, signals, socket timeouts, shared counters, hard links, free space, file permissions, random IDs and incremental OpenSSL MD5 for ETags |
-| [storage_crypto.c](storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
-| [tls.c](tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
+| [channel.c](src/native/channel.c) | Child processes, monotonic time, socket options, mirror I/O, OpenSSL mutual TLS between voters and outbound TLS verification |
+| [native.c](src/native/native.c) | Worker supervision, Linux page policy for HA workers, signals, socket timeouts, shared counters, hard links, free space, file permissions, random IDs and incremental OpenSSL MD5 for ETags |
+| [storage_crypto.c](src/native/storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
+| [tls.c](src/native/tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
 
 ## Verify
 
