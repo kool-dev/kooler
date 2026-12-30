@@ -1,0 +1,37 @@
+namespace kooler
+
+test "queue overlap requires a common event and compatible decoded prefixes and suffixes" {
+    let a=Subscription { dest:LogDestination {},prefix:"my+photos/",suffix:"jpg",events:["s3:ObjectCreated:*"] }
+    let b=Subscription { dest:LogDestination {},prefix:"my%20photos%2Fnew/",suffix:".jpg",events:["s3:ObjectCreated:Put"] }
+    assert ambiguous_queues([a.clone(),b.clone()])?
+    assert ambiguous_queues([b.clone(),a.clone()])?
+    b.suffix=".png"
+    assert !ambiguous_queues([a.clone(),b.clone()])?
+    b.suffix=""
+    b.prefix="my%2Bphotos/"
+    assert !ambiguous_queues([a.clone(),b.clone()])?
+    b.prefix=""
+    assert ambiguous_queues([a.clone(),b.clone()])?
+    b.events=["s3:ObjectRemoved:*"]
+    assert !ambiguous_queues([a.clone(),b.clone()])?
+    b.events.push("s3:ObjectCreated:Copy")
+    assert ambiguous_queues([a.clone(),b.clone()])?
+}
+
+test "queue XML separates sibling filters and reads the old single destination format" {
+    provide { std.sys.MemFs } {
+        let dest=LogDestination { bucket:"events-local",prefix:"events/",installer:"owner",created:"stamp" }
+        let a=Subscription { dest:dest.clone(),id:"a",prefix:"photos/",events:["s3:ObjectRestore:Post"] }
+        let b=Subscription { dest:dest.clone(),id:"b",suffix:".jpg",events:["s3:ObjectRestore:Completed"] }
+        let xml=notification_xml([a.clone(),move b])
+        let rules=notification_rules(elements(xml.body.as_bytes(),"NotificationConfiguration")?)?
+        assert rules.len()==2 && rules[0].prefix=="photos/" && rules[0].suffix.is_empty()
+        assert rules[1].id=="b" && rules[1].prefix.is_empty() && rules[1].suffix==".jpg"
+        assert !ambiguous_queues(rules)?
+        std.sys.write_text("/legacy",std.json.encode(a))?
+        let legacy=subscriptions("/legacy")?
+        assert legacy.len()==1 && legacy[0].id=="a" && legacy[0].dest.installer=="owner"
+        std.sys.write_text("/multi",std.json.encode(rules))?
+        assert subscriptions("/multi")?.len()==2
+    }
+}

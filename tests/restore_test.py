@@ -48,11 +48,15 @@ def subscribe(client, patterns):
         "Events": patterns,
         "Filter": {"Key": {"FilterRules": [{"Name": "suffix", "Value": ".bin"}]}},
     }
+    # Expiry scans must consider subscriptions beyond the first queue.
+    rules = [rule]
+    if patterns == ["s3:ObjectRestore:Delete"]:
+        rules.insert(0, {**rule, "Id": "started", "Events": ["s3:ObjectRestore:Post"]})
     client.put_bucket_notification_configuration(
-        Bucket=bucket, NotificationConfiguration={"QueueConfigurations": [rule]}
+        Bucket=bucket, NotificationConfiguration={"QueueConfigurations": rules}
     )
     config = client.get_bucket_notification_configuration(Bucket=bucket)
-    assert config["QueueConfigurations"] == [rule]
+    assert config["QueueConfigurations"] == rules
 
 
 def check_events(client, expected, encrypted=False):

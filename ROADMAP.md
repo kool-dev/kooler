@@ -37,6 +37,14 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Support [multiple local notification queues](website/guides/notifications.md)
+  on `main`. [Signed tests](tests/notifications_test.py) verified 100 rules,
+  rejection of a 101st rule and ambiguous filters, standalone restart and
+  two leader losses with both encrypted replication modes. Two rules
+  delivered distinct messages to one bucket after another destination
+  disappeared. All 114 Blood tests passed in debug and release.
+  `GetBucketNotificationConfiguration` now meets the core criteria
+  (62 core, 57 partial).
 - [x] Add `s3:ObjectRestore:Post` and `s3:ObjectRestore:Delete` on `main`.
   [Standalone tests](tests/restore_test.py) verified one expiry after two
   scans, restart and encryption migration. [Encrypted QEMU](tests/power/power.py)

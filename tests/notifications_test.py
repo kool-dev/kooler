@@ -1,7 +1,10 @@
 """Signed queue configuration and S3 event records, shared with the HA suite."""
 
 import json
+import os
+import sys
 import tempfile
+from pathlib import Path
 from urllib.parse import unquote_plus
 
 from public_access_test import expect
@@ -40,10 +43,10 @@ def check(client, config=CONFIG):
     assert result == config, result
 
 
-def messages(client):
+def messages(client, queue=QUEUE):
     return [
         o["Key"]
-        for o in client.list_objects_v2(Bucket=QUEUE, Prefix="events/").get(
+        for o in client.list_objects_v2(Bucket=queue, Prefix="events/").get(
             "Contents", []
         )
     ]
@@ -224,5 +227,153 @@ def standalone():
     )
 
 
+OTHER = "photo-other"
+
+
+def route(name, queue, suffix):
+    return {
+        "Id": name,
+        "QueueArn": ARN + queue,
+        "Events": ["s3:ObjectRemoved:Delete"],
+        "Filter": {
+            "Key": {
+                "FilterRules": [
+                    {"Name": "prefix", "Value": "my+photos/"},
+                    {"Name": "suffix", "Value": suffix},
+                ]
+            }
+        },
+    }
+
+
+ROUTES = [
+    route("jpeg", QUEUE, ".jpg"),
+    route("png", OTHER, ".png"),
+    route("raw", OTHER, ".raw"),
+]
+MULTI = {"QueueConfigurations": ROUTES}
+
+
+def batch(client):
+    items = [{"Key": "my photos/a" + ext} for ext in [".jpg", ".png", ".raw", ".txt"]]
+    for item in items:
+        client.put_object(Bucket=SOURCE, **item, Body=b"x")
+    result = client.delete_objects(Bucket=SOURCE, Delete={"Objects": items})
+    return result["ResponseMetadata"]["RequestId"]
+
+
+def verify_batch(client, rid, encrypted, missing=False):
+    found = {}
+    for queue in [OTHER] if missing else [QUEUE, OTHER]:
+        for key in messages(client, queue):
+            if not key.endswith(f"-{rid}.json"):
+                continue
+            msg = client.get_object(Bucket=queue, Key=key)
+            if encrypted:
+                assert msg["ServerSideEncryption"] == "AES256"
+            [row] = json.load(msg["Body"])["Records"]
+            assert row["responseElements"]["x-amz-request-id"] == rid
+            assert row["eventName"] == "ObjectRemoved:Delete"
+            name = row["s3"]["configurationId"]
+            assert name not in found
+            found[name] = (queue, unquote_plus(row["s3"]["object"]["key"]))
+    expected = {"raw": (OTHER, "my photos/a.raw"), "png": (OTHER, "my photos/a.png")}
+    if not missing:
+        expected["jpeg"] = (QUEUE, "my photos/a.jpg")
+    assert found == expected, found
+
+
+def prepare_multi(client):
+    for bucket in [SOURCE, QUEUE, OTHER]:
+        client.create_bucket(Bucket=bucket)
+    configure(client, MULTI)
+    overlap = route("overlap", OTHER, "jpg")
+    overlap["Events"] = ["s3:ObjectRemoved:*"]
+    overlap["Filter"]["Key"]["FilterRules"][0]["Value"] = "my%20photos%2Fnew/"
+    for bad in [
+        overlap,
+        route("png", QUEUE, ".gif"),
+        route("absent", "missing-queue", ".gif"),
+    ]:
+        expect(
+            400,
+            "InvalidArgument",
+            client.put_bucket_notification_configuration,
+            Bucket=SOURCE,
+            NotificationConfiguration={"QueueConfigurations": [*ROUTES, bad]},
+        )
+        check(client, MULTI)
+    return batch(client)
+
+
+def queue_limit(client):
+    rules = [route(str(i), OTHER, f".{i:03d}") for i in range(101)]
+    full = {"QueueConfigurations": rules[:100]}
+    configure(client, full)
+    expect(
+        400,
+        "InvalidArgument",
+        client.put_bucket_notification_configuration,
+        Bucket=SOURCE,
+        NotificationConfiguration={"QueueConfigurations": rules},
+    )
+    check(client, full)
+
+
+def independent(client, first, encrypted=False):
+    check(client, MULTI)
+    verify_batch(client, first, encrypted)
+    for key in messages(client):
+        client.delete_object(Bucket=QUEUE, Key=key)
+    client.delete_bucket(Bucket=QUEUE)
+    second = batch(client)
+    verify_batch(client, second, encrypted, missing=True)
+    return second
+
+
+def multi_ha(root):
+    from benchmark import deployment, docker, ready
+    from recovery_bench import seed
+
+    key = root / "key"
+    key.write_bytes(os.urandom(32))
+    with deployment("kooler:local", True, 4, True, seed(root, 0), key) as (
+        connect,
+        nodes,
+    ):
+        clients, _ = connect()
+        leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
+        first = prepare_multi(clients[0])
+        docker("kill", nodes[leader])
+        other = clients[(leader + 1) % 3]
+        successor = int(ready(other.meta.endpoint_url).split("-")[-1])
+        assert successor != leader
+        second = independent(other, first, True)
+        docker("start", nodes[leader])
+        clients, _ = connect()
+        ready(clients[leader].meta.endpoint_url)
+        docker("kill", nodes[successor])
+        ready(clients[leader].meta.endpoint_url)
+        check(clients[leader], MULTI)
+        verify_batch(clients[leader], second, True, missing=True)
+        configure(clients[leader], {})
+    print(
+        "Three queue rules, independent encrypted delivery and two leader losses passed"
+    )
+
+
 if __name__ == "__main__":
-    standalone()
+    with tempfile.TemporaryDirectory() as data:
+        if "--ha" in sys.argv:
+            multi_ha(Path(data))
+        else:
+            standalone()
+            with server(data) as (client, _):
+                first = prepare_multi(client)
+            with server(data) as (client, _):
+                independent(client, first)
+                queue_limit(client)
+                configure(client, {})
+            print(
+                "Multiple queues: overlap rejection, restart and independent delivery passed"
+            )

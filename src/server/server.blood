@@ -629,9 +629,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let id = if logging || notify { random_id() ?? "" } else { "" }
     if !id.is_empty() {
         let event = LogEvent { bucket:bucket.clone(), id:id.clone(), stamp:std.time.format_rfc3339(std.sys.Clock.wall()) }
-        if notify && !(deliver_notifications(event,transfer.notices,"$stage.event.partial",reserve) ?? false) {
-            std.sys.Stdio.eprintln("Kooler: notification delivery failed for $bucket request $id")
-        }
+        if notify { deliver_notifications(event,transfer.notices,"$stage.event.partial",reserve) }
         if logging {
             let line = access_record(req,event,target,ctx.access,reply,transfer.length)
             if !(deliver_log(event,line,"$stage.log.partial",reserve) ?? false) {

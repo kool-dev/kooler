@@ -374,6 +374,11 @@ and bucket routing rules before testing again.
 ### Bucket notifications
 
 On `main`, [route create, delete and restore events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).
+Upgrade all voters before saving multiple rules. Older builds can read
+only single-rule configurations. For a rollback, first replace the rules
+with one queue or clear the configuration. A failed destination leaves
+other queues active. The log identifies the destination and zero-based
+rule index in the saved configuration.
 If delivery stops, search stderr for `notification delivery failed` and the
 source request ID. Check destination quota, free disk space and the configuring
 principal's current `s3:PutObject` permission under `events/`. Reapply the rule

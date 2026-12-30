@@ -253,6 +253,12 @@ and permanent deletion removes it.
 On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses
 the S3 request handler, so writing an event never triggers another event.
+Kooler validates every destination and checks for overlapping event and
+key filters before replacing `.notification`. It reads the original
+single-rule record and stores multiple rules as an ordered JSON array.
+Each matching rule has its own queue write and, in HA, its own Raft commit.
+The rule index in multi-rule filenames keeps messages from the same
+request distinct when they share a destination.
 A [restore](src/objects/restore.blood) queues initiation and completion
 together when it opens access. Each temporary grant records its source key
 and version. Maintenance examines up to 16 grant names per batch, rechecks

@@ -38,8 +38,8 @@ aws s3 ls s3://photo-events/events/
 
 Use a local `cover.jpg` for the upload. Both filters must match. Encode
 spaces as `+` and literal plus signs as `%2B`. Omit `Filter` to match all
-keys. Each PUT replaces the entire configuration. Kooler accepts one queue
-with one or more events:
+keys. On `main`, each PUT replaces the entire configuration with up to
+100 queue rules in 64 KiB of XML. Each rule selects one or more events:
 
 | Event group | Individual events |
 | --- | --- |
@@ -50,6 +50,40 @@ with one or more events:
 To select one event, replace the star with its name, for example
 `s3:ObjectCreated:Copy`. Multipart uploads produce a record at completion.
 Sending individual parts or retrying the same completed upload adds no record.
+
+## Route events to multiple queues
+
+Add more entries to `QueueConfigurations`. For example, to route PNGs
+to a different worker, create `png-events` and add this entry alongside
+`thumbnails`:
+
+```json
+{
+  "Id": "png-previews",
+  "QueueArn": "arn:kooler:sqs:us-east-1:local:png-events",
+  "Events": ["s3:ObjectCreated:Put"],
+  "Filter": {"Key": {"FilterRules": [
+    {"Name": "prefix", "Value": "incoming/"},
+    {"Name": "suffix", "Value": ".png"}
+  ]}}
+}
+```
+
+The two rules share a prefix, but a key cannot end in both `.jpg` and
+`.png`. Changing the second suffix to `jpg` would make a PUT of
+`incoming/cover.jpg` match both rules. Kooler rejects that entire update
+with `400 InvalidArgument` and keeps the previous configuration. It
+compares decoded filters and expands event wildcards. Identical filters
+are fine for different events, such as creation and removal.
+
+Give each rule a unique ID or omit it to have Kooler generate one.
+Read all rules with `GetBucketNotificationConfiguration`. Older SDKs
+using `GetBucketNotification` can show only one queue.
+
+Each matching rule writes a separate message, even if two rules name the
+same bucket. A batch delete can produce several messages with the same
+request ID. Use `s3.configurationId` to identify the rule. If one queue
+is missing or refuses writes, Kooler still tries the others.
 
 ## Wait for a restore
 

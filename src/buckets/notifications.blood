@@ -37,7 +37,8 @@ fn created_notice(mut transfer: Transfer, kind: str, meta: Metadata, saved: http
         size:meta.size, etag:meta.etag.replace("\"",""), version:saved.header("x-amz-version-id") ?? "" })
 }
 
-fn notification_rule(fields: Vec<Element>) -> Subscription fails { std.Malformed } {
+fn notification_rules(fields: Vec<Element>) -> Vec<Subscription> fails { std.Malformed } {
+    let rules=Vec.new<Subscription>()
     let rule = Subscription { dest:LogDestination { prefix:"events/" } }
     let base = "NotificationConfiguration/QueueConfiguration"
     let filter = "$base/Filter/S3Key/FilterRule"
@@ -73,19 +74,22 @@ fn notification_rule(fields: Vec<Element>) -> Subscription fails { std.Malformed
             } else {
                 if !text.trim().is_empty() { fail std.Malformed { at:0 } }
                 if path==base {
-                    if rule.dest.bucket.is_empty() || rule.events.is_empty() { fail std.Malformed { at:0 } }
+                    if rule.dest.bucket.is_empty() || rule.events.is_empty() || rules.len()>=100 { fail std.Malformed { at:0 } }
+                    rules.push(move rule)
+                    rule=Subscription { dest:LogDestination { prefix:"events/" } }
+                    seen=Set.new<str>()
                 } else if path=="$base/Filter" || path=="$base/Filter/S3Key" {
                     if rule.prefix.is_empty() && rule.suffix.is_empty() { fail std.Malformed { at:0 } }
                 } else if path!="NotificationConfiguration" { fail std.Malformed { at:0 } }
             }
         }
     }
-    rule
+    rules
 }
 
-fn notification_xml(rule: Subscription) -> http.Response {
+fn notification_xml(rules: Vec<Subscription>) -> http.Response {
     let out="<NotificationConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
-    if !rule.dest.bucket.is_empty() {
+    for rule in rules {
         out.push("<QueueConfiguration><Id>${escape(rule.id)}</Id><Queue>arn:kooler:sqs:us-east-1:local:${rule.dest.bucket}</Queue>")
         for event in rule.events { out.push("<Event>${escape(event)}</Event>") }
         if !rule.prefix.is_empty() || !rule.suffix.is_empty() {
@@ -104,6 +108,36 @@ fn filter_text(value: str) -> str fails { std.Malformed } {
     std.text.from_utf8(std.enc.percent_decode_bytes(value.replace("+"," "))?)?
 }
 
+// Keep the single-rule disk format readable without a migration.
+fn subscriptions(path: str) -> Vec<Subscription> needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let data=std.sys.Fs.read_text(path)?
+    if data.trim().starts_with("[") { return std.json.decode<Vec<Subscription>>(data)? }
+    [std.json.decode<Subscription>(data)?]
+}
+
+// Test decoded key filters, keeping the original encoding for GET.
+fn ambiguous_queues(rules: Vec<Subscription>) -> bool fails { std.Malformed } {
+    let prefixes=Vec.new<str>()
+    let suffixes=Vec.new<str>()
+    for rule in rules {
+        let prefix=filter_text(rule.prefix)?
+        let suffix=filter_text(rule.suffix)?
+        for i in 0..prefixes.len() {
+            if !prefix.starts_with(prefixes[i]) && !prefixes[i].starts_with(prefix) { continue }
+            if !suffix.ends_with(suffixes[i]) && !suffixes[i].ends_with(suffix) { continue }
+            for a in rule.events {
+                for b in rules[i].events {
+                    if matches(a,b) || matches(b,a) { return true }
+                }
+            }
+        }
+        prefixes.push(move prefix)
+        suffixes.push(move suffix)
+    }
+    false
+}
+
 fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Response
     needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -111,8 +145,8 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
     let path="$dir/.notification"
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
     if req.method()==.Get {
-        if !std.sys.Fs.exists(path)? { return notification_xml(Subscription { dest:LogDestination {} }) }
-        return notification_xml(std.json.decode<Subscription>(std.sys.Fs.read_text(path)?)?)
+        if !std.sys.Fs.exists(path)? { return notification_xml([]) }
+        return notification_xml(subscriptions(path)?)
     }
     if req.method()!=.Put { return error_response(405,"MethodNotAllowed") }
     let .Some(fields)=(try elements(req.body_bytes(),"NotificationConfiguration")).ok() else { return error_response(400,"MalformedXML") }
@@ -123,8 +157,8 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
             return error_response(501,"NotImplemented")
         }
     }
-    let rule=notification_rule(fields)?
-    if rule.dest.bucket.is_empty() {
+    let rules=notification_rules(fields)?
+    if rules.is_empty() {
         if std.sys.Fs.exists(path)? {
             std.sys.Fs.remove(path)?
             changed(path)?
@@ -135,27 +169,47 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
     let supported: Vec<str>=["s3:ObjectCreated:*","s3:ObjectCreated:Put","s3:ObjectCreated:Copy","s3:ObjectCreated:Post",
         "s3:ObjectCreated:CompleteMultipartUpload","s3:ObjectRemoved:*","s3:ObjectRemoved:Delete","s3:ObjectRemoved:DeleteMarkerCreated",
         "s3:ObjectRestore:*","s3:ObjectRestore:Post","s3:ObjectRestore:Completed","s3:ObjectRestore:Delete"]
-    for event in rule.events { if !supported.contains(event) { return error_response(501,"NotImplemented") } }
-    let _ = filter_text(rule.prefix)?
-    let _ = filter_text(rule.suffix)?
-    let target="${root()}/${rule.dest.bucket}"
-    if rule.dest.bucket==bucket || !std.sys.Fs.exists("$target/.created")? || std.sys.Fs.exists("$target/.object-lock")? {
-        return error_response(400,"InvalidArgument")
+    let ids=Set.new<str>()
+    for i in 0..rules.len() {
+        for event in rules[i].events { if !supported.contains(event) { return error_response(501,"NotImplemented") } }
+        if rules[i].id.is_empty() { rules[i].id=random_id()? }
+        if !ids.insert(rules[i].id.clone()) { return error_response(400,"InvalidArgument") }
+        let target="${root()}/${rules[i].dest.bucket}"
+        if rules[i].dest.bucket==bucket || !std.sys.Fs.exists("$target/.created")? || std.sys.Fs.exists("$target/.object-lock")? {
+            return error_response(400,"InvalidArgument")
+        }
+        rules[i].dest.installer=access.clone()
+        rules[i].dest.created=std.sys.Fs.read_text("$target/.created")?
+        if !can_deliver(rules[i].dest,"events/*") { return error_response(403,"AccessDenied") }
     }
-    if rule.id.is_empty() { rule.id=random_id()? }
-    rule.dest.installer=access.clone()
-    rule.dest.created=std.sys.Fs.read_text("$target/.created")?
-    if !can_deliver(rule.dest,"events/*") { return error_response(403,"AccessDenied") }
-    raft_write(dir,".notification",std.json.encode(rule))?
+    if ambiguous_queues(rules)? { return error_response(400,"InvalidArgument") }
+    let data=if rules.len()==1 { std.json.encode(rules[0]) } else { std.json.encode(rules) }
+    raft_write(dir,".notification",data)?
     changed(path)?
     http.Response.empty(200)
 }
 
-fn deliver_notifications(event: LogEvent, notices: Vec<Notice>, stage: str, reserve: u64) -> bool
+fn deliver_notifications(event: LogEvent, notices: Vec<Notice>, stage: str, reserve: u64)
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random } {
+    let path="${root()}/${event.bucket}/.notification"
+    let saved: Option<Vec<Subscription>> = try subscriptions(path)
+    let .Some(rules)=saved else {
+        std.sys.Stdio.eprintln("Kooler: notification delivery failed for ${event.bucket} request ${event.id}: unreadable configuration")
+        return
+    }
+    for i in 0..rules.len() {
+        // A batch can match several rules targeting the same bucket. Keep
+        // the original request ID in the record and the filename suffix.
+        if rules.len()>1 { rules[i].dest.prefix="events/$i-" }
+        if !(deliver_queue(event,rules[i],notices,stage,reserve) ?? false) {
+            std.sys.Stdio.eprintln("Kooler: notification delivery failed for ${event.bucket} queue ${rules[i].dest.bucket} rule $i request ${event.id}")
+        }
+    }
+}
+
+fn deliver_queue(event: LogEvent, rule: Subscription, notices: Vec<Notice>, stage: str, reserve: u64) -> bool
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let path="${root()}/${event.bucket}/.notification"
-    let rule=std.json.decode<Subscription>(std.sys.Fs.read_text(path)?)?
     let prefix=filter_text(rule.prefix)?
     let suffix=filter_text(rule.suffix)?
     let records=Vec.new<str>()

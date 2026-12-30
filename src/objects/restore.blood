@@ -129,8 +129,11 @@ fn restore_candidates(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let names=Vec.new<str>()
     if !std.sys.Fs.exists("$dir/.notification")? || !std.sys.Fs.exists("$dir/.restores")? { return names }
-    let rule=std.json.decode<Subscription>(std.sys.Fs.read_text("$dir/.notification")?)?
-    if !rule.events.contains("s3:ObjectRestore:*") && !rule.events.contains("s3:ObjectRestore:Delete") { return names }
+    let rules=subscriptions("$dir/.notification")?
+    let subscribed=for rule in rules {
+        if rule.events.contains("s3:ObjectRestore:*") || rule.events.contains("s3:ObjectRestore:Delete") { break true }
+    } else { false }
+    if !subscribed { return names }
     if access_key().is_empty() {
         std.sys.Stdio.eprintln("Kooler: restore expiry notifications deferred for ${leaf(dir)}: set KOOLER_ACCESS_KEY for maintenance")
         return names
@@ -175,7 +178,5 @@ fn deliver_expiries(dir: str, notices: Vec<Notice>)
     if notices.is_empty() || !std.sys.Fs.exists("$dir/.notification")? { return }
     let event=LogEvent { bucket:leaf(dir),id:random_id()?,stamp:std.time.format_rfc3339(std.sys.Clock.wall()) }
     let reserve=std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0") ?? std.u64.MAX
-    if !(deliver_notifications(event,notices,"${root()}/.staging/restore-events.partial",reserve) ?? false) {
-        std.sys.Stdio.eprintln("Kooler: notification delivery failed for ${event.bucket} request ${event.id}")
-    }
+    deliver_notifications(event,notices,"${root()}/.staging/restore-events.partial",reserve)
 }
