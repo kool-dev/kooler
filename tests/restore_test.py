@@ -63,9 +63,24 @@ def check_events(client, expected, encrypted=False):
         msg = client.get_object(Bucket=events.QUEUE, Key=key)
         if encrypted:
             assert msg["ServerSideEncryption"] == "AES256"
-        [row] = json.load(msg["Body"])["Records"]
+        rows = json.load(msg["Body"])["Records"]
+        if expiry is None:
+            [row] = rows
+            assert row["eventName"] == "ObjectRestore:Delete"
+            assert "glacierEventData" not in row
+        else:
+            start, row = rows
+            assert start["eventName"] == "ObjectRestore:Post"
+            assert start["s3"] == row["s3"]
+            assert start["responseElements"] == row["responseElements"]
+            assert "glacierEventData" not in start
+            assert row["eventName"] == "ObjectRestore:Completed"
+            data = row["glacierEventData"]["restoreEventData"]
+            assert data["lifecycleRestoreStorageClass"] == storage
+            assert (
+                datetime.fromisoformat(data["lifecycleRestorationExpiryTime"]) == expiry
+            )
         assert row["eventVersion"] == "2.3"
-        assert row["eventName"] == "ObjectRestore:Completed"
         assert row["responseElements"]["x-amz-request-id"] == rid
         assert row["s3"]["configurationId"] == "restored"
         assert row["s3"]["bucket"]["name"] == bucket
@@ -73,9 +88,6 @@ def check_events(client, expected, encrypted=False):
         assert unquote_plus(item["key"]) == obj["Key"]
         assert item["versionId"] == version and item["size"] == size
         assert item["eTag"] == etag.strip('"')
-        data = row["glacierEventData"]["restoreEventData"]
-        assert data["lifecycleRestoreStorageClass"] == storage
-        assert datetime.fromisoformat(data["lifecycleRestorationExpiryTime"]) == expiry
 
 
 def locked(client, item):
@@ -99,7 +111,7 @@ def locked(client, item):
 def prepare(client):
     client.create_bucket(Bucket=bucket)
     client.create_bucket(Bucket=events.QUEUE)
-    subscribe(client, ["s3:ObjectRestore:Completed"])
+    subscribe(client, ["s3:ObjectRestore:Post", "s3:ObjectRestore:Completed"])
     client.put_bucket_versioning(
         Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
     )
@@ -185,7 +197,10 @@ def prepare(client):
 def recover(client, saved, encrypted=False):
     old, first, part, version, expected = saved
     check_events(client, expected, encrypted)
-    subscribe(client, ["s3:ObjectRestore:*", "s3:ObjectRestore:Completed"])
+    subscribe(
+        client,
+        ["s3:ObjectRestore:*", "s3:ObjectRestore:Completed", "s3:ObjectRestore:Post"],
+    )
     locked(client, obj)
     result = client.get_object(**old, ChecksumMode="ENABLED")
     assert (
@@ -241,6 +256,16 @@ def standalone(root):
     data["until"] = "2000-01-01T00:00:00Z"
     record.write_text(json.dumps(data) + "\n")
     with server(str(root)) as (client, _):
+        subscribe(client, ["s3:ObjectRestore:Delete"])
+        before = set(events.messages(client))
+    maintain(root, {"KOOLER_ACCESS_KEY": ""}, 0)
+    assert record.exists()
+    for _ in range(2):
+        maintain(root, {"KOOLER_ACCESS_KEY": "local"}, 0)
+    with server(str(root)) as (client, _):
+        [expired] = set(events.messages(client)) - before
+        rid = expired.rsplit("-", 1)[1].removesuffix(".json")
+        saved[4].append(((None, rid), *saved[4][-1][1:]))
         check_events(client, saved[4])
         subscribe(client, ["s3:ObjectRestore:*"])
         locked(client, obj)
@@ -294,7 +319,7 @@ def standalone(root):
         assert client.head_object(**public.OBJ)["StorageClass"] == "DEEP_ARCHIVE"
         locked(client, public.OBJ)
     print(
-        "Archives: completion events across restart, expiry, public reads, identical replacement, lifecycle and encryption migration passed"
+        "Archives: initiation, completion and one expiry across repeated scans, restart and encryption migration passed"
     )
 
 

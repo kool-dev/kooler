@@ -253,10 +253,14 @@ and permanent deletion removes it.
 On `main`, [bucket notifications](/kooler/notifications/) and access logs
 add separate writes after the source operation. Internal delivery bypasses
 the S3 request handler, so writing an event never triggers another event.
-A [restore](src/objects/restore.blood) queues a completion notice only
-when it opens access to an archived version. HA commits the access change
-before writing the event. Leader loss between commits can leave the version
-readable without an event. Restores leave the object metadata journal alone.
+A [restore](src/objects/restore.blood) queues initiation and completion
+together when it opens access. Each temporary grant records its source key
+and version. Maintenance examines up to 16 grant names per batch, rechecks
+the deadline and generation under the publication lock and removes elapsed
+grants before delivery. A new restore can also replace an elapsed grant
+and report its expiry. Replicating these changes before queue delivery
+prevents another leader from reporting the same expiry. A crash between
+commits can lose the event. Restores leave the object metadata journal alone.
 
 On `main`, [bucket request metrics](OPERATIONS.md#bucket-request-metrics)
 store rules in `.metrics` alongside other bucket settings. Raft and backups

@@ -373,7 +373,7 @@ and bucket routing rules before testing again.
 
 ### Bucket notifications
 
-On `main`, [route create, delete and restore completion events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).
+On `main`, [route create, delete and restore events to a separate bucket](https://kool-dev.github.io/kooler/notifications/).
 If delivery stops, search stderr for `notification delivery failed` and the
 source request ID. Check destination quota, free disk space and the configuring
 principal's current `s3:PutObject` permission under `events/`. Reapply the rule
@@ -1205,6 +1205,16 @@ On `main`, subscribe to [`s3:ObjectRestore:Completed`](https://kool-dev.github.i
 to receive the version and its restore expiry when access begins. Extending
 an active window leaves the original event unchanged. Check `HeadObject`
 for the current expiry. Delivery is best effort.
+
+`s3:ObjectRestore:Post` signals initiation. `s3:ObjectRestore:Delete`
+signals expiry of temporary access. Reads stop at the deadline even if
+scans are off. To deliver expiry events, run `kooler maintain --once`
+or continuous maintenance on standalone, or enable [HA lifecycle cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup).
+No bucket lifecycle rule is required. Use the server's `KOOLER_ACCESS_KEY`,
+storage key, data directory, quota and free-space settings for maintenance.
+If the access key ID is missing, maintenance defers expiry notifications.
+After setting it, run another scan. Older grants lack the key information
+needed for scan delivery until renewed on `main`.
 
 The first request returns 202 and the bytes are available immediately.
 A repeat during the window returns 200 and sets a new deadline from

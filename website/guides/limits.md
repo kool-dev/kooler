@@ -97,8 +97,7 @@ deletes in `0.9.0`.**
   `STANDARD`. [RestoreObject](OPERATIONS.md#restore-an-archived-object)
   opens a read window of 1–36,500 days, rounded up to UTC midnight.
   [Local queues](/kooler/notifications/#wait-for-a-restore) support restore
-  completion. No initiation or expiry events, offline retrieval or SELECT
-  restore jobs.
+  initiation, completion and expiry. No offline retrieval or SELECT restore jobs.
 - Limits: fixed-length PUT and completed multipart objects up to **5 TiB**,
   10,000 parts, 5 GiB per fixed-length part, 5 MiB minimum except the last.
   HTTP `Transfer-Encoding: chunked` remains limited to 4 GiB minus one byte.

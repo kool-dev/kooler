@@ -246,6 +246,8 @@ seconds and sets `KOOLER_HA_EXPIRY_SECONDS` on each voter. Leave `maintenance`
 off. Keep cleanup disabled during restore until you verify the restored data.
 
 On `main`, this interval also controls [Intelligent-Tiering archive scans](../../OPERATIONS.md#intelligent-tiering-configurations).
+Set a positive interval to deliver `s3:ObjectRestore:Delete` for expired
+restore windows. Access ends at the deadline even with scans disabled.
 Review enabled rules before upgrading. The first scan uses modification
 time for versions with no recorded access. Older voters cannot enforce
 archive status, so finish the rollout before enabling scans.

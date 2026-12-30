@@ -1,5 +1,30 @@
 namespace kooler
 
+test "reopening an expired restore before the scan consumes the old window once" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        let dir="/photos"
+        std.sys.Fs.make_dir_all(dir)?
+        let meta=Metadata { key:"old",size:3,media:"text/plain",etag:"etag",modified:"",headers:Map.new<str,str>() }
+        meta.headers.insert("x-amz-storage-class","DEEP_ARCHIVE")
+        let request=bucket_request("POST","restore","<RestoreRequest><Days>1</Days></RestoreRequest>")?
+        let transfer=Transfer { stage:"/stage" }
+        assert restore_object(request,dir,meta,mut transfer)?.status==202
+        let .Some(grant)=restore_record(dir,meta)? else { assert false; return }
+        grant.until="1970-01-01T00:00:00Z"
+        store_sidecar(dir,".restores",grant,transfer.stage)?
+        let pending: Vec<str>=[grant.key.clone()]
+        transfer.notify=true
+        assert restore_object(request,dir,meta,mut transfer)?.status==202
+        assert transfer.notices.len()==3
+        assert transfer.notices[0].name=="ObjectRestore:Delete"
+        assert transfer.notices[1].name=="ObjectRestore:Post"
+        assert transfer.notices[2].name=="ObjectRestore:Completed"
+        assert expire_restores(dir,mut pending)?.is_empty()
+        assert restore_object(request,dir,meta,mut transfer)?.status==200
+        assert transfer.notices.len()==3
+    }
+}
+
 test "restore validates days and retrieval tiers before changing a grant" {
     let body="<RestoreRequest><Days>3</Days></RestoreRequest>"
     assert restore_days(body,true)?==3
@@ -30,7 +55,10 @@ test "restore expires at midnight and cannot transfer across a generation or cla
         meta.headers.insert("x-amz-storage-class","GLACIER")
         assert archive_locked(dir,meta)?
         assert restore_object(request,dir,meta,mut transfer)?.status==202
-        assert transfer.notices.len()==1
+        assert transfer.notices.len()==2
+        assert transfer.notices[0].name=="ObjectRestore:Post"
+        assert transfer.notices[0].restore_expiry.is_empty()
+        assert transfer.notices[1].name=="ObjectRestore:Completed"
         assert transfer.notices[0].restore_class=="GLACIER"
         assert transfer.notices[0].version.is_empty()
         assert !archive_locked(dir,meta)?
@@ -41,7 +69,7 @@ test "restore expires at midnight and cannot transfer across a generation or cla
         assert restore_object(request,dir,meta,mut transfer)?.status==200
         let bad=bucket_request("POST","restore","<RestoreRequest><Days>0</Days></RestoreRequest>")?
         assert restore_object(bad,dir,meta,mut transfer)?.status==400
-        assert transfer.notices.len()==1
+        assert transfer.notices.len()==2
         assert restore_expiry(dir,meta,0)?==end
         let other=meta.clone()
         other.acl_id="second"

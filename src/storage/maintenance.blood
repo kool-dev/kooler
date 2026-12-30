@@ -160,8 +160,10 @@ fn maintenance(once: bool)
     if !std.sys.Fs.exists("${root()}/.catalog.sqlite")? {
         fail std.sys.io(.Invalid, "initialize storage with serve before maintenance")
     }
+    // Restore expiry can publish queue objects under the global lock.
+    let quota=std.num.parse_u64(std.sys.Env.var("KOOLER_BUCKET_QUOTA") ?? "0")?
     let db=catalog_db(root())?
-    provide { CatalogDB(move db,0,.None) } { maintain(once,ttl,interval)? }
+    provide { CatalogDB(move db,quota,.None) } { maintain(once,ttl,interval)? }
 }
 
 fn maintain(once: bool,ttl: u64,interval: u64)

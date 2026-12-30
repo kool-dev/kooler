@@ -19,11 +19,16 @@ struct Notice {
     restore_class: str = ""
 }
 
+fn restore_notice(kind: str, meta: Metadata, expiry: str = "") -> Notice {
+    Notice { name:"ObjectRestore:$kind",key:meta.key.clone(),
+        version:if meta.version=="null" { "" } else { meta.version.clone() },
+        size:meta.size,etag:meta.etag.replace("\"",""),restore_class:storage_class(meta),restore_expiry:expiry.clone() }
+}
+
 fn restored_notice(mut transfer: Transfer, meta: Metadata, expiry: str) {
     if !transfer.notify { return }
-    transfer.notices.push(Notice { name:"ObjectRestore:Completed",key:meta.key.clone(),
-        version:if meta.version=="null" { "" } else { meta.version.clone() },
-        size:meta.size,etag:meta.etag.replace("\"",""),restore_class:storage_class(meta),restore_expiry:expiry.clone() })
+    transfer.notices.push(restore_notice("Post",meta))
+    transfer.notices.push(restore_notice("Completed",meta,expiry))
 }
 
 fn created_notice(mut transfer: Transfer, kind: str, meta: Metadata, saved: http.Response) {
@@ -43,7 +48,7 @@ fn notification_rule(fields: Vec<Element>) -> Subscription fails { std.Malformed
         let path = field.name
         let text = field.value
         if path=="$base/Event" {
-            if rule.events.contains(text) || rule.events.len()>=10 { fail std.Malformed { at:0 } }
+            if rule.events.contains(text) || rule.events.len()>=12 { fail std.Malformed { at:0 } }
             rule.events.push(text.clone())
         } else if path=="$filter/Name" {
             if !name.is_empty() || (text!="prefix" && text!="suffix") { fail std.Malformed { at:0 } }
@@ -129,7 +134,7 @@ fn bucket_notification(req: http.Request, bucket: str, access: str) -> http.Resp
     }
     let supported: Vec<str>=["s3:ObjectCreated:*","s3:ObjectCreated:Put","s3:ObjectCreated:Copy","s3:ObjectCreated:Post",
         "s3:ObjectCreated:CompleteMultipartUpload","s3:ObjectRemoved:*","s3:ObjectRemoved:Delete","s3:ObjectRemoved:DeleteMarkerCreated",
-        "s3:ObjectRestore:*","s3:ObjectRestore:Completed"]
+        "s3:ObjectRestore:*","s3:ObjectRestore:Post","s3:ObjectRestore:Completed","s3:ObjectRestore:Delete"]
     for event in rule.events { if !supported.contains(event) { return error_response(501,"NotImplemented") } }
     let _ = filter_text(rule.prefix)?
     let _ = filter_text(rule.suffix)?

@@ -563,6 +563,41 @@ def aged_tiering(first=False):
     warm = {**cold, "Key": "photos/warm"}
     versioned = {**cold, "Key": "photos/version"}
     older = []
+    temporary = {"Bucket": bucket, "Key": "temporary"}
+    restored = []
+
+    def restore_events(s3, version, after_restore=False):
+        deadline = time.monotonic() + 30
+        expected = 3 if after_restore else 2
+        while True:
+            keys = s3.list_objects_v2(Bucket=queue, Prefix="events/")["Contents"]
+            if len(keys) >= expected:
+                break
+            assert time.monotonic() < deadline, keys
+            time.sleep(0.2)
+        assert len(keys) == expected, keys
+        names = []
+        for key in keys:
+            msg = s3.get_object(Bucket=queue, Key=key["Key"])
+            assert msg["ServerSideEncryption"] == "AES256"
+            for row in json.load(msg["Body"])["Records"]:
+                item = row["s3"]["object"]
+                if item["versionId"] == version:
+                    assert item["key"] == "temporary"
+                    names.append(row["eventName"])
+                else:
+                    assert after_restore and "glacierEventData" not in row
+                    assert item["versionId"] == s3.head_object(**cold)["VersionId"]
+                    names.append("tier:" + row["eventName"])
+        wanted = [
+            "ObjectRestore:Post",
+            "ObjectRestore:Completed",
+            "ObjectRestore:Delete",
+        ]
+        if after_restore:
+            wanted += ["tier:ObjectRestore:Post", "tier:ObjectRestore:Completed"]
+        assert sorted(names) == sorted(wanted), names
+
     rule = {
         "Id": "cold",
         "Status": "Enabled",
@@ -606,6 +641,11 @@ def aged_tiering(first=False):
             s3.put_bucket_versioning(
                 Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
             )
+            archived = s3.put_object(**temporary, StorageClass="GLACIER", Body=b"old")
+            restored.append(archived["VersionId"])
+            s3.restore_object(**temporary, RestoreRequest={"Days": 1})
+            s3.restore_object(**temporary, RestoreRequest={"Days": 2})
+            s3.put_object(**temporary, Body=b"replacement")
             saved = s3.put_object(
                 **versioned,
                 StorageClass="INTELLIGENT_TIERING",
@@ -648,6 +688,8 @@ def aged_tiering(first=False):
             leader = ready()
             single = client(ready(3))
             assert "lifecycle_transitioned=" in command(vm, "maintain", 3)
+            restore_events(single, restored[0])
+            restore_events(client(leader), restored[1])
             for s3, prior in zip((single, client(leader)), older, strict=True):
                 if days == 60:
                     assert status(s3, cold) is None
@@ -684,24 +726,17 @@ def aged_tiering(first=False):
             command(vm, "pause", leader)
             successor = ready((leader + 1) % 3)
             assert successor != leader
+            restore_events(client(successor), restored[1], days == 181)
+            print(
+                f"Day {days}: one encrypted restore expiry for the historical version after failover"
+            )
             if days == 91:
                 assert status(client(successor), cold) == "ARCHIVE_ACCESS"
             if days == 181:
+                restore_events(single, restored[0], True)
                 for s3 in (single, client(successor)):
                     assert status(s3, cold) is None
                     assert s3.get_object(**cold)["Body"].read() == body
-                    [event] = s3.list_objects_v2(Bucket=queue, Prefix="events/")[
-                        "Contents"
-                    ]
-                    msg = s3.get_object(Bucket=queue, Key=event["Key"])
-                    assert msg["ServerSideEncryption"] == "AES256"
-                    [record] = json.load(msg["Body"])["Records"]
-                    assert record["eventName"] == "ObjectRestore:Completed"
-                    assert "glacierEventData" not in record
-                    assert (
-                        record["s3"]["object"]["versionId"]
-                        == s3.head_object(**cold)["VersionId"]
-                    )
                 print(
                     "Intelligent-Tiering completion events survived failover without an expiry"
                 )

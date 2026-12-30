@@ -37,6 +37,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Add `s3:ObjectRestore:Post` and `s3:ObjectRestore:Delete` on `main`.
+  [Standalone tests](tests/restore_test.py) verified one expiry after two
+  scans, restart and encryption migration. [Encrypted QEMU](tests/power/power.py)
+  verified one initiation, completion and expiry for the same historical
+  version across three leader changes and reboots at days 60, 91 and 181.
+  Intelligent-Tiering emitted initiation and completion only. All 112 Blood
+  tests passed in debug and release.
 - [x] Deliver `s3:ObjectRestore:Completed` on `main`. [Signed tests](tests/restore_test.py)
   verified version IDs, expiry times, filters and request IDs across restart
   and two encrypted leader losses with both replication modes. Extensions

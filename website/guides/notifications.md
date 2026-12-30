@@ -45,7 +45,7 @@ with one or more events:
 | --- | --- |
 | `s3:ObjectCreated:*` | `Put`, `Post`, `Copy`, `CompleteMultipartUpload` |
 | `s3:ObjectRemoved:*` | `Delete`, `DeleteMarkerCreated` |
-| `s3:ObjectRestore:*` | `Completed` |
+| `s3:ObjectRestore:*` | `Post`, `Completed`, `Delete` |
 
 To select one event, replace the star with its name, for example
 `s3:ObjectCreated:Copy`. Multipart uploads produce a record at completion.
@@ -53,12 +53,24 @@ Sending individual parts or retrying the same completed upload adds no record.
 
 ## Wait for a restore
 
-On `main`, add `s3:ObjectRestore:Completed` to `Events` to hear when an
-archived version becomes readable. `s3:ObjectRestore:*` currently matches
-only completion. Selecting both produces one record. A failed request or
-an extension of an active restore window produces none.
+On `main`, use `s3:ObjectRestore:Completed` to hear when an archived version
+becomes readable. **If you use `s3:ObjectRestore:*`, check `eventName` before
+downloading.** The wildcard now includes three events:
 
-Completion records use event version `2.3`. For `GLACIER` and `DEEP_ARCHIVE`,
+- `Post` means Kooler accepted a new restore.
+- `Completed` means the version is readable. Local restores finish immediately,
+  so a wildcard subscription receives `Post` followed by `Completed` in the
+  same `Records` array with the same request ID.
+- `Delete` means temporary access expired. The archived object still exists.
+  Intelligent-Tiering restores have no expiry.
+
+Overlapping event selectors produce one record per event. Failed requests
+and extensions of an active window produce none. The latest deadline
+controls expiry. Run [maintenance](OPERATIONS.md#restore-an-archived-object)
+to deliver expiry events. A scan can group several expiries in one message.
+If a new restore arrives first, its message can start with the old `Delete`.
+
+Restore records use event version `2.3`. For `GLACIER` and `DEEP_ARCHIVE` completions,
 read `glacierEventData.restoreEventData.lifecycleRestoreStorageClass` and
 `lifecycleRestorationExpiryTime` under the same `restoreEventData` object.
 Intelligent-Tiering restores have no expiry and omit `glacierEventData`.

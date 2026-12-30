@@ -105,7 +105,8 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Tra
         return error_response(400,"InvalidRequest")
     }
     let now=std.sys.Clock.wall()
-    let previous=restore_expiry(dir,meta,now.ns)?
+    let prior=restore_record(dir,meta)?
+    let active=if prior is .Some(grant) { std.time.parse_rfc3339(grant.until)?.ns>now.ns } else { false }
     let day=now.ns/86400000000000+days+1
     if day>std.i64.MAX/86400000000000 { return error_response(400,"InvalidArgument") }
     let expiry=std.time.format_rfc3339(std.time.Timestamp { ns:day*86400000000000 })
@@ -113,7 +114,68 @@ fn restore_object(req: http.Request, dir: str, meta: Metadata, mut transfer: Tra
         modified:std.time.format_rfc3339(now),etag:meta.etag.clone(),until:expiry,
         sha256:std.enc.hex_32(std.crypto.sha256("")),headers:Map.new<str,str>() }
     record.headers.insert("x-amz-storage-class",storage_class(meta))
+    // Find the generation from the grant without scanning every object.
+    record.headers.insert("restore-key",meta.key.clone())
+    record.version=meta.version.clone()
     store_sidecar(dir,".restores",record,transfer.stage)?
-    if previous==0 { restored_notice(mut transfer,meta,record.until) }
-    http.Response.empty(if previous==0 { 202u16 } else { 200u16 })
+    if active { return http.Response.empty(200) }
+    // A fresh restore may replace an elapsed window before maintenance.
+    if prior.is_some() && transfer.notify { transfer.notices.push(restore_notice("Delete",meta)) }
+    restored_notice(mut transfer,meta,record.until)
+    http.Response.empty(202)
+}
+
+fn restore_candidates(dir: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let names=Vec.new<str>()
+    if !std.sys.Fs.exists("$dir/.notification")? || !std.sys.Fs.exists("$dir/.restores")? { return names }
+    let rule=std.json.decode<Subscription>(std.sys.Fs.read_text("$dir/.notification")?)?
+    if !rule.events.contains("s3:ObjectRestore:*") && !rule.events.contains("s3:ObjectRestore:Delete") { return names }
+    if access_key().is_empty() {
+        std.sys.Stdio.eprintln("Kooler: restore expiry notifications deferred for ${leaf(dir)}: set KOOLER_ACCESS_KEY for maintenance")
+        return names
+    }
+    for entry in std.sys.Fs.list("$dir/.restores")? {
+        if entry.kind==.File && entry.name.len()==64 { names.push(entry.name.clone()) }
+    }
+    names
+}
+
+// Names can outlive a renewal, overwrite or move into history. Recheck
+// both the deadline and generation under the exclusive publication lock.
+fn expire_restores(dir: str, mut names: Vec<str>) -> Vec<Notice>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let notices=Vec.new<Notice>()
+    let now=std.sys.Clock.wall().ns
+    for _ in 0..16 {
+        let .Some(name)=(try names.pop()).ok() else { break }
+        let path="$dir/.restores/$name"
+        if !std.sys.Fs.exists(path)? { continue }
+        let record=metadata(path)?
+        let .Some(key)=record.headers.lookup("restore-key") else { continue }
+        if !archive_class(record) || !valid_version(record.version) || std.time.parse_rfc3339(record.until)?.ns>now { continue }
+        for source in [object_path(dir,key),"${history(dir,key)}/${record.version}.ver"] {
+            if !std.sys.Fs.exists(source)? { continue }
+            let meta=metadata(source)?
+            if meta.deleted || meta.key!=key || acl_name(dir,meta)!=name || restore_record(dir,meta)?.is_none() { continue }
+            remove_restore(dir,meta)?
+            notices.push(restore_notice("Delete",meta))
+            break
+        }
+    }
+    notices
+}
+
+// Consume each expired grant durably before best-effort delivery. In HA
+// the caller commits the removals before starting the queue publication.
+fn deliver_expiries(dir: str, notices: Vec<Notice>)
+    needs { Catalog, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
+    fails { std.sys.IoError } {
+    if notices.is_empty() || !std.sys.Fs.exists("$dir/.notification")? { return }
+    let event=LogEvent { bucket:leaf(dir),id:random_id()?,stamp:std.time.format_rfc3339(std.sys.Clock.wall()) }
+    let reserve=std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0") ?? std.u64.MAX
+    if !(deliver_notifications(event,notices,"${root()}/.staging/restore-events.partial",reserve) ?? false) {
+        std.sys.Stdio.eprintln("Kooler: notification delivery failed for ${event.bucket} request ${event.id}")
+    }
 }
