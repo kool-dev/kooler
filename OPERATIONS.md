@@ -877,11 +877,22 @@ the current generation, which may have changed.
 
 Use `SELECT *`, a list of columns with optional `AS` aliases, or
 `COUNT(*)`. `WHERE` supports comparisons (`=`, `!=`, `<>`, `<`, `<=`,
-`>`, `>=`) against string, number or boolean literals joined by `AND`.
+`>`, `>=`) against string, number or boolean literals. On `main`, combine
+up to 16 comparisons with `AND` and `OR`. `AND` takes precedence over `OR`.
+Use parentheses to change the order, up to 16 levels deep.
+
+For example, `WHERE s.name = 'tea' OR s.name = 'coffee' AND s.qty >= 10`
+selects all tea orders and only coffee orders with at least 10 units.
+To apply the minimum to both, use
+`WHERE (s.name = 'tea' OR s.name = 'coffee') AND s.qty >= 10`.
+Kooler skips comparisons once the result is known. A row that matches
+both alternatives appears once. The same rules apply to [archive SELECT
+jobs](#query-an-archive).
+
 Use single quotes around strings and double quotes around field names
 with spaces. Field names are case-sensitive. `CAST` supports `INT`,
-`INTEGER`, `FLOAT` and `STRING`. Joins, grouping, sorting, `OR` and
-other aggregate functions are unavailable.
+`INTEGER`, `FLOAT` and `STRING`. Joins, `GROUP BY`, `ORDER BY` and `NOT`
+are unavailable. `COUNT(*)` is the only aggregate function.
 
 - **CSV:** Use `FileHeaderInfo: USE` for names, `IGNORE` to skip a header,
   or `NONE` for headerless input. With `IGNORE` or `NONE`, use `_1`, `_2`

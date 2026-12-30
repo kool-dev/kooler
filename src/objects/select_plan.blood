@@ -10,6 +10,8 @@ struct SelectTest {
     column: SelectColumn
     op: str
     literal: std.json.Value
+    on_true: Option<u64> = .None
+    on_false: Option<u64> = .None
 }
 
 struct SelectPlan {
@@ -184,6 +186,50 @@ fn select_column(tokens: Vec<str>, mut i: u64) -> SelectColumn fails { std.Malfo
     SelectColumn { path,label,cast:kind }
 }
 
+// A missing branch ends evaluation with that comparison's result. AND
+// continues only the true exits of the current term; OR continues all
+// false exits of the group. Every jump goes forward to a later comparison.
+fn select_predicates(t: Vec<str>, mut i: u64, mut filters: Vec<SelectTest>, depth: u64) fails { std.Malformed } {
+    let group=filters.len()
+    let term=group
+    while true {
+        if filters.len()>=16 { fail std.Malformed { at:i } }
+        if t[i]=="(" {
+            if depth>=16 { fail std.Malformed { at:i } }
+            i+=1
+            select_predicates(t,mut i,mut filters,depth+1)?
+            if t[i]!=")" { fail std.Malformed { at:i } }
+            i+=1
+        } else {
+            if t[i].eq_ignore_ascii_case("and") || t[i].eq_ignore_ascii_case("or") { fail std.Malformed { at:i } }
+            let column=select_column(t,mut i)?
+            match t[i] {
+                "=" | "!=" | "<>" | "<" | "<=" | ">" | ">=" => (),
+                _ => fail std.Malformed { at:i },
+            }
+            let raw=t[i+1]
+            let literal: std.json.Value=if raw.starts_with("'") {
+                .Str { value:raw[1..raw.len()-1].clone().replace("''","'") }
+            } else { std.json.Value.parse(std.text.ascii_lower_str(raw)) ?? fail std.Malformed { at:i } }
+            if !literal.is_number() && !literal.is_bool() && !raw.starts_with("'") { fail std.Malformed { at:i } }
+            filters.push(SelectTest { column,op:t[i].clone(),literal })
+            i+=2
+        }
+        let next=filters.len()
+        if t[i].eq_ignore_ascii_case("and") {
+            for j in term..next {
+                if filters[j].on_true.is_none() { filters[j].on_true=.Some(next) }
+            }
+        } else if t[i].eq_ignore_ascii_case("or") {
+            for j in group..next {
+                if filters[j].on_false.is_none() { filters[j].on_false=.Some(next) }
+            }
+            term=next
+        } else { break }
+        i+=1
+    }
+}
+
 fn parse_select(sql: str, mut plan: SelectPlan) fails { std.Malformed } {
     let t=select_tokens(sql)?
     if !t[0].eq_ignore_ascii_case("select") { fail std.Malformed { at:0 } }
@@ -221,20 +267,8 @@ fn parse_select(sql: str, mut plan: SelectPlan) fails { std.Malformed } {
     }
     if !star.is_empty() && !star.eq_ignore_ascii_case(alias) { fail std.Malformed { at:i } }
     if t[i].eq_ignore_ascii_case("where") {
-        let ops: Vec<str>=["=","!=","<>","<","<=",">",">="]
-        while true {
-            i+=1
-            let column=select_column(t,mut i)?
-            if !ops.contains(t[i]) || plan.filters.len()>=16 { fail std.Malformed { at:i } }
-            let raw=t[i+1]
-            let literal: std.json.Value=if raw.starts_with("'") {
-                .Str { value:raw[1..raw.len()-1].clone().replace("''","'") }
-            } else { std.json.Value.parse(std.text.ascii_lower_str(raw)) ?? fail std.Malformed { at:i } }
-            if !literal.is_number() && !literal.is_bool() && !raw.starts_with("'") { fail std.Malformed { at:i } }
-            plan.filters.push(SelectTest { column,op:t[i].clone(),literal })
-            i+=2
-            if !t[i].eq_ignore_ascii_case("and") { break }
-        }
+        i+=1
+        select_predicates(t,mut i,mut plan.filters,0)?
     }
     if t[i].eq_ignore_ascii_case("limit") {
         plan.limit=std.num.parse_u64(t[i+1]) ?? fail std.Malformed { at:i }

@@ -485,7 +485,7 @@ def queue_query(client, revoke=False, compressed=False):
         "Type": "SELECT",
         "Tier": "Standard",
         "SelectParameters": {
-            "Expression": "SELECT * FROM S3Object s WHERE s._2 = '1'",
+            "Expression": "SELECT * FROM S3Object s WHERE (s._1='skip' OR s._1='alpha') AND s._2='1'",
             "ExpressionType": "SQL",
             "InputSerialization": {"CSV": {}},
             "OutputSerialization": {"CSV": {}},

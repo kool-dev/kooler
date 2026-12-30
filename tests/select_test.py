@@ -213,6 +213,45 @@ def repeat_bzip(client, saved):
     verify(events(client, **args), b"100001\n", size, processed)
 
 
+def predicates(client, upload=False):
+    item = {"Bucket": bucket, "Key": "orders.csv"}
+    rows = b"name,qty,active\ntea,1,no\ntea,12,yes\ncoffee,11,yes\nwater,0,yes\ncoffee,10,no\n"
+    if upload:
+        client.put_object(**item, Body=rows)
+        assert client.head_object(**item)["ServerSideEncryption"] == "AES256"
+    source = {"CSV": {"FileHeaderInfo": "USE"}}
+    query = "SELECT s.name FROM S3Object s WHERE "
+    for condition, expected in [
+        (
+            "s.name='tea' OR CAST(s.qty AS INT)>=10 AND s.active='yes'",
+            b"tea\ntea\ncoffee\n",
+        ),
+        (
+            "(s.name='tea' OR CAST(s.qty AS INT)>=10) AND s.active='yes'",
+            b"tea\ncoffee\n",
+        ),
+        (
+            "(s.active='yes' AND (s.qty=0 OR s.qty=11)) OR s.qty=1 LIMIT 2",
+            b"tea\ncoffee\n",
+        ),
+    ]:
+        args = request(query + condition, source, "CSV")
+        args.update(item)
+        verify(
+            events(client, **args),
+            expected,
+            len(rows),
+            rows.index(b"water") if "LIMIT" in condition else len(rows),
+        )
+    for condition in ["s.qty=1 OR", "(s.qty=1 OR s.qty=2", "s.qty=1 AND ()"]:
+        args = request(query + condition, source)
+        args.update(item)
+        expect(400, "InvalidExpression", client.select_object_content, **args)
+    print(
+        "Encrypted Select: AND precedence, grouped OR, nested LIMIT and invalid expressions passed"
+    )
+
+
 def queries(client):
     data = b"name,qty\r\n" + b"x,1\n" * 16380 + '"é,\n""tea""",2\r\n'.encode()
     client.put_object(**obj, Body=data)
@@ -298,9 +337,11 @@ def standalone(root):
         client.create_bucket(Bucket=bucket)
         saved = ranges(client)
         compressed = bzip_queries(client)
+        predicates(client, upload=True)
     with server(str(root / "encrypted"), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
         verify(events(client, **saved), b"7\n", 17, 10)
         repeat_bzip(client, compressed)
+        predicates(client)
     print(
         "Select: signed CSV, gzip JSON, terminal errors, progress, stats, pinned overwrite and policy denial passed"
     )
@@ -321,6 +362,7 @@ def ha(root):
         client.create_bucket(Bucket=bucket)
         saved = ranges(client)
         compressed = bzip_queries(client)
+        predicates(client, upload=True)
         data = queries(client)
         reader = scoped(client, command(client, "user-add", "reader", bucket, "read"))
         document(reader, data)
@@ -329,6 +371,7 @@ def ha(root):
         document(reader, data)
         verify(events(reader, **saved), b"7\n", 17, 10)
         repeat_bzip(reader, compressed)
+        predicates(reader)
         deny_reader(client, reader)
         expect(403, "AccessDenied", reader.select_object_content, **saved)
         print(

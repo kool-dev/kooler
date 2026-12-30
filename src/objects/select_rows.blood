@@ -150,9 +150,14 @@ fn select_record(plan: SelectPlan, mut scan: SelectScan) {
         }
         row=std.json.ObjectBuilder.finish(move obj)
     }
-    for predicate in plan.filters {
+    let index=0u64
+    while index<plan.filters.len() {
+        let predicate=plan.filters[index]
         let .Some(ok)=(try select_matches(row,predicate)).ok() else { scan.error="CastFailed"; return }
+        let branch=if ok { predicate.on_true } else { predicate.on_false }
+        if branch is .Some(next) { index=next; continue }
         if !ok { return }
+        break
     }
     scan.matched+=1
     if !plan.count.is_empty() { return }

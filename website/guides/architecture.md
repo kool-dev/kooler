@@ -81,7 +81,10 @@ entries. Download counters measure the metainfo bytes.
 On `main`, [S3 Select](OPERATIONS.md#query-an-object) pins the same file
 as a GET. In HA, the leader checks quorum first. The worker releases the
 locks before processing 64 KiB blocks. The [Blood query parser](src/objects/select_plan.blood)
-builds a plan for one object. Queries never run against SQLite. The
+builds a plan for one object. On `main`, it records which comparison to
+run next for each true or false result in a `WHERE` clause. The worker
+follows these branches in order, skipping unnecessary comparisons without
+building an expression tree for each row. Queries never run against SQLite. The
 [streaming reader](src/objects/select_stream.blood) carries partial records
 between blocks, checks encrypted blocks before decoding and frames results
 with CRC32 checksums. A slow client occupies a worker until the query ends.

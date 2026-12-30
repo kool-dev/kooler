@@ -46,7 +46,8 @@ deletes in `0.9.0`.**
   URL encoding and paired pagination markers.
 - On `main`, [S3 Select](OPERATIONS.md#query-an-object) reads UTF-8 CSV
   or JSON. The request XML limit is 64 KiB. Queries allow 1,024 tokens,
-  64 projected columns and 16 comparisons. Input and output records are
+  64 projected columns, 16 comparisons and 16 levels of parentheses in
+  `WHERE`. Input and output records are
   limited to 1 MiB each, CSV to 4,096 fields and JSON to 64 nesting levels.
   Each element of a streamed JSON array counts as a separate record.
   Gzip and BZIP2 input have a 1 GiB decoded limit per query, including
