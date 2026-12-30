@@ -54,7 +54,7 @@ fn records(body: [u8], envelope: str, item: str) -> (Vec<Map<str, str>>, bool) f
     (rows, quiet)
 }
 
-fn delete_many(req: http.Request, dir: str, mut transfer: Transfer) -> http.Response needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native }
+fn delete_many(req: http.Request, dir: str, mut transfer: Transfer) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, quiet)) = (try records(req.body_bytes(), "Delete", "Object")).ok()
         else { return error_response(400, "MalformedXML") }
@@ -206,7 +206,7 @@ fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs
 }
 
 fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, mut transfer: Transfer, q: Map<str,str>) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, _)) = (try records(req.body_bytes(), "CompleteMultipartUpload", "Part")).ok()
         else { return error_response(400, "MalformedXML") }
     let numbers = Vec.new<u64>()
@@ -285,7 +285,7 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
 }
 
 fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str>, mut transfer: Transfer) -> http.Response
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Catalog, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, Native, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if q.contains("uploadId") && req.header("x-amz-website-redirect-location").is_some() {
         return error_response(400,"InvalidRequest")
     }

@@ -124,7 +124,7 @@ fn catch_up(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio 
     false
 }
 
-fn apply_file(file: LogFile, src: str, snapshot: bool, mut catalog_ms: u64) needs { Native, std.sys.Fs }
+fn apply_file(file: LogFile, src: str, snapshot: bool, mut catalog_ms: u64) needs { Catalog, Native, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let name=file.name
     if !safe_file(name) { fail std.sys.io(.Invalid,name) }
@@ -155,24 +155,24 @@ fn apply_file(file: LogFile, src: str, snapshot: bool, mut catalog_ms: u64) need
         if !meta.deleted { body=std.json.encode(meta); size=meta.size }
     }
     if snapshot {
-        if !body.is_empty() && Native.record(parts[0],key,body,size,1)!=1 { fail std.sys.io(.Invalid,path) }
+        if !body.is_empty() { record(parts[0],key,body,size,true)? }
         catalog_ms+=Native.millis()-start
         return
     }
     // An absent file can be deleted again in the same committed batch.
-    if !key.is_empty() && (Native.reserve(parts[0],key,size)!=1 ||
-        Native.record(parts[0],key,body,size,0)!=1) { fail std.sys.io(.Invalid,path) }
+    if !key.is_empty() {
+        if !reserve(parts[0],key,size)? { fail std.sys.io(.Invalid,path) }
+        record(parts[0],key,body,size,false)?
+    }
 }
 
-fn replay_commits(state: HardState, applied: u64) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn replay_commits(state: HardState, applied: u64) needs { Catalog, Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let cold = !can_replay(state,applied)
-    let status = Native.catalog("/data/.work/.catalog.sqlite",0,1)
-    defer Native.catalog_close()
-    if status<0 || (!cold && status!=0) { fail std.sys.io(.Invalid,"local catalog") }
+    if setup_catalog(false)? && !cold { fail std.sys.io(.Invalid,"local catalog") }
     let first=if cold { std.num.max(1,state.base) } else { applied+1 }
-    if cold && Native.rebuild(1)!=1 { fail std.sys.io(.Invalid,"start local catalog") }
-    if cold && state.base==0 && Native.rebuild(0)!=1 { fail std.sys.io(.Invalid,"initialize local catalog") }
+    if cold { begin_rebuild()? }
+    if cold && state.base==0 { finish_rebuild()? }
     for index in first..state.commit+1 {
         let dirs=Map.new<str,bool>()
         let snapshot=index==state.base
@@ -190,7 +190,7 @@ fn replay_commits(state: HardState, applied: u64) needs { Native, std.sys.Fs, st
         flush_work(dirs)?
         if snapshot {
             let flush=Native.millis()
-            if Native.rebuild(0)!=1 { fail std.sys.io(.Invalid,"finish local catalog") }
+            finish_rebuild()?
             catalog_ms+=Native.millis()-flush
             std.sys.Stdio.eprintln("Kooler: checkpoint $index total_ms=${Native.millis()-start} catalog_ms=$catalog_ms")
         }
@@ -219,7 +219,8 @@ fn apply_committed(applied: u64) needs { Native, std.sys.Fs, std.sys.Stdio }
         std.sys.Stdio.eprintln("Kooler: resuming local catalog at $cursor through ${state.commit}")
     }
     check_store_key(base,false)?
-    replay_commits(state,cursor)?
+    let db=catalog_db(base)?
+    provide { CatalogDB(move db,0) } { replay_commits(state,cursor)? }
     save_prefix(state)?
     std.sys.write_text("/data/.raft/applied.tmp","${state.commit}")?
     std.sys.Fs.rename("/data/.raft/applied.tmp","/data/.raft/applied")?

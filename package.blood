@@ -5,11 +5,12 @@ Package {
     toolchain: "0.0.26"
     ffi: Ffi {
         symbols: ["ko_*"]
-        linux: Link { c_sources: ["native.c", "catalog.c", "tls.c", "transport.c", "storage_crypto.c", "channel.c"], libs: ["ssl", "crypto", "sqlite3", "curl"] }
+        linux: Link { c_sources: ["native.c", "tls.c", "transport.c", "storage_crypto.c", "channel.c"], libs: ["ssl", "crypto", "curl"] }
     }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "xml", source: .Blood }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }

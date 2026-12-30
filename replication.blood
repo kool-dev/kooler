@@ -47,7 +47,7 @@ fn destinations(ha: bool = false) -> Vec<Peer> needs { std.sys.Env } fails { std
 // This is a single-writer acknowledgement policy. A failed quorum returns an
 // ambiguous 503 after local commit. The persistent queue still retries it.
 fn acknowledge(bucket: str, key: str) -> bool
-    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let quorum = std.num.parse_u64(std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1") ?? 0
     if quorum == 1 { return true }
     let peers = destinations() ?? []
@@ -55,14 +55,13 @@ fn acknowledge(bucket: str, key: str) -> bool
     let lock = std.sys.Fs.open(fanout_path(root(), bucket, key), .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
-    let seq = Native.sequence(bucket, key)
-    if seq < 0 { fail std.sys.io(.Invalid, "queue sequence") }
-    let change = Change { bucket: bucket.clone(), key: key.clone(), seq: seq.to_u64() }
+    let seq = sequence(bucket,key)?
+    let change = Change { bucket: bucket.clone(), key: key.clone(), seq }
     let count = 1u64
     for peer in peers {
         if send_change(peer, change)? { count += 1 }
     }
-    if seq > 0 && count == peers.len()+1 && Native.ack(change.seq) != 1 { return false }
+    if seq > 0 && count == peers.len()+1 { ack(change)? }
     count >= quorum
 }
 
@@ -89,7 +88,7 @@ fn selected_rule(peer: Peer, change: Change) -> Option<ReplicaRule>
     selected
 }
 
-fn send_change(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn send_change(peer: Peer, change: Change) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
     fails { std.sys.IoError } {
     let markers=true
     if !peer.source.is_empty() {
@@ -99,13 +98,12 @@ fn send_change(peer: Peer, change: Change) -> bool needs { Native, std.sys.Fs, s
     }
     let id = peer_id(peer)
     if change.seq != 0 {
-        let known = Native.receipt(change.seq, id, 0)
-        if known < 0 { fail std.sys.io(.Invalid, "read receipt") }
+        let known = number("SELECT count(*) FROM queue JOIN receipts USING(bucket,key) WHERE seq=? AND peer=?",[.Int(change.seq.to_i64()),value(id)])?
         if known == 1 { return true }
     }
     if !(deliver(peer, change,markers) ?? false) { return false }
-    if change.seq != 0 && Native.receipt(change.seq, id, 1) != 1 {
-        fail std.sys.io(.Invalid, "persist receipt")
+    if change.seq != 0 {
+        let _=Catalog.run("INSERT OR IGNORE INTO receipts SELECT bucket,key,?2 FROM queue WHERE seq=?1",[.Int(change.seq.to_i64()),value(id)])?
     }
     true
 }
@@ -115,17 +113,15 @@ fn empty_call(peer: Peer, method: str, path: str) -> i32 needs { Native } {
     Native.transfer(method, "${peer.url}$path", "${peer.access}:${peer.secret}", "x-amz-content-sha256: $hash", -1, 0, 0)
 }
 
-fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, Native, std.sys.Fs, std.sys.Stdio, std.sys.Env }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !valid_bucket(change.bucket) || change.key.is_empty() { return false }
     let path = object_path("${root()}/${change.bucket}", change.key)
     let scoped=!peer.source.is_empty()
     let target=if scoped { peer.destination.clone() } else { change.bucket.clone() }
     let remote = "/$target/${encode(change.key).replace(".", "%2E")}"
-    let buf: [u8; 16384] = [0; 16384]
-    let n = Native.replica_state(change.bucket, change.key, change.seq, mut buf)
-    if n < 0 { return false }
-    if n == 0 {
+    let snapshot=replica_state(change)?
+    let .Some(header)=snapshot else {
         if std.sys.Fs.exists(path)? {
             let marker = metadata(path)?
             if !marker.deleted || marker.key != change.key { return false }
@@ -134,7 +130,7 @@ fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Native, st
         let code = empty_call(peer, "DELETE", remote)
         return code == 204 || (!scoped && code == 404)
     }
-    let expected = std.json.decode<Metadata>(std.text.from_utf8_slice(buf[0..n.to_u64()])?)?
+    let expected = std.json.decode<Metadata>(header)?
     let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
     defer close_file(move file)
     let meta = metadata_fd(file, path)?
@@ -180,36 +176,37 @@ fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock,
     let lock = std.sys.Fs.open("$base/.sender", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
-    if Native.catalog("$base/.catalog.sqlite", 0, 0) < 0 { fail std.sys.io(.Invalid, "catalog") }
-    defer Native.catalog_close()
+    let db=catalog_db(base)?
+    provide { CatalogDB(move db,0) } { send_queue(base,peers,once)? }
+}
+
+fn send_queue(base: str,peers: Vec<Peer>,once: bool) needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
     let targets = Vec.new<str>()
     for peer in peers {
         targets.push(peer_id(peer))
     }
-    if Native.seed(std.json.encode(targets)) != 1 { fail std.sys.io(.Invalid, "seed queue") }
+    seed_queue(targets,std.sys.Env.var("KOOLER_RESYNC")==.Some("1"))?
     Native.signals()
     while Native.stopping() == 0 {
         let after = 0u64
         let failures = 0u64
-        let buf: [u8; 8192] = [0; 8192]
         while Native.stopping() == 0 {
-            let n = Native.changes(after, mut buf)
-            if n < 0 { fail std.sys.io(.Invalid, "read queue") }
-            if n == 0 { break }
-            let change = std.json.decode<Change>(std.text.from_utf8_slice(buf[0..n.to_u64()])?)?
+            let rows=Catalog.query("SELECT seq,bucket,key FROM queue WHERE seq>? ORDER BY seq LIMIT 1",[.Int(after.to_i64())])?
+            if rows.is_empty() { break }
+            let .Some(.Int(id))=rows.cell(0,0) else { fail std.sys.io(.Invalid,"queue sequence") }
+            let change=Change { seq:id.to_u64(),bucket:column(rows.rows[0],1)?,key:column(rows.rows[0],2)? }
             after = change.seq
             let fanout = std.sys.Fs.open(fanout_path(base, change.bucket, change.key), .ReadWriteCreateNoFollow)?
             defer close_file(move fanout)
             std.sys.Fs.lock(fanout, .Exclusive)?
-            let current = Native.sequence(change.bucket, change.key)
-            if current < 0 { fail std.sys.io(.Invalid, "queue sequence") }
-            if current.to_u64() != change.seq { continue }
+            if sequence(change.bucket,change.key)? != change.seq { continue }
             let ok = true
             for peer in peers {
                 if !send_change(peer, change)? { ok = false }
             }
             if ok {
-                if Native.ack(after) != 1 { fail std.sys.io(.Invalid, "acknowledge queue") }
+                ack(change)?
             } else { failures += 1 }
         }
         if failures > 0 { std.sys.Stdio.eprintln("Kooler: $failures changes pending retry") }

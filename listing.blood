@@ -92,7 +92,37 @@ fn buckets(base: str, q: Map<str,str>, access: str) -> http.Response needs { std
     xml(out)
 }
 
-fn listing(bucket: str, q: Map<str, str>) -> http.Response needs { Native }
+// Bound decoded metadata independently of bucket size. Seek past a
+// delimiter group with a byte above every valid UTF-8 suffix.
+struct CatalogPage {
+    after: str
+    skip: bool = false
+    rows: Vec<bsqlite.OutRow> = []
+    at: u64 = 0
+    last: bool = false
+}
+
+fn next_meta(mut page: CatalogPage,bucket: str,prefix: str) -> Option<Metadata> needs { Catalog }
+    fails { std.sys.IoError, std.json.Bad } {
+    if page.skip || page.at==page.rows.len() {
+        if page.last && !page.skip { return .None }
+        let bound=if page.skip { ">?2||x'ff'" } else if prefix>page.after { ">=?2" } else { ">?2" }
+        let lower=if prefix>page.after { prefix.clone() } else { page.after.clone() }
+        let data=Catalog.query("SELECT meta FROM objects WHERE bucket=?1 AND key$bound ORDER BY key LIMIT 64",[value(bucket),value(lower)])?
+        page.rows=move data.rows
+        page.at=0
+        page.last=page.rows.len()<64
+        page.skip=false
+        if page.rows.is_empty() { return .None }
+    }
+    let meta=std.json.decode<Metadata>(column(page.rows[page.at],0)?)?
+    if meta.key<=page.after { fail std.sys.io(.Invalid,"catalog ordering") }
+    page.after=meta.key.clone()
+    page.at+=1
+    .Some(move meta)
+}
+
+fn listing(bucket: str, q: Map<str, str>) -> http.Response needs { Catalog }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let prefix = q.get("prefix") ?? ""
     let delimiter = q.get("delimiter") ?? ""
@@ -106,14 +136,12 @@ fn listing(bucket: str, q: Map<str, str>) -> http.Response needs { Native }
     let max = std.num.parse_u64(q.get("max-keys") ?? "1000") ?? 1001
     if max > 1000 { return error_response(400, "InvalidArgument") }
     let entries = Map.new<str, str>()
-    if Native.scan(bucket, prefix, after) != 1 { fail std.sys.io(.Invalid, "catalog scan") }
-    defer Native.end_scan()
-    let buf: [u8; 16384] = [0; 16384]
+    let page=CatalogPage { after:after.clone() }
+    // All batches and delimiter seeks in this response share a WAL snapshot.
+    Catalog.batch("BEGIN")?
+    defer { let _=try Catalog.batch("ROLLBACK") }
     while entries.len() <= max {
-        let n = Native.next(mut buf)
-        if n == 0 { break }
-        if n < 0 { fail std.sys.io(.Invalid, "catalog row") }
-        let meta = std.json.decode<Metadata>(std.text.from_utf8_slice(buf[0..n.to_u64()])?)?
+        let .Some(meta)=next_meta(mut page,bucket,prefix)? else { break }
         if !meta.key.starts_with(prefix) { break }
         if !delimiter.is_empty() {
             if (try meta.key.find_from(delimiter, prefix.len())).ok() is .Some(i) {
@@ -121,7 +149,8 @@ fn listing(bucket: str, q: Map<str, str>) -> http.Response needs { Native }
                 if group > after {
                     entries.insert(group.clone(), "<CommonPrefixes><Prefix>${display_key(group, encoded)}</Prefix></CommonPrefixes>")
                 }
-                if Native.skip(bucket, group) != 1 { fail std.sys.io(.Invalid, "catalog seek") }
+                page.after=group.clone()
+                page.skip=true
                 continue
             }
         }

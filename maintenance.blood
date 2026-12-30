@@ -156,10 +156,16 @@ fn maintenance(once: bool)
     let ttl = std.num.parse_u64(std.sys.Env.var("KOOLER_UPLOAD_TTL_SECONDS") ?? "604800")?
     let interval = std.num.parse_u64(std.sys.Env.var("KOOLER_SCRUB_SECONDS") ?? "86400")?
     if interval < 1 || interval > 31536000 { fail std.Malformed { at: 0 } }
-    if !std.sys.Fs.exists("${root()}/.catalog.sqlite")? || Native.catalog("${root()}/.catalog.sqlite", 0, 0) < 0 {
+    if !std.sys.Fs.exists("${root()}/.catalog.sqlite")? {
         fail std.sys.io(.Invalid, "initialize storage with serve before maintenance")
     }
-    defer Native.catalog_close()
+    let db=catalog_db(root())?
+    provide { CatalogDB(move db,0) } { maintain(once,ttl,interval)? }
+}
+
+fn maintain(once: bool,ttl: u64,interval: u64)
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     Native.signals()
     while Native.stopping() == 0 {
         if ttl > 0 { collect_uploads(ttl)? }

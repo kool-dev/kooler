@@ -1,7 +1,8 @@
 # Build from source
 
-Install Blood 0.0.26, Clang 16+, OpenSSL 3, SQLite and libcurl development
-headers (`libssl-dev libsqlite3-dev libcurl4-openssl-dev` on Ubuntu 24.04).
+On `main`, install Blood 0.0.26, Clang 16+ and the OpenSSL 3 and libcurl
+development headers (`libssl-dev libcurl4-openssl-dev` on Ubuntu 24.04).
+For v0.9.0, also install `libsqlite3-dev`.
 Native bindings handle process supervision, socket timeouts, shared counters,
 file MD5, TLS, catalog transactions and signed replication transport.
 

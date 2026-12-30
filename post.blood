@@ -117,7 +117,7 @@ fn check_policy(form: Form) -> bool needs { std.sys.Env, std.sys.Clock, std.sys.
 }
 
 fn post_upload(req: http.Request, dir: str, bucket: str, mut transfer: Transfer) -> http.Response
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Env }
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Env }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let form = parse_form(req, bucket)?
     if !check_policy(form) { return error_response(403, "AccessDenied") }

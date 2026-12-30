@@ -1,0 +1,207 @@
+namespace kooler
+
+// One connection per process. A supervisor closes its setup connection
+// before forking and each worker owns its own layer until shutdown.
+service Catalog {
+    fn limit() -> u64
+    fn batch(sql: str) fails { std.sys.IoError }
+    fn run(sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 fails { std.sys.IoError }
+    fn query(sql: str, params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet fails { std.sys.IoError }
+}
+
+fn wrap_db(move db: bsqlite.Database) -> std.sync.Mutex<bsqlite.Database> {
+    std.sync.Mutex.new<bsqlite.Database>(move db)
+}
+fn catalog_error(e: bsqlite.Error) -> std.sys.IoError needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Kooler: catalog $e")
+    std.sys.io(.Invalid,"catalog")
+}
+
+fn catalog_db(base: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    // The busy timeout only applies after open. Serialize admission so
+    // forked workers don't race to initialize the shared WAL index.
+    let gate=std.sys.Fs.open("$base/.catalog-open",.ReadWriteCreateNoFollow)?
+    defer close_file(move gate)
+    std.sys.Fs.lock(gate,.Exclusive)?
+    let db=try { bsqlite.Database.open_rw_trusted("$base/.catalog.sqlite")? } catch { e => fail catalog_error(e) }
+    db.set_busy_timeout(std.time.seconds(30))
+    errdefer bsqlite.Database.close(move db)
+    let _=try { db.exec("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL")? } catch { e => fail catalog_error(e) }
+    move db
+}
+
+layer CatalogDB(move db: bsqlite.Database, quota: u64): Catalog needs { std.sys.Fs, std.sys.Stdio } {
+    let store: std.sync.Mutex<bsqlite.Database> = wrap_db(move db)
+    defer close_catalog(move store)
+    fn limit() -> u64 { quota }
+    fn batch(sql: str) fails { std.sys.IoError } {
+        let result=std.sync.Mutex.with<bsqlite.Database,Result<bsqlite.Outcome,bsqlite.Error>>(store,|mut conn: bsqlite.Database| -> Result<bsqlite.Outcome,bsqlite.Error> {
+            try conn.exec(sql)
+        })
+        if result is .Err(e) { fail catalog_error(e) }
+    }
+    fn run(sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 fails { std.sys.IoError } {
+        let result=std.sync.Mutex.with<bsqlite.Database,Result<i64,bsqlite.Error>>(store,|mut conn: bsqlite.Database| -> Result<i64,bsqlite.Error> {
+            try conn.exec_params(sql,params.view_of())
+        })
+        match result { .Ok(n)=>n, .Err(e)=>fail catalog_error(e) }
+    }
+    fn query(sql: str, params: Vec<bsqlite.OwnedVal>) -> bsqlite.RowSet fails { std.sys.IoError } {
+        let result=std.sync.Mutex.with<bsqlite.Database,Result<bsqlite.RowSet,bsqlite.Error>>(store,|mut conn: bsqlite.Database| -> Result<bsqlite.RowSet,bsqlite.Error> {
+            try conn.query_params(sql,params.view_of())
+        })
+        match result { .Ok(rows)=>move rows, .Err(e)=>fail catalog_error(e) }
+    }
+}
+
+fn close_catalog(move store: std.sync.Mutex<bsqlite.Database>) needs { std.sys.Fs } {
+    let db=std.sync.Mutex.into_inner<bsqlite.Database>(move store)
+    bsqlite.Database.close(move db)
+}
+
+fn value(s: str) -> bsqlite.OwnedVal { .Text(std.bytes.of_str(s)) }
+
+fn number(sql: str, args: Vec<bsqlite.OwnedVal> = []) -> i64 needs { Catalog } fails { std.sys.IoError } {
+    let rows=Catalog.query(sql,args)?
+    if rows.cell(0,0) is .Some(.Int(n)) { return n }
+    fail std.sys.io(.Invalid,"expected catalog integer")
+}
+
+fn column(row: bsqlite.OutRow, i: u64) -> str fails { std.sys.IoError } {
+    if row.vals[i] is .Text(bytes) {
+        return std.text.from_utf8_slice(bytes.view_of()) ?? fail std.sys.io(.Invalid,"catalog text")
+    }
+    fail std.sys.io(.Invalid,"expected catalog text")
+}
+
+fn enable_tracking() needs { Catalog } fails { std.sys.IoError } {
+    Catalog.batch("CREATE TRIGGER IF NOT EXISTS queue_commit AFTER DELETE ON pending BEGIN DELETE FROM receipts WHERE bucket=OLD.bucket AND key=OLD.key; INSERT OR REPLACE INTO queue(bucket,key) VALUES(OLD.bucket,OLD.key); END;")?
+}
+
+fn setup_catalog(track: bool) -> bool needs { Catalog } fails { std.sys.IoError } {
+    Catalog.batch("PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS objects(bucket TEXT,key TEXT,meta TEXT NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(bucket,key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS pending(bucket TEXT,key TEXT,growth INTEGER NOT NULL,PRIMARY KEY(bucket,key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS usage(bucket TEXT PRIMARY KEY,bytes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS queue(seq INTEGER PRIMARY KEY AUTOINCREMENT,bucket TEXT,key TEXT,UNIQUE(bucket,key));
+CREATE TABLE IF NOT EXISTS receipts(bucket TEXT,key TEXT,peer TEXT,PRIMARY KEY(bucket,key,peer)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS destinations(id TEXT PRIMARY KEY);")?
+    if track || number("SELECT EXISTS(SELECT 1 FROM destinations) OR EXISTS(SELECT 1 FROM queue) OR EXISTS(SELECT 1 FROM receipts)")?!=0 { enable_tracking()? }
+    number("PRAGMA user_version")?==0 || number("SELECT EXISTS(SELECT 1 FROM pending)")?!=0
+}
+
+fn begin_rebuild() needs { Catalog } fails { std.sys.IoError } {
+    Catalog.batch("BEGIN IMMEDIATE; DELETE FROM objects; DELETE FROM usage")?
+}
+
+fn finish_rebuild() needs { Catalog } fails { std.sys.IoError } {
+    Catalog.batch("DELETE FROM pending; PRAGMA user_version=1; COMMIT")?
+}
+
+fn reserve(bucket: str,key: str,size: u64) -> bool needs { Catalog } fails { std.sys.IoError } {
+    Catalog.batch("BEGIN IMMEDIATE")?
+    let done=false
+    defer { if !done { let _=try Catalog.batch("ROLLBACK") } }
+    let delta=size.to_i64()-object_size(bucket,key)?
+    let _=Catalog.run("INSERT OR REPLACE INTO pending(bucket,key,growth) VALUES(?,?,?)",[value(bucket),value(key),.Int(if delta>0 { delta } else { 0 })])?
+    if Catalog.limit()>0 && size>0 {
+        let used=number("SELECT coalesce(sum(bytes),0) FROM usage WHERE bucket=?",[value(bucket)])?+
+            number("SELECT coalesce(sum(growth),0) FROM pending WHERE bucket=?",[value(bucket)])?
+        if used<0 || used.to_u64()>Catalog.limit() { return false }
+    }
+    Catalog.batch("COMMIT")?
+    done=true
+    true
+}
+
+fn object_size(bucket: str,key: str) -> i64 needs { Catalog } fails { std.sys.IoError } {
+    let rows=Catalog.query("SELECT size FROM objects WHERE bucket=? AND key=?",[value(bucket),value(key)])?
+    if rows.is_empty() { return 0 }
+    if rows.cell(0,0) is .Some(.Int(n)) { return n }
+    fail std.sys.io(.Invalid,"invalid object size")
+}
+
+fn record(bucket: str,key: str,meta: str,size: u64,rebuilding: bool) needs { Catalog } fails { std.sys.IoError } {
+    if !rebuilding { Catalog.batch("BEGIN IMMEDIATE")? }
+    errdefer { if !rebuilding { let _=try Catalog.batch("ROLLBACK") } }
+    let delta=size.to_i64()-object_size(bucket,key)?
+    let _=Catalog.run("INSERT INTO usage(bucket,bytes) VALUES(?,?) ON CONFLICT(bucket) DO UPDATE SET bytes=bytes+excluded.bytes",[value(bucket),.Int(delta)])?
+    if meta.is_empty() {
+        let _=Catalog.run("DELETE FROM objects WHERE bucket=? AND key=?",[value(bucket),value(key)])?
+    } else {
+        let _=Catalog.run("INSERT OR REPLACE INTO objects VALUES(?,?,?,?)",[value(bucket),value(key),value(meta),.Int(size.to_i64())])?
+    }
+    if !rebuilding {
+        if Catalog.run("DELETE FROM pending WHERE bucket=? AND key=?",[value(bucket),value(key)])?!=1 { fail std.sys.io(.Invalid,"missing intent") }
+        Catalog.batch("COMMIT")?
+    }
+}
+
+fn sequence(bucket: str,key: str) -> u64 needs { Catalog } fails { std.sys.IoError } {
+    number("SELECT coalesce(max(seq),0) FROM queue WHERE bucket=? AND key=?",[value(bucket),value(key)])?.to_u64()
+}
+
+// Keep the sequence, intent and object checks on one snapshot. An absent
+// file is never sufficient evidence for a remote delete.
+fn replica_state(change: Change) -> Option<str> needs { Catalog } fails { std.sys.IoError } {
+    Catalog.batch("BEGIN")?
+    defer { let _=try Catalog.batch("ROLLBACK") }
+    let args: Vec<bsqlite.OwnedVal> = [value(change.bucket),value(change.key)]
+    if number("PRAGMA user_version")?!=1 || number("SELECT count(*) FROM pending WHERE bucket=? AND key=?",args)?!=0 ||
+        sequence(change.bucket,change.key)?!=change.seq { fail std.sys.io(.Invalid,"stale change") }
+    let rows=Catalog.query("SELECT meta FROM objects WHERE bucket=? AND key=?",args)?
+    if rows.is_empty() { return .None }
+    .Some(column(rows.rows[0],0)?)
+}
+
+fn ack(change: Change) needs { Catalog } fails { std.sys.IoError } {
+    Catalog.batch("BEGIN IMMEDIATE")?
+    errdefer { let _=try Catalog.batch("ROLLBACK") }
+    let args: Vec<bsqlite.OwnedVal> = [value(change.bucket),value(change.key)]
+    if Catalog.run("DELETE FROM queue WHERE seq=?",[.Int(change.seq.to_i64())])?==1 &&
+        number("SELECT count(*) FROM objects WHERE bucket=? AND key=?",args)?==0 {
+        let _=Catalog.run("DELETE FROM receipts WHERE bucket=? AND key=?",args)?
+    }
+    Catalog.batch("COMMIT")?
+}
+
+fn seed_queue(targets: Vec<str>,resync: bool) needs { Catalog } fails { std.sys.IoError } {
+    Catalog.batch("BEGIN IMMEDIATE")?
+    errdefer { let _=try Catalog.batch("ROLLBACK") }
+    enable_tracking()?
+    let previous=Catalog.query("SELECT id FROM destinations",[])?
+    for row in previous.rows {
+        let id=column(row,0)?
+        if targets.contains(id) { continue }
+        let _=Catalog.run("DELETE FROM destinations WHERE id=?",[value(id)])?
+        let _=Catalog.run("DELETE FROM receipts WHERE peer=?",[value(id)])?
+    }
+    let backfill=resync
+    for target in targets {
+        if Catalog.run("INSERT OR IGNORE INTO destinations VALUES(?)",[value(target)])?==1 { backfill=true }
+    }
+    if resync { Catalog.batch("DELETE FROM receipts")? }
+    if backfill { Catalog.batch("INSERT OR IGNORE INTO queue(bucket,key) SELECT bucket,key FROM objects")? }
+    Catalog.batch("COMMIT")?
+}
+
+test "catalog accounts for outstanding reservations and replacement growth" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db=catalog_db(tmp.path())?
+        provide { CatalogDB(move db,10) } {
+            assert setup_catalog(true)?
+            begin_rebuild()?
+            finish_rebuild()?
+            assert reserve("bucket","a",8)?
+            assert !reserve("bucket","b",3)?
+            record("bucket","a","one",8,false)?
+            assert reserve("bucket","a",5)?
+            record("bucket","a","two",5,false)?
+            assert number("SELECT bytes FROM usage")?==5
+            assert number("SELECT count(*) FROM queue")?==1
+            assert !setup_catalog(false)?
+        }
+    }
+}

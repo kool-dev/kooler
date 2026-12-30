@@ -12,11 +12,18 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <openssl/rand.h>
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
 #include <stdio.h>
+
+uint64_t ko_free(int fd) {
+    struct statvfs s;
+    if (fstatvfs(fd, &s)) return 0;
+    return s.f_bavail * s.f_frsize;
+}
 
 int ko_version(unsigned char *out, size_t n) {
     return n == 16 && RAND_bytes(out, 16) == 1;

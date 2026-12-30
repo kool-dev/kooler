@@ -29,7 +29,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
           export PATH="$RUNNER_TEMP/blood:$PATH"
           sudo apt-get update
-          sudo apt-get install -y libssl-dev libsqlite3-dev libcurl4-openssl-dev
+          sudo apt-get install -y libssl-dev libcurl4-openssl-dev
           blood pkg fetch
           make image
           docker run --rm kooler:local --version | grep -Fx "kooler $VERSION"

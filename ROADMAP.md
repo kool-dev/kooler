@@ -189,7 +189,12 @@ tag identifies a build; production readiness requires the checks below.
   as object sizes grow and measure listings with a million keys.
 - [x] Move CRC64/NVME from C into Blood. Check the standard vector across
   chunks and compare multipart results with AWS Common Runtime.
-- [ ] Inventory the six C files (`catalog`, `channel`, `native`, `storage_crypto`,
+- [x] Move the SQLite catalog to Blood's `bsqlite` on `main`. The standalone
+  suite passed, including quotas, listings, replication and repair. The
+  1,000-key HA test recovered interrupted replay and publication. The VM
+  test recovered 125 versions and a delete marker. KinD restored commit
+  359 on fresh volumes. The executable no longer links `libsqlite3`.
+- [ ] Inventory the five C files (`channel`, `native`, `storage_crypto`,
   `tls`, `transport`). Move application logic into Blood with parity tests.
   Document remaining OS and library calls; use maintained crypto libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.

@@ -28,9 +28,17 @@ fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: s
 }
 
 fn compare_inventory(base: str, peers: Vec<Peer>) -> u64
-    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    defer Native.end_scan()
-    if Native.inventory("$base/.catalog.sqlite") != 1 {
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    let db=try { bsqlite.Database.open("$base/.catalog.sqlite")? } catch { e=>fail catalog_error(e) }
+    db.set_busy_timeout(std.time.seconds(30))
+    provide { CatalogDB(move db,0) } { inspect_inventory(base,peers)? }
+}
+
+fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
+    needs { Native, Catalog, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad } {
+    Catalog.batch("BEGIN")?
+    let check=Catalog.query("PRAGMA integrity_check",[])?
+    if check.len()!=1 || column(check.rows[0],0)?!="ok" || number("SELECT count(*) FROM pending")?!=0 {
         std.sys.Stdio.eprintln("Kooler: inventory unavailable, corrupt, or has incomplete writes")
         fail std.sys.io(.Invalid, "inventory")
     }
@@ -38,19 +46,19 @@ fn compare_inventory(base: str, peers: Vec<Peer>) -> u64
     let repaired = 0u64
     let failed = 0u64
     let stage = "$base/.staging/repair.partial"
-    let buf: [u8; 16512] = [0; 16512]
+    let bucket=""
+    let page=CatalogPage { after:"" }
     while true {
-        let n = Native.next(mut buf)
-        if n == 0 { break }
-        if n < 0 { fail std.sys.io(.Invalid, "inventory read") }
-        let row = std.text.from_utf8_slice(buf[0..n.to_u64()])?
-        let end = row.find("\n") ?? row.len()
-        if end == row.len() { fail std.Malformed { at: 0 } }
-        let bucket = row[0..end].clone()
+        if bucket.is_empty() || (page.last && page.at==page.rows.len()) {
+            let next=Catalog.query("SELECT bucket FROM objects WHERE bucket>? ORDER BY bucket LIMIT 1",[value(bucket)])?
+            if next.is_empty() { break }
+            bucket=column(next.rows[0],0)?
+            page=CatalogPage { after:"" }
+        }
         if !valid_bucket(bucket) || !std.sys.Fs.exists("$base/$bucket/.created")? {
             fail std.sys.io(.Invalid, "bucket missing")
         }
-        let expected = std.json.decode<Metadata>(row[end+1..row.len()])?
+        let .Some(expected)=next_meta(mut page,bucket,"")? else { continue }
         let path = object_path("$base/$bucket", expected.key)
         count += 1
         let local: Option<Metadata> = try metadata(path)

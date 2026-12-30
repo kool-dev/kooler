@@ -23,14 +23,6 @@ shareable extern service Native {
     fn payload_read(fd: i32, at: u64, mut out: [u8]) -> i64 = "ko_payload_read"
     fn version(mut id: [u8]) -> i32 = "ko_version"
     fn link(src: [u8], dest: [u8]) -> i32 = "ko_link"
-    fn seed(id: [u8]) -> i32 = "ko_seed"
-    fn changes(after: u64, mut out: [u8]) -> i32 = "ko_changes"
-    fn ack(seq: u64) -> i32 = "ko_ack"
-    fn sequence(b: [u8], k: [u8]) -> i64 = "ko_sequence"
-    fn replica_state(b: [u8], k: [u8], seq: u64, mut out: [u8]) -> i32 = "ko_replica_state"
-    fn receipt(seq: u64, peer: [u8], store: i32) -> i32 = "ko_receipt"
-    fn backlog() -> i64 = "ko_backlog"
-    fn queue_enabled() -> i32 = "ko_queue_enabled"
     fn transfer(method: [u8], url: [u8], auth: [u8], headers: [u8], fd: i32, start: u64, len: u64) -> i32 = "ko_transfer"
     fn tls_init() -> i32 = "ko_tls_init"
     fn tls_accept(fd: i32) -> i32 = "ko_tls_accept"
@@ -40,16 +32,6 @@ shareable extern service Native {
     fn tls_pending() -> i32 = "ko_tls_pending"
     fn tls_recv(mut bytes: [u8]) -> i32 = "ko_tls_recv"
     fn tls_send(bytes: [u8]) -> i32 = "ko_tls_send"
-    fn catalog(path: [u8], quota: u64, setup: i32) -> i32 = "ko_catalog"
-    fn catalog_close() = "ko_catalog_close"
-    fn rebuild(start: i32) -> i32 = "ko_rebuild"
-    fn reserve(bucket: [u8], key: [u8], bytes: u64) -> i32 = "ko_reserve"
-    fn record(bucket: [u8], key: [u8], meta: [u8], bytes: u64, rebuilding: i32) -> i32 = "ko_record"
-    fn scan(bucket: [u8], prefix: [u8], after: [u8]) -> i32 = "ko_scan"
-    fn inventory(path: [u8]) -> i32 = "ko_inventory"
-    fn skip(bucket: [u8], prefix: [u8]) -> i32 = "ko_skip"
-    fn next(mut out: [u8]) -> i32 = "ko_next"
-    fn end_scan() = "ko_end_scan"
     fn free(fd: i32) -> u64 = "ko_free"
     fn private_files() = "ko_private_files"
     fn md5(fd: i32, offset: u64, size: u64, mut result: [u8]) -> i32 = "ko_md5"
@@ -113,7 +95,7 @@ fn file_md5(fd: std.os.Fd, start: u64, size: u64) -> str needs { Native } fails 
 
 // Keep the existing JSON-line format. Reserve the first 16 KiB for metadata;
 // legacy objects still locate their payload by subtracting size from file length.
-fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.sys.Fs, std.sys.Stdio, Native }
+fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { Catalog, std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let folder = std.path.parent(path) ?? "."
     let object_file=path.ends_with(".obj")
@@ -144,9 +126,7 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
     let bucket = leaf(folder)
     let obsolete: Option<Metadata> = .None
     if object_file {
-        let ok = Native.reserve(bucket, meta.key, meta.size)
-        if ok == 0 { return error_response(403, "QuotaExceeded") }
-        if ok < 0 { fail std.sys.io(.Invalid, "catalog reservation") }
+        if !reserve(bucket,meta.key,meta.size)? { return error_response(403,"QuotaExceeded") }
         if (versioned || std.sys.Fs.exists("$folder/.acls")?) && std.sys.Fs.exists(path)? {
             let previous = metadata(path)?
             if versioned && (previous.version != "null" || meta.version != "null") {
@@ -176,8 +156,8 @@ fn publish(stage: str, path: str, input: Metadata) -> http.Response needs { std.
             remove_acl(folder,old)?
         }
     }
-    if path.ends_with(".obj") && Native.record(bucket, meta.key, if meta.deleted { "" } else { header.clone() }, meta.size, 0) != 1 {
-        fail std.sys.io(.Invalid, "catalog update")
+    if path.ends_with(".obj") {
+        record(bucket,meta.key,if meta.deleted { "" } else { header.clone() },meta.size,false)?
     }
     let response = http.Response.empty(200).with_header("ETag", meta.etag)
     if path.ends_with(".obj") { response = with_expiration(move response,folder,meta) }
@@ -191,17 +171,17 @@ fn leaf(path: str) -> str {
     parts[parts.len()-1].clone()
 }
 
-fn erase(dir: str, key: str) needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn erase(dir: str, key: str) needs { Catalog, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path = object_path(dir, key)
     if !std.sys.Fs.exists(path)? { return }
     let bucket = leaf(dir)
-    if Native.reserve(bucket, key, 0) != 1 { fail std.sys.io(.Invalid, "catalog reservation") }
+    if !reserve(bucket,key,0)? { fail std.sys.io(.Invalid,"catalog reservation") }
     let old=metadata(path)?
     std.sys.Fs.remove(path)?
     changed(path)?
     sync_dir(dir)?
     remove_acl(dir,old)?
-    if Native.record(bucket, key, "", 0, 0) != 1 { fail std.sys.io(.Invalid, "catalog delete") }
+    record(bucket,key,"",0,false)?
 }
 
 @derive(Copy)
@@ -209,11 +189,15 @@ enum CatalogMode { Open, Track, Rebuild }
 
 fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let status = Native.catalog("$base/.catalog.sqlite", 0, if mode is .Track { 2 } else { 1 })
-    defer Native.catalog_close()
-    if status < 0 { fail std.sys.io(.Invalid, "open catalog") }
-    if status == 0 && !(mode is .Rebuild) { return }
-    if Native.rebuild(1) != 1 { fail std.sys.io(.Invalid, "start rebuild") }
+    let db=catalog_db(base)?
+    provide { CatalogDB(move db,0) } {
+        if setup_catalog(mode is .Track)? || mode is .Rebuild { rebuild_catalog(base)? }
+    }
+}
+
+fn rebuild_catalog(base: str) needs { Native, Catalog, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    begin_rebuild()?
     for dir in std.sys.Fs.list(base)? {
         if dir.kind != .Dir || !valid_bucket(dir.name) { continue }
         let folder = "$base/${dir.name}"
@@ -223,13 +207,11 @@ fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Fs, std.sys.Std
             let path = "$folder/${item.name}"
             let meta = metadata(path)?
             if meta.deleted { continue }
-            if object_path(folder, meta.key) != path ||
-                Native.record(dir.name, meta.key, std.json.encode(meta), meta.size, 1) != 1 {
-                fail std.sys.io(.Invalid, path)
-            }
+            if object_path(folder, meta.key) != path { fail std.sys.io(.Invalid, path) }
+            record(dir.name,meta.key,std.json.encode(meta),meta.size,true)?
         }
     }
-    if Native.rebuild(0) != 1 { fail std.sys.io(.Invalid, "commit rebuild") }
+    finish_rebuild()?
     std.sys.Stdio.eprintln("Kooler: catalog rebuilt")
 }
 

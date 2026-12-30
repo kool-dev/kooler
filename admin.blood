@@ -94,11 +94,13 @@ fn probe(port: u16) needs { std.sys.Net, std.sys.Stdio, Native } fails { std.sys
     std.sys.Stdio.write_out("ready\n")?
 }
 
-fn metrics() -> http.Response needs { Native, std.sys.Fs, std.sys.Env } {
+fn metrics() -> http.Response needs { Catalog, Native, std.sys.Fs, std.sys.Env } {
     let names: Vec<str> = ["connections", "closed", "http_4xx", "http_5xx", "io_errors", "received_bytes", "sent_object_bytes", "client_disconnects"]
     let text = ""
-    text.push("# TYPE kooler_replication_pending gauge\nkooler_replication_pending ${Native.backlog()}\n")
-    text.push("# TYPE kooler_replication_tracking gauge\nkooler_replication_tracking ${Native.queue_enabled()}\n")
+    let pending=number("SELECT count(*) FROM queue") ?? -1
+    let tracking=number("SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name='queue_commit'") ?? -1
+    text.push("# TYPE kooler_replication_pending gauge\nkooler_replication_pending $pending\n")
+    text.push("# TYPE kooler_replication_tracking gauge\nkooler_replication_tracking $tracking\n")
     if Native.member()!=0 {
         let count=ha_backlog() ?? -1
         text.push("# TYPE kooler_ha_replication_pending gauge\nkooler_ha_replication_pending $count\n")
@@ -112,7 +114,7 @@ fn metrics() -> http.Response needs { Native, std.sys.Fs, std.sys.Env } {
 }
 
 fn admin(req: http.Request, path: str, stage: str) -> http.Response
-    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    needs { Catalog, Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if path == "/.kooler/health" { return http.Response.ok("ok\n") }
     if path == "/.kooler/ready" {
         if Native.stopping() != 0 || (try std.sys.write_text(stage, "ready")).is_err() {

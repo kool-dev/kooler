@@ -181,6 +181,9 @@ copies from Raft. Each destination has its own receipt.
 
 The [server](server.blood) streams requests and takes locks.
 [Storage](engine.blood) publishes files, and [Raft](raft.blood) coordinates
-replication. These paths are written in Blood. The executable still uses
-native code for SQLite, transport, cryptography and operating system calls.
+replication. On `main`, the [catalog](catalog.blood) uses Blood's `bsqlite`
+package to read and write the existing SQLite tables. Each worker opens
+its own connection. A listing reads up to 64 rows at a time from one
+snapshot. Transport, cryptography and some operating system calls still
+use native code.
 See the [build guide](/kooler/development/) for dependencies and tests.

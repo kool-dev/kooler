@@ -106,7 +106,7 @@ fn protected(meta: Metadata, override_governance: bool = false) -> bool needs { 
 }
 
 fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>, transfer: Transfer) -> http.Response
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Native } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     if !std.sys.Fs.exists(path)? { return error_response(404, "NoSuchKey") }
     let meta = metadata(path)?
     if meta.deleted { return error_response(404, "NoSuchKey") }
@@ -163,7 +163,7 @@ fn update_control(req: http.Request, dir: str, path: str, params: Map<str, str>,
 // Replace the complete generation atomically, including legacy variable
 // headers, without changing the object's LastModified or version ID.
 fn replace_metadata(dir: str, path: str, stage: str, input: Metadata) -> http.Response
-    needs { std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Catalog, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     seal_acl(dir,input,stage)?
     let meta = input.clone()
     let length = std.sys.Fs.stat(path)?.len - overhead(meta)
@@ -178,10 +178,10 @@ fn replace_metadata(dir: str, path: str, stage: str, input: Metadata) -> http.Re
     write_header(fd, header)?
     std.sys.Fs.sync(fd, .Stable)?
     let current = path.ends_with(".obj")
-    if current && Native.reserve(leaf(dir), meta.key, meta.size) != 1 { fail std.sys.io(.Invalid, path) }
+    if current && !reserve(leaf(dir),meta.key,meta.size)? { fail std.sys.io(.Invalid,path) }
     std.sys.Fs.rename(stage, path)?
     changed(path)?
     sync_dir(std.path.parent(path) ?? dir.clone())?
-    if current && Native.record(leaf(dir), meta.key, header, meta.size, 0) != 1 { fail std.sys.io(.Invalid, path) }
+    if current { record(leaf(dir),meta.key,header,meta.size,false)? }
     http.Response.empty(200)
 }

@@ -53,15 +53,14 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     if id < 0 { fail std.sys.io(.Invalid, "worker failed") }
     if id==workers.to_i32() && !external.is_empty() { return ha_sender(external) }
     if id < workers.to_i32() {
-        if Native.catalog("$base/.catalog.sqlite", quota, 0) < 0 { fail std.sys.io(.Invalid, "open catalog") }
-        defer Native.catalog_close()
         if Native.tls_init() < 0 { fail std.sys.io(.Invalid, "TLS configuration") }
-        worker(listener, id.to_u64(), reserve, endpoint)
+        let db=catalog_db(base)?
+        provide { CatalogDB(move db,quota) } { worker(listener,id.to_u64(),reserve,endpoint) }
     }
 }
 
 fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native } {
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native } {
     let stage = "${root()}/.staging/$id.partial"
     let interval = if id==0 && Native.member()!=0 {
         std.num.parse_u64(std.sys.Env.var("KOOLER_HA_EXPIRY_SECONDS") ?? "0") ?? 0
@@ -291,7 +290,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
 }
 
 priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut keep: bool, last: bool, reserve: u64, endpoint: SiteEndpoint)
-    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native }
     fails { std.sys.IoError } {
     let conn = http.Conn.open(http.Config {}, 0)
     std.mem.swap(mut conn.rx, mut pending)
