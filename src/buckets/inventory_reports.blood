@@ -41,6 +41,7 @@ fn inventory_row(rule: Inventory, bucket: str, meta: Metadata, latest: bool) -> 
 struct InventoryTask {
     bucket: str
     id: str
+    analytics: bool = false
 }
 
 struct InventoryScan {
@@ -50,6 +51,8 @@ struct InventoryScan {
     created: str = ""
     day: i64 = 0
     rule: Inventory = Inventory {}
+    analytics: bool = false
+    classes: Map<str,ClassUsage> = Map.new<str,ClassUsage>()
     page: CatalogPage = CatalogPage { after:"" }
     names: Vec<str> = []
     previous: Vec<str> = []
@@ -66,11 +69,13 @@ fn inventory_queue() -> Vec<InventoryTask> needs { std.sys.Fs, std.sys.Env, std.
     let queue=Vec.new<InventoryTask>()
     for item in std.sys.Fs.list(root())? {
         if item.kind!=.Dir || !valid_bucket(item.name) { continue }
-        let rules=inventories("${root()}/${item.name}")?
-        for id in rules.keys_view() {
-            let .Some(rule)=rules.lookup(id) else { continue }
-            if rule.enabled && rule.completed<inventory_day(day,rule.weekly) {
-                queue.push(InventoryTask { bucket:item.name.clone(),id:id.clone() })
+        for analytics in [false,true] {
+            let rules=inventories("${root()}/${item.name}",analytics)?
+            for id in rules.keys_view() {
+                let .Some(rule)=rules.lookup(id) else { continue }
+                if rule.enabled && rule.completed<inventory_day(day,rule.weekly) {
+                    queue.push(InventoryTask { bucket:item.name.clone(),id:id.clone(),analytics })
+                }
             }
         }
     }
@@ -102,14 +107,16 @@ fn inventory_manifest(scan: InventoryScan) -> str {
     "{\"sourceBucket\":\"${scan.bucket}\",\"destinationBucket\":\"arn:aws:s3:::$dest\",\"version\":\"2016-11-30\",\"creationTimestamp\":\"${scan.day*86400000}\",\"fileFormat\":\"CSV\",\"fileSchema\":\"$schema\",\"files\":[${scan.entries}]}"
 }
 
-fn inventory_allowed(rule: Inventory, bucket: str) -> bool
+fn inventory_allowed(rule: Inventory, bucket: str, analytics: bool = false) -> bool
     needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let dest=rule.dest
     let target="${root()}/${dest.bucket}"
+    let action=if analytics { "s3:PutAnalyticsConfiguration" } else { "s3:PutInventoryConfiguration" }
     !std.sys.Fs.exists("${root()}/.fenced")? && !std.sys.Fs.exists("$target/.object-lock")? &&
         std.sys.Fs.exists("$target/.created")? && std.sys.Fs.read_text("$target/.created")?==dest.created &&
         (!rule.encrypted || Native.encrypted()==1) &&
-        permits(effective_rules(dest.installer,bucket)?,"s3:PutInventoryConfiguration","arn:aws:s3:::$bucket")
+        (rule.account.is_empty() || rule.account==(std.sys.Env.var("KOOLER_OWNER_ID") ?? canonical_owner())) &&
+        permits(effective_rules(dest.installer,bucket)?,action,"arn:aws:s3:::$bucket")
 }
 
 fn inventory_folder(base: str, day: i64) -> str {
@@ -127,12 +134,12 @@ fn commit_inventory(scan: InventoryScan, stage: str)
     let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock,.Exclusive)?
-    let rules=inventories(dir)?
+    let rules=inventories(dir,scan.analytics)?
     let .Some(rule)=(try rules.get(scan.id)).ok() else { return }
     let dest=rule.dest
     let target="$base/${dest.bucket}"
     if std.json.encode(rule)!=std.json.encode(scan.rule) || std.sys.Fs.read_text("$dir/.created")?!=scan.created ||
-        !inventory_allowed(rule,scan.bucket)? {
+        !inventory_allowed(rule,scan.bucket,scan.analytics)? {
         return
     }
     let size=0u64
@@ -157,7 +164,7 @@ fn commit_inventory(scan: InventoryScan, stage: str)
     }
     rule.completed=scan.day
     rules.insert(scan.id.clone(),rule)
-    save_inventories(dir,rules)?
+    save_inventories(dir,rules,scan.analytics)?
     if cluster {
         if !publish_changes() { fail std.sys.io(.Invalid,"inventory commit") }
         std.sys.Fs.remove(journal)?
@@ -172,7 +179,8 @@ fn inventory_batch(mut scan: InventoryScan, dir: str) needs { Native, Catalog, s
         if !scan.rule.versions {
             let .Some(meta)=next_meta(mut scan.page,scan.bucket,scan.rule.prefix)? else { scan.finished=true; break }
             if !meta.key.starts_with(scan.rule.prefix) { scan.finished=true; break }
-            scan.csv.push(inventory_row(scan.rule,scan.bucket,meta,true))
+            if scan.analytics { analytics_record(mut scan,meta)? }
+            else { scan.csv.push(inventory_row(scan.rule,scan.bucket,meta,true)) }
         } else if (try scan.previous.pop()).ok() is .Some(path) {
             let prior=metadata(path)?
             if prior.version!=scan.current { scan.csv.push(inventory_row(scan.rule,scan.bucket,prior,false)) }
@@ -204,13 +212,14 @@ fn inventory_step(mut scan: InventoryScan, reserve: u64) -> bool
         if scan.queue.is_empty() { scan.queue=inventory_queue()? }
         let .Some(task)=(try scan.queue.pop()).ok() else { return true }
         let dir="${root()}/${task.bucket}"
-        let rules=inventories(dir)?
+        let rules=inventories(dir,task.analytics)?
         let .Some(rule)=(try rules.get(task.id)).ok() else { return scan.queue.is_empty() }
         scan.day=inventory_day(std.sys.Clock.wall().ns/86400000000000,rule.weekly)
-        if !rule.enabled || rule.completed>=scan.day || !inventory_allowed(rule,task.bucket)? { return scan.queue.is_empty() }
-        let folder=inventory_folder(inventory_base(rule,task.bucket,task.id),scan.day)
-        for suffix in ["manifest.json","manifest.checksum"] {
-            let key="$folder/$suffix"
+        if !rule.enabled || rule.completed>=scan.day || !inventory_allowed(rule,task.bucket,task.analytics)? { return scan.queue.is_empty() }
+        let base=inventory_base(rule,task.bucket,task.id)
+        let folder=inventory_folder(base,scan.day)
+        let keys: Vec<str>=if task.analytics { [analytics_key(base,scan.day)] } else { ["$folder/manifest.json","$folder/manifest.checksum"] }
+        for key in keys {
             if !can_deliver(rule.dest,key) || std.sys.Fs.exists(object_path("${root()}/${rule.dest.bucket}",key))? {
                 return scan.queue.is_empty()
             }
@@ -218,6 +227,7 @@ fn inventory_step(mut scan: InventoryScan, reserve: u64) -> bool
         scan.created=std.sys.Fs.read_text("$dir/.created")?
         scan.bucket=task.bucket.clone()
         scan.id=task.id.clone()
+        scan.analytics=task.analytics
         scan.rule=rule
         if scan.rule.versions { scan.names=expiry_names(dir)? }
         std.sys.Fs.remove_tree(stage)?
@@ -226,6 +236,12 @@ fn inventory_step(mut scan: InventoryScan, reserve: u64) -> bool
     let dir="${root()}/${scan.bucket}"
     let base=inventory_base(scan.rule,scan.bucket,scan.id)
     inventory_batch(mut scan,dir)?
+    if scan.analytics {
+        if !scan.finished { return false }
+        stage_inventory(mut scan,stage,analytics_key(base,scan.day),analytics_csv(scan),"text/csv",reserve)?
+        commit_inventory(scan,stage)?
+        return scan.queue.is_empty()
+    }
     if scan.csv.len()>=1048576 || (scan.finished && (!scan.csv.is_empty() || scan.files.is_empty())) {
         let data=std.compress.gzip.compress(scan.csv)
         scan.csv=""

@@ -39,10 +39,15 @@ tag identifies a build; production readiness requires the checks below.
   [Signed requests](tests/abac_test.py) verified grants and explicit denies
   after standalone restart and encrypted HA leader loss. Both deployments
   rejected tag changes while enabled and reset the status on bucket recreation.
-- [ ] The remaining 22 unavailable operations cover metadata tables (9),
-  analytics (4), directory buckets (3), acceleration (2), archive restore,
-  encryption updates, BitTorrent and Object Lambda. Analytics can reuse
-  inventory delivery. Archive restore needs an offline storage tier.
+- [x] Add all four [analytics configuration APIs](OPERATIONS.md#bucket-analytics)
+  on `main`. [Blood tests](src/buckets/analytics_tests.blood) covered all
+  12 age bands and revoked permissions during a 300-object scan.
+  [Signed clients](tests/analytics_test.py) verified 100+1 pagination
+  across restart and the same encrypted CSV after two leader failures.
+- [ ] The remaining 18 unavailable operations cover metadata tables (9),
+  directory buckets (3), acceleration (2), archive restore, encryption
+  updates, BitTorrent and Object Lambda. Archive restore needs an offline
+  storage tier.
 
 - [x] Move bucket permissions, scoped keys, policy validation, storage
   defaults and lifecycle validation into [six direct Blood tests](src/buckets/bucket_controls_tests.blood).

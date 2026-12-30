@@ -7,17 +7,12 @@ fn tiering_xml(body: [u8], id: str) -> str fails { std.Malformed } {
     let fields=elements(body,name)?
     let status=""
     let found=false
-    let filter=""
-    let prefix=""
-    let tags=Map.new<str,str>()
-    let tag_xml=""
+    let filter=configuration_filter(fields,name)?.document
     let pending=Map.new<str,str>()
     let parent=""
     let tiers=""
     let archive=0u64
     let deep=0u64
-    let and_filter=false
-    let direct=false
     for field in fields {
         let path=field.name[name.len()..field.name.len()]
         let value=field.value
@@ -42,7 +37,33 @@ fn tiering_xml(body: [u8], id: str) -> str fails { std.Malformed } {
             tiers.push("<Tiering><Days>$days</Days><AccessTier>$tier</AccessTier></Tiering>")
             pending=Map.new<str,str>()
             parent=""
-        } else if path.starts_with("/Filter") && filter.is_empty() {
+        } else if path=="/Filter" || path.starts_with("/Filter/") { continue }
+        else if !path.is_empty() || !value.trim().is_empty() { fail std.Malformed { at:0 } }
+    }
+    if !found || status.is_empty() || tiers.is_empty() || (deep>0 && archive>=deep) { fail std.Malformed { at:0 } }
+    "<$name xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>$id</Id>$filter<Status>$status</Status>$tiers</$name>"
+}
+
+struct ConfigurationFilter {
+    prefix: str = ""
+    tags: Map<str,str> = Map.new<str,str>()
+    document: str = ""
+}
+
+// Analytics and Intelligent-Tiering use the same Prefix, Tag or And grammar.
+fn configuration_filter(fields: Vec<Element>, name: str) -> ConfigurationFilter fails { std.Malformed } {
+    let filter=ConfigurationFilter {}
+    let prefix=""
+    let tags=Map.new<str,str>()
+    let tag_xml=""
+    let pending=Map.new<str,str>()
+    let and_filter=false
+    let direct=false
+    for field in fields {
+        let path=field.name[name.len()..field.name.len()]
+        let value=field.value
+        if path=="/Filter" || path.starts_with("/Filter/") {
+            if !filter.document.is_empty() { fail std.Malformed { at:0 } }
             let nested=path.starts_with("/Filter/And/")
             let base=if nested { "/Filter/And" } else { "/Filter" }
             if nested && direct { fail std.Malformed { at:0 } }
@@ -53,7 +74,7 @@ fn tiering_xml(body: [u8], id: str) -> str fails { std.Malformed } {
                     fail std.Malformed { at:0 }
                 }
                 let inner=if and_filter { "<And>$prefix$tag_xml</And>" } else { "$prefix$tag_xml" }
-                filter="<Filter>$inner</Filter>"
+                filter.document="<Filter>$inner</Filter>"
             } else if and_filter { fail std.Malformed { at:0 } }
             else if path=="/Filter/And" {
                 if direct || !value.trim().is_empty() { fail std.Malformed { at:0 } }
@@ -61,9 +82,9 @@ fn tiering_xml(body: [u8], id: str) -> str fails { std.Malformed } {
             } else if path=="$base/Prefix" {
                 if !prefix.is_empty() || value.len()>1024 { fail std.Malformed { at:0 } }
                 prefix="<Prefix>${escape(value)}</Prefix>"
+                filter.prefix=value.clone()
             } else if path=="$base/Tag/Key" || path=="$base/Tag/Value" {
                 if pending.contains(path) { fail std.Malformed { at:0 } }
-                parent="$base/Tag"
                 pending.insert(path.clone(),value.clone())
             } else if path=="$base/Tag" {
                 let key=pending.get("$base/Tag/Key") ?? ""
@@ -72,12 +93,11 @@ fn tiering_xml(body: [u8], id: str) -> str fails { std.Malformed } {
                 tag_xml.push("<Tag><Key>${escape(key)}</Key><Value>${escape(text)}</Value></Tag>")
                 tags.insert(key,text)
                 pending=Map.new<str,str>()
-                parent=""
             } else { fail std.Malformed { at:0 } }
-        } else if !path.is_empty() || !value.trim().is_empty() { fail std.Malformed { at:0 } }
+        }
     }
-    if !found || status.is_empty() || tiers.is_empty() || (deep>0 && archive>=deep) { fail std.Malformed { at:0 } }
-    "<$name xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>$id</Id>$filter<Status>$status</Status>$tiers</$name>"
+    filter.tags=move tags
+    filter
 }
 
 fn bucket_tiering(req: http.Request, dir: str, bucket: str, q: Map<str,str>) -> http.Response

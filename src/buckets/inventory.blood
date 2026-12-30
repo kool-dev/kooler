@@ -4,6 +4,8 @@ namespace kooler
 struct Inventory {
     dest: LogDestination = LogDestination {}
     prefix: str = ""
+    tags: Map<str,str> = Map.new<str,str>()
+    account: str = ""
     enabled: bool = false
     weekly: bool = false
     versions: bool = false
@@ -74,35 +76,42 @@ fn inventory_base(rule: Inventory, bucket: str, id: str) -> str {
     "$prefix$bucket/$id"
 }
 
-fn inventories(dir: str) -> Map<str,Inventory> needs { std.sys.Fs }
+fn report_file(analytics: bool) -> str {
+    if analytics { ".analytics" } else { ".inventory" }
+}
+
+fn inventories(dir: str, analytics: bool = false) -> Map<str,Inventory> needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    if !std.sys.Fs.exists("$dir/.inventory")? { return Map.new<str,Inventory>() }
-    std.json.decode<Map<str,Inventory>>(std.sys.Fs.read_text("$dir/.inventory")?)?
+    let path="$dir/${report_file(analytics)}"
+    if !std.sys.Fs.exists(path)? { return Map.new<str,Inventory>() }
+    std.json.decode<Map<str,Inventory>>(std.sys.Fs.read_text(path)?)?
 }
 
-fn save_inventories(dir: str, rules: Map<str,Inventory>) needs { Native, std.sys.Fs, std.sys.Stdio }
+fn save_inventories(dir: str, rules: Map<str,Inventory>, analytics: bool = false) needs { Native, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
+    let name=report_file(analytics)
     if rules.is_empty() {
-        std.sys.Fs.remove("$dir/.inventory")?
+        std.sys.Fs.remove("$dir/$name")?
         sync_dir(dir)?
-    } else { raft_write(dir,".inventory",std.json.encode(rules))? }
-    changed("$dir/.inventory")?
+    } else { raft_write(dir,name,std.json.encode(rules))? }
+    changed("$dir/$name")?
 }
 
-fn bucket_inventory(req: http.Request, bucket: str, q: Map<str,str>, access: str) -> http.Response
+fn bucket_inventory(req: http.Request, bucket: str, q: Map<str,str>, access: str, analytics: bool = false) -> http.Response
     needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let dir="${root()}/$bucket"
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
-    let rules=inventories(dir)?
+    let rules=inventories(dir,analytics)?
     if req.method()==.Get && !q.contains("id") {
         let ids=Vec.new<str>()
         for id in rules.keys_view() { ids.push(id.clone()) }
-        let .Some(page)=(try config_page(mut ids,"inventory:$bucket",q)).ok() else { return error_response(400,"InvalidArgument") }
+        let scope=if analytics { "analytics:$bucket" } else { "inventory:$bucket" }
+        let .Some(page)=(try config_page(mut ids,scope,q)).ok() else { return error_response(400,"InvalidArgument") }
         let entries=""
         for id in page.ids {
             if rules.lookup(id) is .Some(rule) { entries.push(rule.document) }
         }
-        return config_list("Inventory",page,entries)
+        return config_list(if analytics { "Analytics" } else { "Inventory" },page,entries)
     }
     let id=q.get("id") ?? ""
     if !configuration_id(id) || q.contains("continuation-token") { return error_response(400,"InvalidArgument") }
@@ -113,28 +122,36 @@ fn bucket_inventory(req: http.Request, bucket: str, q: Map<str,str>, access: str
     if req.method()==.Delete {
         if rules.contains(id) {
             let _=rules.remove(id)
-            save_inventories(dir,rules)?
+            save_inventories(dir,rules,analytics)?
         }
         return http.Response.no_content()
     }
     if req.method()!=.Put { return error_response(405,"MethodNotAllowed") }
-    let .Some(rule)=(try inventory_rule(req.body_bytes(),id)).ok() else { return error_response(400,"MalformedXML") }
+    let parsed=if analytics { try analytics_rule(req.body_bytes(),id) } else { try inventory_rule(req.body_bytes(),id) }
+    let .Some(rule)=parsed.ok() else { return error_response(400,"MalformedXML") }
     if rules.len()>=1000 && !rules.contains(id) { return error_response(400,"TooManyConfigurations") }
+    if analytics && !rule.enabled {
+        rules.insert(id.clone(),rule)
+        save_inventories(dir,rules,true)?
+        return http.Response.empty(200)
+    }
     let target="${root()}/${rule.dest.bucket}"
     let base=inventory_base(rule,bucket,id)
-    if base.len()+45>1024 || rule.dest.bucket==bucket || !std.sys.Fs.exists("$target/.created")? ||
+    let sample=if analytics { analytics_key(base,std.sys.Clock.wall().ns/86400000000000) }
+        else { "$base/data/${std.text.repeat("0",32)}.csv.gz" }
+    if sample.len()>1024 || rule.dest.bucket==bucket || !std.sys.Fs.exists("$target/.created")? ||
         std.sys.Fs.exists("$target/.object-lock")? || (rule.encrypted && Native.encrypted()!=1) {
         return error_response(400,"InvalidArgument")
     }
     rule.dest.installer=access.clone()
     rule.dest.created=std.sys.Fs.read_text("$target/.created")?
-    if !can_deliver(rule.dest,"$base/data/${std.text.repeat("0",32)}.csv.gz") { return error_response(403,"AccessDenied") }
+    if !can_deliver(rule.dest,sample) { return error_response(403,"AccessDenied") }
     if rules.lookup(id) is .Some(old) {
         if old.dest.created==rule.dest.created && old.dest.bucket==rule.dest.bucket && old.dest.prefix==rule.dest.prefix {
             rule.completed=old.completed
         }
     }
     rules.insert(id.clone(),rule)
-    save_inventories(dir,rules)?
+    save_inventories(dir,rules,analytics)?
     http.Response.empty(200)
 }

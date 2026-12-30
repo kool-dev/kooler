@@ -119,6 +119,13 @@ through SQLite. All-version reports enumerate object files and version
 directories, so their filename lists grow with the bucket. The worker
 compresses roughly 1 MiB of CSV at a time and stages the output on disk.
 
+On `main`, [bucket analytics](OPERATIONS.md#bucket-analytics) shares this
+worker and keeps its own schedules in `.analytics`. The worker filters
+live catalog entries by prefix and object tags. It keeps one count and
+13 byte totals per storage class, then stages a single CSV for the day.
+It reads no source payloads. Inventory and analytics can use the same
+configuration ID independently.
+
 Before publishing, the worker takes the global write lock and rechecks the
 rule, both buckets and permissions. On a single server, each report file
 publishes separately. In HA, only the leader runs the scan. One Raft entry

@@ -246,6 +246,58 @@ request ID and response status. They omit query strings, headers, early
 authentication and body failures, preflight, logging configuration calls
 and final transfer outcomes. Use `KOOLER_AUDIT` for early denials.
 
+### Bucket analytics
+
+On `main`, use storage class analysis to see how much space current
+objects occupy by storage class and age. Upgrade every voter first.
+Create `example` and `reports` on the same deployment, then use a signed
+boto3 client:
+
+```python
+rule = {
+    "Id": "photos",
+    "Filter": {"Prefix": "photos/"},
+    "StorageClassAnalysis": {"DataExport": {
+        "OutputSchemaVersion": "V_1",
+        "Destination": {"S3BucketDestination": {
+            "Format": "CSV", "Bucket": "arn:aws:s3:::reports", "Prefix": "usage"
+        }},
+    }},
+}
+s3.put_bucket_analytics_configuration(
+    Bucket="example", Id=rule["Id"], AnalyticsConfiguration=rule
+)
+print(s3.list_bucket_analytics_configurations(Bucket="example"))
+```
+
+Look in `reports` for `usage/example/photos/analytics/YYYY-MM-DD.csv`.
+The first export is due immediately. The [inventory worker](#bucket-inventory)
+checks for work about every 15 seconds when idle. It writes a new file
+each UTC day and skips occupied keys. After downtime it exports only the
+current day. A scan can include changes made while it runs.
+
+Read the `ALL` row for each storage class to get the live object count
+and `Storage_MB` (1 MB = 1,000,000 bytes). Age rows show storage for
+objects of at least 128 KiB, grouped by UTC days since last modification.
+Adding these rows to `ALL` would count those objects twice. Empty results
+contain only the header. Traffic, access ratios and transition recommendations
+stay blank because Kooler does not retain per-object access history.
+
+Omit `Filter` for the whole bucket, use `Tag` for one object tag, or
+use `And` to combine a prefix and tags. All terms must match. Omitting
+`DataExport` saves the configuration without scheduling a report.
+Deleting a configuration leaves existing reports intact.
+
+Grant `s3:GetAnalyticsConfiguration` for GET and LIST and
+`s3:PutAnalyticsConfiguration` for PUT and DELETE on the source bucket.
+The installer also needs `s3:PutObject` on the destination prefix.
+Keep both write grants active. The destination must be a different local
+bucket with Object Lock off. Omit `BucketAccountId` or use the configured
+owner ID. Reports use the deployment's payload encryption and consume
+destination quota. If delivery stops, check permissions, disk space,
+quota and the expected key. After recreating the destination, submit the
+configuration again to authorize the new bucket.
+
 ### Bucket inventory
 
 On `main`, Kooler can write a daily or weekly list of objects to a second

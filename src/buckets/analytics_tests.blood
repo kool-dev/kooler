@@ -1,0 +1,104 @@
+namespace kooler
+
+fn analytics_request(method: str, body: str = "", access: str = "owner") -> http.Response
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env }
+    fails { http.Rejected, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let q="analytics&id=daily"
+    bucket_inventory(bucket_request(method,q,body)?,"photos",parse_query(q)?,access,true)?
+}
+
+fn analytics_fixture() -> str {
+    let target="<S3BucketDestination><Format>CSV</Format><Bucket>arn:aws:s3:::reports</Bucket><Prefix>usage</Prefix></S3BucketDestination>"
+    let export="<DataExport><OutputSchemaVersion>V_1</OutputSchemaVersion><Destination>$target</Destination></DataExport>"
+    "<AnalyticsConfiguration><Id>daily</Id><StorageClassAnalysis>$export</StorageClassAnalysis></AnalyticsConfiguration>"
+}
+
+test "analytics and inventory isolate IDs, filters, permissions and completed periods" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        std.sys.Env.Test.set("KOOLER_DATA","/store")
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+        std.sys.Env.Test.set("KOOLER_OWNER_ID","123456789012")
+        assert analytics_request("GET")?.status==404
+        let inventory=inventory_fixture()?
+        assert inventory_request("PUT","inventory&id=daily",inventory)?.status==200
+        let empty="<AnalyticsConfiguration><Id>daily</Id><StorageClassAnalysis/></AnalyticsConfiguration>"
+        assert analytics_request("PUT",empty)?.status==200
+        assert inventory_queue()?.len()==1
+        let tag="<Tag><Key>team</Key><Value>a&amp;b</Value></Tag>"
+        let doc=analytics_fixture().replace("<Id>","<Filter>$tag</Filter><Id>").replace("<Bucket>","<BucketAccountId>123456789012</BucketAccountId><Bucket>")
+        assert analytics_request("PUT",doc,"other")?.status==403
+        assert analytics_request("PUT",doc)?.status==200
+        for bad in [doc.replace("daily","wrong"),doc.replace("reports","photos"),doc.replace("reports","missing"),
+            doc.replace("V_1","V_2"),doc.replace("CSV","ORC"),doc.replace("123456789012","wrong"),
+            doc.replace(tag,"<And>$tag</And>"),doc.replace(tag,"<And>$tag$tag</And>"),doc.replace(tag,"$tag<Prefix>a</Prefix>"),
+            doc.replace(tag,""),doc.replace("</Id>","</Id><Id>daily</Id>"),empty.replace("<StorageClassAnalysis/>","")] {
+            assert analytics_request("PUT",bad)?.status==400
+        }
+        let stored=inventories("/store/photos",true)?.get("daily")?
+        assert stored.tags.lookup("team")==.Some("a&b") && stored.account=="123456789012"
+        assert std.text.from_utf8_slice(analytics_request("GET")?.body.as_bytes())?==stored.document
+        assert inventory_queue()?.len()==2
+        std.sys.Env.Test.set("KOOLER_OWNER_ID","changed")
+        assert !inventory_allowed(stored,"photos",true)?
+        assert analytics_request("DELETE")?.status==204
+        assert analytics_request("GET")?.status==404
+        assert inventory_request("GET","inventory&id=daily")?.status==200
+        assert !std.sys.Fs.exists("/store/photos/.analytics")?
+    }
+}
+
+test "analytics groups 128 KiB and larger by UTC age and counts smaller objects only in ALL" {
+    let scan=InventoryScan { id:"daily",analytics:true,day:1000 }
+    let meta=Metadata { key:"docs/key",size:131072,media:"",etag:"",modified:"",headers:Map.new<str,str>() }
+    let starts: Vec<i64>=[0,15,30,45,60,75,90,120,150,180,365,730]
+    for start in starts {
+        meta.modified=std.time.format_rfc3339(std.time.Timestamp { ns:(scan.day-start)*86400000000000 })
+        analytics_record(mut scan,meta)?
+    }
+    meta.size=131071
+    analytics_record(mut scan,meta)?
+    let usage=scan.classes.get("STANDARD")?
+    assert usage.objects==13 && usage.bytes[12]==1703935
+    for i in 0..12 { assert usage.bytes[i]==131072 }
+    let csv=analytics_csv(scan)
+    assert csv.contains(",STANDARD,730+,,,0.131072,") && csv.contains(",STANDARD,ALL,13,,1.703935,")
+    assert analytics_key("usage/photos/daily",0)=="usage/photos/daily/analytics/1970-01-01.csv"
+}
+
+test "analytics rechecks authorization after paging and commits once per UTC day" {
+    provide { std.sys.Host, Native } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base=tmp.path()
+        let db=catalog_db(base)?
+        provide { CatalogDB(move db,0), std.sys.Env.Test } {
+            std.sys.Env.Test.set("KOOLER_DATA",base)
+            std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
+            assert setup_catalog(false)?
+            for bucket in ["photos","reports",".staging"] {
+                std.sys.Fs.make_dir_all("$base/$bucket")?
+                std.sys.write_text("$base/$bucket/.created","first")?
+            }
+            let doc=analytics_fixture()
+            assert analytics_request("PUT",doc)?.status==200
+            for i in 0..300 {
+                let meta=Metadata { key:"key-$i",size:1,media:"",modified:"",etag:"",headers:Map.new<str,str>() }
+                record("photos",meta.key,std.json.encode(meta),1,true)?
+            }
+            let scan=InventoryScan {}
+            assert !inventory_step(mut scan,0)?
+            let deny=r#"{"Version":"2012-10-17","Statement":{"Principal":"*","Effect":"Deny","Resource":"arn:aws:s3:::photos","Action":"s3:PutAnalyticsConfiguration"}}"#
+            std.sys.write_text("$base/photos/.policy",deny)?
+            assert inventory_step(mut scan,0)?
+            assert number("SELECT count(*) FROM objects WHERE bucket='reports'")?==0
+            std.sys.Fs.remove("$base/photos/.policy")?
+            scan=InventoryScan {}
+            assert !inventory_step(mut scan,0)?
+            assert inventory_step(mut scan,0)?
+            assert scan.files.len()==1 && analytics_csv(scan).contains(",ALL,300,,0.000300,")
+            assert inventory_queue()?.is_empty()
+            assert analytics_request("PUT",doc)?.status==200
+            assert inventory_queue()?.is_empty()
+        }
+    }
+}

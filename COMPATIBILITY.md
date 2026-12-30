@@ -7,7 +7,7 @@ This matrix covers `main` against the 119 S3 operations in botocore 1.45.9.
 support for every optional header. The same S3 handler serves standalone and
 HA deployments.
 
-**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates bucket ABAC, S3 Select, scheduled bucket inventories,
+**Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates bucket analytics, bucket ABAC, S3 Select, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket request payment, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.
 In particular, a stale condition can be ignored on version and batch deletes
@@ -107,7 +107,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | CreateBucketMetadataConfiguration | No | Metadata tables |
 | CreateBucketMetadataTableConfiguration | No | Metadata tables |
 | CreateSession | No | Directory buckets |
-| DeleteBucketAnalyticsConfiguration | No | Analytics |
+| DeleteBucketAnalyticsConfiguration | Core | Idempotent by ID. Delivered CSV files remain in the destination. |
 | DeleteBucketIntelligentTieringConfiguration | Core | Idempotent removal by ID. |
 | DeleteBucketInventoryConfiguration | Core | Idempotent by ID. Existing reports remain in the destination. |
 | DeleteBucketMetadataConfiguration | No | Metadata tables |
@@ -116,7 +116,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | DeleteBucketReplication | Core | Idempotent removal. Leaves previously delivered objects in place. |
 | DeleteBucketWebsite | Core | Idempotent removal. Leaves objects and access settings intact. |
 | GetBucketAccelerateConfiguration | No | Transfer acceleration |
-| GetBucketAnalyticsConfiguration | No | Analytics |
+| GetBucketAnalyticsConfiguration | Core | Returns the saved filter and storage class analysis settings or `404 NoSuchConfiguration`. |
 | GetBucketDefaultStorageClass | Core | Returns the configured class or `STANDARD` for a bucket without a setting. |
 | GetBucketIntelligentTieringConfiguration | Core | Returns the saved configuration or `404 NoSuchConfiguration`. |
 | GetBucketInventoryConfiguration | Core | Returns the saved schedule or `404 NoSuchConfiguration`. |
@@ -130,13 +130,13 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketRequestPayment | Core | The administrator can read the saved payer. Defaults to `BucketOwner`. |
 | GetBucketWebsite | Core | Returns the saved configuration or `404 NoSuchWebsiteConfiguration`. |
 | GetObjectTorrent | No | BitTorrent |
-| ListBucketAnalyticsConfigurations | No | Analytics |
+| ListBucketAnalyticsConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the bucket and operation. |
 | ListBucketIntelligentTieringConfigurations | Core | Sorted by ID, 100 per page. Continuation tokens are specific to the bucket and operation. |
 | ListBucketInventoryConfigurations | Core | Sorted by ID, 100 per page. Tokens are bound to the source bucket and operation. |
 | ListBucketMetricsConfigurations | Core | Up to 100 configurations per page, ordered by ID with a bucket-specific continuation token. |
 | ListDirectoryBuckets | No | Directory buckets |
 | PutBucketAccelerateConfiguration | No | Transfer acceleration |
-| PutBucketAnalyticsConfiguration | No | Analytics |
+| PutBucketAnalyticsConfiguration | Partial | [Daily storage class CSV](OPERATIONS.md#bucket-analytics) with prefix and tag filters. Separate local destination, one file per day. No access history, transition recommendations or cross-account delivery. |
 | PutBucketDefaultStorageClass | Partial | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. No automatic access-based tiering. |
 | PutBucketIntelligentTieringConfiguration | Partial | Saves [archive settings](OPERATIONS.md#intelligent-tiering-configurations) with prefix, tag and `And` filters. Objects stay online. |
 | PutBucketInventoryConfiguration | Partial | [Daily or weekly CSV reports](OPERATIONS.md#bucket-inventory) to a separate local bucket. Current or all versions, prefix filters and selected optional fields. No ORC, Parquet, KMS or cross-account delivery. |

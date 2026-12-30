@@ -40,6 +40,12 @@ deletes in `0.9.0`.**
   1,000 configurations per bucket and 100 per list page. IDs use 1–64
   ASCII letters, digits, dots, underscores or hyphens. Daily or weekly
   reports use gzip CSV and a separate local destination bucket.
+- On `main`, [bucket analytics](OPERATIONS.md#bucket-analytics) has its
+  own limit of 1,000 configurations per bucket, with the same ID and
+  pagination limits as inventory. Filters accept a prefix, one object tag
+  or an `And` with at least two terms and up to 10 distinct tag keys.
+  Daily CSV files cover current objects. Access history and transition
+  recommendations are unavailable.
 - On `main`, [object annotations](OPERATIONS.md#object-annotations) support
   1,000 named UTF-8 payloads per version. Each name takes 1–512 bytes and
   each payload takes 1 byte to 1 MiB. They use separate permissions and

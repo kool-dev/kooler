@@ -102,13 +102,13 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     let controls = if annotation { 1u64 } else { 0u64 }
     if selecting { controls+=1 }
     for name in ["policy", "policyStatus", "abac", "publicAccessBlock", "ownershipControls", "versioning", "versions", "tagging", "legal-hold", "retention", "object-lock",
-        "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "metrics", "inventory", "intelligent-tiering", "uploads", "uploadId", "location", "acl", "attributes"] {
+        "delete", "lifecycle", "cors", "encryption", "logging", "notification", "website", "replication", "default-storage-class", "requestPayment", "metrics", "inventory", "analytics", "intelligent-tiering", "uploads", "uploadId", "location", "acl", "attributes"] {
         if params.contains(name) { controls += 1 }
     }
     if params.contains("part") && (method!=.Get || path=="/" || !params.contains("uploadId") ||
         !params.contains("partNumber") || params.contains("max-parts") || params.contains("part-number-marker") ||
         req.header("x-amz-server-side-encryption").is_some()) { return error_response(400,"InvalidRequest") }
-    if (annotation || params.contains("inventory") || params.contains("abac")) && (path=="/" || req.header("x-amz-copy-source").is_some()) { return error_response(400,"InvalidRequest") }
+    if (annotation || params.contains("inventory") || params.contains("analytics") || params.contains("abac")) && (path=="/" || req.header("x-amz-copy-source").is_some()) { return error_response(400,"InvalidRequest") }
     if controls > 1 || (params.contains("versionId") && controls > 0 && !annotation && !params.contains("tagging") &&
         !params.contains("legal-hold") && !params.contains("retention") && !params.contains("acl") && !params.contains("attributes")) ||
         (params.contains("partNumber") && !params.contains("uploadId") &&
@@ -171,9 +171,9 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
         }
     }
     if params.contains("abac") { return bucket_abac(req,dir)? }
-    if params.contains("inventory") {
+    if params.contains("inventory") || params.contains("analytics") {
         if has_key { return error_response(400,"InvalidRequest") }
-        return bucket_inventory(req,bucket,params,transfer.access)?
+        return bucket_inventory(req,bucket,params,transfer.access,params.contains("analytics"))?
     }
     if params.contains("intelligent-tiering") {
         if has_key { return error_response(400,"InvalidRequest") }
@@ -388,7 +388,7 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
     }
     if method == .Delete {
         let settings: Vec<str> = [".created",".versioning",".object-lock",".tags",".abac",".lifecycle",".acls",".annotations",
-            ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics",".tiering",".inventory"]
+            ".policy",".cors",".public-access",".ownership",".encryption",".logging",".notification",".website",".replication",".outbox",".storage-class",".request-payment",".metrics",".tiering",".inventory",".analytics"]
         for entry in std.sys.Fs.list(dir)? {
             if entry.kind == .Dir && entry.name.starts_with("upload-") && entry.name.len() == 55 { continue }
             if !settings.contains(entry.name) {

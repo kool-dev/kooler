@@ -1,0 +1,97 @@
+namespace kooler
+
+fn analytics_rule(body: [u8], id: str) -> Inventory needs { std.sys.Env } fails { std.Malformed } {
+    let name="AnalyticsConfiguration"
+    let analysis="/StorageClassAnalysis"
+    let export="$analysis/DataExport"
+    let target="$export/Destination/S3BucketDestination"
+    let containers: Vec<str>=["",analysis.clone(),export.clone(),"$export/Destination",target.clone()]
+    let leaves: Vec<str>=["/Id","$export/OutputSchemaVersion","$target/Bucket","$target/Format","$target/Prefix","$target/BucketAccountId"]
+    let fields=elements(body,name)?
+    let filter=configuration_filter(fields,name)?
+    let values=Map.new<str,str>()
+    for field in fields {
+        let path=field.name[name.len()..field.name.len()]
+        if path=="/Filter" || path.starts_with("/Filter/") { continue }
+        if values.contains(path) || (!leaves.contains(path) && (!containers.contains(path) || !field.value.trim().is_empty())) {
+            fail std.Malformed { at:0 }
+        }
+        values.insert(path.clone(),field.value.clone())
+    }
+    if (values.get("/Id") ?? "")!=id || !values.contains(analysis) { fail std.Malformed { at:0 } }
+    let rule=Inventory { prefix:filter.prefix.clone(),tags:filter.tags.clone(),enabled:values.contains(export) }
+    let out="<$name xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>$id</Id>${filter.document}<StorageClassAnalysis>"
+    if rule.enabled {
+        let arn=values.get("$target/Bucket") ?? ""
+        if values.lookup("$export/OutputSchemaVersion")!=.Some("V_1") || values.lookup("$target/Format")!=.Some("CSV") ||
+            !arn.starts_with("arn:aws:s3:::") || !valid_bucket(arn[13..arn.len()]) { fail std.Malformed { at:0 } }
+        rule.dest.bucket=arn[13..arn.len()].clone()
+        rule.dest.prefix=values.get("$target/Prefix") ?? ""
+        out.push("<DataExport><OutputSchemaVersion>V_1</OutputSchemaVersion><Destination><S3BucketDestination><Format>CSV</Format>")
+        if values.lookup("$target/BucketAccountId") is .Some(owner) {
+            if owner.is_empty() || owner!=(std.sys.Env.var("KOOLER_OWNER_ID") ?? canonical_owner()) { fail std.Malformed { at:0 } }
+            rule.account=owner.clone()
+            out.push("<BucketAccountId>${escape(owner)}</BucketAccountId>")
+        }
+        out.push("<Bucket>$arn</Bucket>")
+        if values.contains("$target/Prefix") { out.push("<Prefix>${escape(rule.dest.prefix)}</Prefix>") }
+        out.push("</S3BucketDestination></Destination></DataExport>")
+    }
+    out.push("</StorageClassAnalysis></$name>")
+    rule.document=move out
+    rule
+}
+
+fn analytics_key(base: str, day: i64) -> str {
+    let stamp=std.time.format_rfc3339(std.time.Timestamp { ns:day*86400000000000 })
+    "$base/analytics/${stamp[0..10]}.csv"
+}
+
+// Index 12 holds ALL, including objects below the 128 KiB age-band cutoff.
+struct ClassUsage {
+    objects: u64 = 0
+    bytes: [u64;13] = [0;13]
+}
+
+fn analytics_record(mut scan: InventoryScan, meta: Metadata) fails { std.Malformed } {
+    if meta.deleted || !meta.key.starts_with(scan.rule.prefix) { return }
+    for key in scan.rule.tags.keys_view() {
+        if meta.tags.lookup(key)!=scan.rule.tags.lookup(key) { return }
+    }
+    let tier=storage_class(meta)
+    let usage=scan.classes.get(tier) ?? ClassUsage {}
+    usage.objects+=1
+    usage.bytes[12]+=meta.size
+    if meta.size>=131072 {
+        let age=scan.day-std.time.parse_rfc3339(meta.modified)?.ns/86400000000000
+        let band=0u64
+        for start in [15i64,30,45,60,75,90,120,150,180,365,730] {
+            if age<start { break }
+            band+=1
+        }
+        usage.bytes[band]+=meta.size
+    }
+    scan.classes.insert(tier,usage)
+}
+
+fn analytics_csv(scan: InventoryScan) -> str {
+    let stamp=std.time.format_rfc3339(std.time.Timestamp { ns:scan.day*86400000000000 })
+    let date="${stamp[5..10]}-${stamp[0..4]}"
+    let bands: Vec<str>=["0-14","15-29","30-44","45-59","60-74","75-89","90-119","120-149","150-179","180-364","365-729","730+","ALL"]
+    let out="Date,ConfigId,Filter,StorageClass,ObjectAge,ObjectCount,DataUploaded_MB,Storage_MB,DataRetrieved_MB,GetRequestCount,CumulativeAccessRatio,ObjectAgeForSIATransition,RecommendedObjectAgeForSIATransition\n"
+    let tiers=Vec.new<str>()
+    for tier in scan.classes.keys_view() { tiers.push(tier.clone()) }
+    tiers.sort()
+    for tier in tiers {
+        let .Some(usage)=scan.classes.lookup(tier) else { continue }
+        for i in 0..bands.len() {
+            let bytes=usage.bytes[i]
+            if i!=12 && bytes==0 { continue }
+            let count=if i==12 { "${usage.objects}" } else { "" }
+            // Keep exact decimal MB. Unknown traffic metrics stay empty.
+            let fraction="${1000000+bytes%1000000}"
+            out.push("$date,${scan.id},,$tier,${bands[i]},$count,,${bytes/1000000}.${fraction[1..7]},,,,,\n")
+        }
+    }
+    out
+}

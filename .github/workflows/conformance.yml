@@ -49,6 +49,8 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/chunk_recovery.py
       - name: Verify inventory delivery across leader failures
         run: uv run --with boto3==1.45.9 python tests/inventory_test.py --ha
+      - name: Verify encrypted analytics delivery across leader failures
+        run: uv run --with boto3==1.45.9 python tests/analytics_test.py --ha
       - name: Query encrypted CSV and JSON through a follower and after failover
         run: uv run --with boto3==1.45.9 python tests/select_test.py --ha
       - name: Verify bucket tag grants and denies after encrypted HA failover

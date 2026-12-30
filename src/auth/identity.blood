@@ -90,6 +90,9 @@ fn allowed_request(access: str, req: http.Request, q: Map<str, str>) -> bool
         }
         return has_key && !action.is_empty() && permits(rules,action,arn)
     }
+    if q.contains("analytics") {
+        return !has_key && permits(rules,if get { "s3:GetAnalyticsConfiguration" } else { "s3:PutAnalyticsConfiguration" },arn)
+    }
     if q.contains("inventory") {
         return !has_key && permits(rules,if get { "s3:GetInventoryConfiguration" } else { "s3:PutInventoryConfiguration" },arn)
     }
