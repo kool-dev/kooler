@@ -205,15 +205,55 @@ def exhaust_log(vm, leader):
     return followers
 
 
+def prepare_checkpoint(vm, leader, before, current, prefix, body):
+    # Each setup PUT must add exactly one entry. Never retry an ambiguous
+    # publication: a failed response can still leave a committed version.
+    s3 = client(leader)
+    target = before["base"] + 128
+    expected = before["commit"]
+    assert before["last"] == expected < target
+    retried = False
+    inject = os.getenv("KOOLER_POWER_STALL") == "1"
+    while expected < target - 1:
+        key = f"{prefix}/{expected + 1}"
+        stall = inject and expected == before["commit"] + 5 and not retried
+        if stall:
+            command(vm, "stall", leader)
+        try:
+            current[key] = put(s3, key, body)
+        except ClientError as exc:
+            if (
+                exc.response["Error"]["Code"] != "ServiceUnavailable"
+                or retried
+                or (inject and not stall)
+            ):
+                raise
+            disks = [state(vm, i) for i in range(3)]
+            positions = [(d["term"], d["last"], d["commit"]) for d in disks]
+            print(
+                f"Setup 503 on {key}: leader {leader}, expected {expected}, (term,last,commit) {positions}"
+            )
+            if any(d["term"] != before["term"] or d["last"] > expected for d in disks):
+                raise
+            if ready(leader) != leader:
+                raise
+            disk = state(vm, leader)
+            if disk != dict(before, last=expected, commit=expected):
+                raise
+            print(f"Quorum restored without an append; retrying {key} once")
+            retried = True
+            continue
+        assert not stall, "follower pause missed the setup PUT"
+        expected += 1
+    assert state(vm, leader) == dict(before, last=target - 1, commit=target - 1)
+    return target
+
+
 def exhaust_checkpoint(vm, leader, current):
     s3 = client(leader)
     states = [state(vm, i) for i in range(3)]
     before = states[leader]
-    target = before["base"] + 128
-    for n in range(before["commit"] + 1, target):
-        key = f"checkpoint/{n}"
-        current[key] = put(s3, key, b"c")
-    assert state(vm, leader)["commit"] == target - 1
+    target = prepare_checkpoint(vm, leader, before, current, "checkpoint", b"c")
     with ThreadPoolExecutor(1) as pool:
         vm.sendline(f"exhaust {leader}")
         pending = pool.submit(put, s3, "checkpoint-full", b"x")
@@ -440,10 +480,7 @@ def main():
         current["history"] = versions[-1]
         before = state(vm, leader)
         assert before["base"] == 0
-        for n in range(127 - before["commit"]):
-            key = f"padding/{n}"
-            current[key] = put(s3, key, b"p")
-        assert state(vm, leader)["commit"] == 127
+        prepare_checkpoint(vm, leader, before, current, "padding", b"p")
         standalone.append(put(single, "history", os.urandom(8195)))
         vm.sendline(f"arm {leader}")
         pending = pool.submit(s3.put_object, Bucket=BUCKET, Key="trigger", Body=b"x")

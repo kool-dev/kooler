@@ -67,7 +67,7 @@ ha-test: image
 
 power-test: image
 	docker build -t kooler:power tests/power
-	docker run --rm --network none -v "$(CURDIR)/.docker/rootfs:/libs:ro" \
+	docker run --rm --network none -e KOOLER_POWER_STALL -v "$(CURDIR)/.docker/rootfs:/libs:ro" \
 		-v "$(CURDIR)/kooler:/binary:ro" -v "$(CURDIR)/tests/power/run.sh:/run.sh:ro" \
 		-v "$(CURDIR)/tests/power/power.py:/driver.py:ro" kooler:power
 

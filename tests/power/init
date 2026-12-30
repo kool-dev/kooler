@@ -53,6 +53,13 @@ while read -r op i; do
     case $op in
         single) KOOLER_DATA=/single KOOLER_PORT=9003 chroot /app /kooler serve & ;;
         pause) kill -STOP "$(cat "/run/pid$i")" ;;
+        stall)
+            # Exceed the 600 ms peer timeout but stay below the election timer.
+            a=$(cat "/run/pid$(((i+1)%3))")
+            b=$(cat "/run/pid$(((i+2)%3))")
+            kill -STOP "$a" "$b"
+            (sleep 0.95; kill -CONT "$a" "$b") &
+            ;;
         start|scan)
             export KOOLER_HA_EXPIRY_SECONDS=0
             if [ "$op" = scan ]; then export KOOLER_HA_EXPIRY_SECONDS=1; fi

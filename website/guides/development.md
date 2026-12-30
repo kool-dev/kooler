@@ -112,6 +112,18 @@ ext4 disk. On `main`, the test generates a disposable 32-byte storage
 key outside those disks and uses it on every boot. The disks and key
 survive guest resets and disappear when the test container exits.
 
+On `main`, run `KOOLER_POWER_STALL=1 make power-test` to pause both
+followers for 950 ms during each checkpoint setup. This exceeds the
+600 ms peer timeout. The test expects a 503 before the leader appends
+the setup PUT. It prints each voter's term, last index and commit index.
+
+In either mode, the driver can retry one setup PUT per checkpoint after
+`ServiceUnavailable`. All voters must still be in the original term,
+with no log entry beyond the last acknowledged write. The same leader
+must confirm quorum and its durable state must match the expected state.
+The driver checks the exact log position before triggering each failure.
+It never retries the writes that trigger power loss or disk exhaustion.
+
 The driver stops the leader while it links files into checkpoint 128 and
 kills QEMU before the checkpoint is published. On reboot it starts the
 former leader alone and checks that it refuses GET, PUT and DELETE. Once

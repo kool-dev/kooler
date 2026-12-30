@@ -381,9 +381,15 @@ tag identifies a build; production readiness requires the checks below.
   minority commits at 304, 328 and 351. All 68 minority PUTs and 62
   DELETEs returned 503. All 68 acknowledged versions survived healing
   and a full cluster restart. Encrypted restore reached commit 409.
-- [ ] Investigate intermittent QEMU setup writes. One run returned 503
-  before the checkpoint disk limit was applied. An unchanged rerun
-  verified 250 versions and a delete marker at commit 258.
+- [x] Reproduce a [QEMU setup 503](website/guides/development.md#guest-power-loss)
+  on `main` by pausing both followers for 950 ms. No voter appended at
+  either failure (commits 13 and 137). After quorum returned, one retry
+  per setup preserved the expected checkpoint boundaries. Two ordinary
+  runs needed no retries and verified 251 and 250 versions respectively.
+  The injected run recovered 251 versions and a delete marker at commit 259.
+- [ ] Capture voter positions if a spontaneous setup 503 recurs. The
+  original failure lacked that evidence. Separately, one lifecycle guest
+  reported an RCU stall before startup. An unchanged rerun passed.
 - [ ] Review the remaining Linux process and shared-counter bindings as
   Blood adds OS support. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.
