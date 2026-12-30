@@ -49,6 +49,26 @@ The [follow-up upload trials](ha-writes.md#large-uploads-and-follower-replay)
 compare both Blood builds with the staging and follower replay changes
 on `main`.
 
+## Socket I/O on main
+
+We alternated the new build (`local`) and `4e0617c` over six rounds with
+four workers per pool, four concurrent clients and 20 requests per size
+and operation. All 12 clusters converged at commit 44. The [raw results](socket-io-interleaved.jsonl)
+include 1 MiB and 16 MiB transfers. These are medians for 16 MiB objects:
+
+| Build | PUT peak anonymous MiB | PUT peak total MiB | PUT p95 ms | PUT MiB/s | GET MiB/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `4e0617c` | 49.54 | 1,124.90 | 492.89 | 161.19 | 1,330.43 |
+| `main` | 49.50 | 1,124.71 | 486.55 | 152.73 | 1,273.38 |
+
+Memory use changed little. The new build had lower PUT throughput in
+four of six rounds. These local Docker runs share one disk.
+
+In a separate standalone test, both builds replicated and repaired a
+64 MiB + 17 byte encrypted object over HTTPS three times. Both copies
+matched the original bytes each time. Median peak RSS for the sender
+went from 20,700 to 20,788 KiB and for repair from 20,868 to 20,736 KiB.
+
 ## HA recovery with one million keys
 
 On `main`, run the [recovery benchmark](../tests/recovery_bench.py) on a

@@ -230,6 +230,16 @@ tag identifies a build; production readiness requires the checks below.
   conditional refusal after staging, interrupted 128 MiB replication and
   encrypted restore at commit 362. Interrupted replay rebuilt the catalog
   and quota. The encrypted VM recovered 125 versions and a delete marker.
+- [x] Move HTTP mirror I/O and TLS transfer loops into Blood on `main`.
+  [Socket tests](src/replication/transport_tests.blood) cover split responses,
+  chunk boundaries and premature EOF. HTTP and HTTPS retries preserved
+  queued writes and rejected incomplete repairs. In [six paired HA rounds](benchmarks/README.md#socket-io-on-main)
+  against `4e0617c`, median peak anonymous memory for 16 MiB PUTs was
+  49.50 MiB across three voters, compared with 49.54 MiB previously.
+  KinD verified all 23 acknowledged versions after a 30-second partition
+  and restored encrypted history at commit 361.
+- [ ] Profile the lower throughput observed in the socket I/O comparison:
+  median 16 MiB PUT fell from 161.19 to 152.73 MiB/s.
 - [ ] Move remaining application logic in the C bindings into Blood with
   parity tests. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.

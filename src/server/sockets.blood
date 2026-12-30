@@ -44,6 +44,29 @@ fn close_channel(move fd: std.os.Fd, slot: i32) needs { Native, std.sys.Net } {
     std.sys.Net.close(move fd) ?? ()
 }
 
+fn channel_send(slot: i32, data: [u8]) -> bool needs { Native } {
+    let sent=0u64
+    while sent<data.len {
+        let n=Native.channel_write(slot,data[sent..data.len])
+        if n<=0 { return false }
+        sent+=n.to_u64()
+    }
+    true
+}
+
+// Raft frames may span many TLS records. EOF between bytes is a failure,
+// including a clean TLS shutdown before the declared length.
+fn channel_exact(slot: i32, mut data: [u8]) -> bool needs { Native } {
+    let at=0u64
+    let end=data.len
+    while at<end {
+        let n=Native.channel_read(slot,mut data[at..end])
+        if n<=0 { return false }
+        at+=n.to_u64()
+    }
+    true
+}
+
 // Pass through signed bytes unchanged. Read the leader first when both
 // ends are ready: it can send 100 Continue or reject an upload early.
 fn relay(client: std.os.Fd, leader: std.os.Fd)
@@ -54,7 +77,7 @@ fn relay(client: std.os.Fd, leader: std.os.Fd)
     std.sys.Poll.register_fd(mut poll,leader.borrow(),std.sys.Token { raw:2 },std.sys.Interest.of(.Readable))?
     let events=Vec.new<std.sys.PollEvent>()
     let request=std.bytes.Bytes.new()
-    // SSL_read_ex returns at most one TLS record per call.
+    // SSL_read returns at most one TLS record per call.
     let response: [u8;16384]=[0;16384]
     while true {
         let upload=false
@@ -68,14 +91,14 @@ fn relay(client: std.os.Fd, leader: std.os.Fd)
             if ev.token.raw==2 { download=true }
         }
         if download {
-            let n=Native.peer_recv(mut response)
+            let n=Native.channel_read(1,mut response)
             if n<=0 { return }
             std.sys.Net.send(client,response[0..n.to_u64()])?
         }
         if upload {
             request.clear()
             if std.sys.Net.recv_upto(client,mut request,65536)?==0 ||
-                Native.peer_write(1,request.view_of())!=1 { return }
+                !channel_send(1,request.view_of()) { return }
         }
     }
 }

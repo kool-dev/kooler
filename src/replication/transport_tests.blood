@@ -1,0 +1,96 @@
+namespace kooler
+
+test "mirror PUT matches botocore S3SigV4Auth with escaped path and metadata" {
+    let peer=Peer { url:"https://mirror.test:9443",access:"example",secret:"secret" }
+    let url=http.parse_url("${peer.url}/bucket/a%2Fb%20c%2E")?
+    let fields=Map.new<str,str>()
+    fields.insert("content-type","application/octet-stream")
+    fields.insert("x-amz-content-sha256",std.enc.hex_32(std.crypto.sha256("abc")))
+    fields.insert("x-amz-meta-test","one  two")
+    let head=mirror_head(peer,.Put,url,fields,3,"20261229T010203Z")
+    assert head.starts_with("PUT /bucket/a%2Fb%20c%2E HTTP/1.1\r\nHost: mirror.test:9443\r\n")
+    assert head.contains("Signature=97203d6cdf495c1b5094adbd59500bc1207e811e51feb666b4b48bd37c6c8991\r\n")
+    assert head.contains("Content-Length: 3\r\n")
+    fields.insert("x-amz-meta-test","unsafe\r\nextra: header")
+    assert mirror_head(peer,.Put,url,fields,3,"20261229T010203Z").is_empty()
+}
+
+priv fn mirror_fixture(reply: str) -> MirrorStream from {}
+    needs { Native, std.sys.Net, std.sys.Dns } fails { std.sys.IoError } {
+    let listener=http.listen_on(http.LOOPBACK,0)?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let fd=dial_tcp("127.0.0.1",std.sys.Net.local_port(listener)?,1000,true)?
+    errdefer { std.sys.Net.close(move fd) ?? () }
+    let peer=std.sys.Net.accept(listener)?
+    defer { std.sys.Net.close(move peer) ?? () }
+    if !reply.is_empty() { std.sys.Net.send(peer,reply)? }
+    MirrorStream { fd:move fd,secure:false }
+}
+
+test "mirror reads a split interim response followed by a chunked reply" {
+    provide { std.sys.Host, Native } {
+        let stream=mirror_fixture("tinue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")?
+        defer mirror_close(move stream)
+        let rx=std.bytes.Bytes.new()
+        rx.push_str("HTTP/1.1 100 Con")
+        let .Some(head)=mirror_reply(stream,mut rx) else { assert false; return }
+        assert head.status==200
+        let payload=std.bytes.Bytes.new()
+        assert mirror_body(stream,head,mut rx,.Some(3),|part: [u8]| -> bool {
+            payload.push_bytes(part)
+            true
+        })
+        assert payload.to_str()?=="abc"
+    }
+}
+
+test "repair resumes a partial chunk and accepts clean close-delimited EOF" {
+    provide { std.sys.Host, Native } {
+        for chunked in [true,false] {
+            let stream=mirror_fixture(if chunked { "bc\r\n0\r\n\r\n" } else { "bc" })?
+            defer mirror_close(move stream)
+            let rx=std.bytes.Bytes.new()
+            rx.push_str(if chunked { "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\na" }
+                else { "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\na" })
+            let head=http.parse_reply_head_span(rx.view_of(),false)?
+            let payload=std.bytes.Bytes.new()
+            assert mirror_body(stream,head,mut rx,.Some(3),|part: [u8]| -> bool {
+                payload.push_bytes(part)
+                true
+            })
+            assert payload.to_str()?=="abc"
+        }
+    }
+}
+
+test "a truncated mirror success cannot acknowledge a queued write" {
+    provide { std.sys.Host, Native } {
+        for reply in ["HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc",
+                      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
+                      "HTTP/1.1 200 OK\r\nContent-Len"] {
+            let stream=mirror_fixture(reply)?
+            defer mirror_close(move stream)
+            assert mirror_status(stream)==0
+        }
+    }
+}
+
+test "repair accepts exactly the expected decoded bytes and rejects incomplete responses" {
+    provide { std.sys.Host, Native } {
+        let stream=mirror_fixture("")?
+        defer mirror_close(move stream)
+        let rx=std.bytes.Bytes.new()
+        rx.push_bytes("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\n")
+        let head=http.parse_reply_head_span(rx.view_of(),false)?
+        assert mirror_body(stream,head,mut rx,.Some(3),|part: [u8]| -> bool {
+            (std.text.from_utf8_slice(part) ?? "")=="abc"
+        })
+        assert !mirror_body(stream,head,mut rx,.Some(2),|_part: [u8]| -> bool { true })
+        assert !mirror_body(stream,head,mut rx,.Some(4),|_part: [u8]| -> bool { true })
+        rx.clear()
+        rx.push_bytes("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc")
+        let short=http.parse_reply_head_span(rx.view_of(),false)?
+        assert !mirror_body(stream,short,mut rx,.Some(3),|_part: [u8]| -> bool { true })
+        assert !mirror_body(stream,short,mut rx,.None,|_part: [u8]| -> bool { true })
+    }
+}

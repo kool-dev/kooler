@@ -13,15 +13,15 @@ fn send_message(slot: i32, body: str) -> bool needs { Native } {
     if body.is_empty() || body.len()>4096 { return false }
     let header=std.bytes.Bytes.new()
     header.push_u32_be(body.len().to_u32())
-    Native.peer_write(slot,header.view_of())==1 && Native.peer_write(slot,body)==1
+    channel_send(slot,header.view_of()) && channel_send(slot,body)
 }
 
 fn message(slot: i32) -> str needs { Native } {
     let header: [u8;4]=[0;4]
-    if Native.peer_read(slot,mut header)!=1 { return "" }
+    if !channel_exact(slot,mut header) { return "" }
     let n=frame_length(header)
     let buf: [u8;4096]=[0;4096]
-    if n==0 || Native.peer_read(slot,mut buf[0..n])!=1 { return "" }
+    if n==0 || !channel_exact(slot,mut buf[0..n]) { return "" }
     std.text.from_utf8_slice(buf[0..n]) ?? ""
 }
 
@@ -32,7 +32,7 @@ fn send_log_file(slot: i32, fd: std.os.Fd, size: u64) -> bool needs { Native, st
     while at<size {
         buf.clear()
         let n=std.sys.Fs.read_at(fd,at,std.num.min(size-at,131072),mut buf) ?? 0
-        if n==0 || Native.peer_write(slot,buf.view_of())!=1 { return false }
+        if n==0 || !channel_send(slot,buf.view_of()) { return false }
         at+=n
     }
     true
@@ -43,7 +43,7 @@ fn receive_log_file(fd: std.os.Fd, size: u64) -> bool needs { Native, std.sys.Fs
     let left=size
     while left>0 {
         let n=std.num.min(left,131072)
-        if Native.peer_read(0,mut buf[0..n])!=1 { return false }
+        if !channel_exact(0,mut buf[0..n]) { return false }
         if (try std.sys.Fs.write_all(fd,buf[0..n])) is .Err(_) { return false }
         left-=n
     }

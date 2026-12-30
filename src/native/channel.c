@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <limits.h>
 #include <netinet/tcp.h>
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -74,8 +75,9 @@ void ko_reap(int pid) {
 }
 
 static SSL_CTX *ctx;
-// Slot zero accepts the command; each scoped outbound task owns one slot.
-static SSL *channels[3];
+// Incoming Raft, two outbound peer tasks, and a separate HTTPS mirror.
+enum { MIRROR = 3 };
+static SSL *channels[MIRROR + 1];
 int ko_member(void) { return getenv("KOOLER_EPOCH") != NULL; }
 SSL_CTX *ko_peer_context(void) {
     if (ctx)
@@ -100,8 +102,9 @@ int ko_timeout(int fd, int ms) {
            !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 }
 void ko_hangup(int slot) {
+    if (slot < 0 || slot > MIRROR) return;
     if (channels[slot]) {
-        SSL_shutdown(channels[slot]);
+        if (slot != MIRROR) SSL_shutdown(channels[slot]);
         SSL_free(channels[slot]);
         channels[slot] = NULL;
     }
@@ -122,89 +125,45 @@ int ko_handshake(int fd, int outbound) {
     channels[outbound] = s;
     return 1;
 }
-static int exact(SSL *s, void *buf, size_t n, int writing) {
-    while (n) {
-        size_t amount = 0;
-        ERR_clear_error();
-        if (!(writing ? SSL_write_ex(s, buf, n, &amount) : SSL_read_ex(s, buf, n, &amount)) || !amount)
-            return 0;
-        n -= amount;
-        buf = (char *)buf + amount;
-    }
-    return 1;
-}
-int ko_peer_write(int slot, const void *data, size_t n) {
-    return slot >= 0 && slot < 3 && channels[slot] && exact(channels[slot], (void *)data, n, 1);
-}
-int ko_peer_read(int slot, void *data, size_t n) {
-    return slot >= 0 && slot < 3 && channels[slot] && exact(channels[slot], data, n, 0);
-}
-
-// A worker can hold an incoming TLS session during a synchronous mirror
-// write. Keep the outbound socket separate from it and the Raft channels.
-static int outbound = -1;
-static SSL *client;
-void ko_out_close(void) {
-    SSL_free(client);
-    client = NULL;
-    outbound = -1;
-}
-int ko_out_open(const char *host, size_t len, int fd, int secure) {
-    if (outbound >= 0 || !len || len > 255 || memchr(host, 0, len)) return 0;
+int ko_mirror_tls(const char *host, size_t len, int fd) {
+    if (channels[MIRROR] || !len || len > 255 || memchr(host, 0, len)) return 0;
     char name[256];
     memcpy(name, host, len);
     name[len] = 0;
-    outbound = fd;
-    if (secure) {
-        signal(SIGPIPE, SIG_IGN);
-        ERR_clear_error();
-        SSL_CTX *c = SSL_CTX_new(TLS_client_method());
-        const char *ca = getenv("KOOLER_PEER_CA");
-        if (!c) goto fail;
-        SSL_CTX_set_verify(c, SSL_VERIFY_PEER, NULL);
-        if (SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION) &&
-            (ca ? SSL_CTX_load_verify_locations(c, ca, NULL) : SSL_CTX_set_default_verify_paths(c)))
-            client = SSL_new(c);
-        SSL_CTX_free(c);
-        if (!client || !SSL_set_fd(client, outbound)) goto fail;
-        unsigned char ip[16];
-        if (inet_pton(AF_INET, name, ip) || inet_pton(AF_INET6, name, ip)) {
-            if (!X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(client), name)) goto fail;
-        } else if (!SSL_set_tlsext_host_name(client, name) || !SSL_set1_host(client, name)) goto fail;
-        if (SSL_connect(client) != 1) goto fail;
-    }
+    signal(SIGPIPE, SIG_IGN);
+    ERR_clear_error();
+    SSL_CTX *c = SSL_CTX_new(TLS_client_method());
+    if (!c) return 0;
+    const char *ca = getenv("KOOLER_PEER_CA");
+    SSL_CTX_set_verify(c, SSL_VERIFY_PEER, NULL);
+    SSL *s = NULL;
+    if (SSL_CTX_set_min_proto_version(c, TLS1_2_VERSION) &&
+        (ca ? SSL_CTX_load_verify_locations(c, ca, NULL) : SSL_CTX_set_default_verify_paths(c)))
+        s = SSL_new(c);
+    SSL_CTX_free(c);
+    if (!s || !SSL_set_fd(s, fd)) goto fail;
+    unsigned char ip[16];
+    if (inet_pton(AF_INET, name, ip) || inet_pton(AF_INET6, name, ip)) {
+        if (!X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(s), name)) goto fail;
+    } else if (!SSL_set_tlsext_host_name(s, name) || !SSL_set1_host(s, name)) goto fail;
+    if (SSL_connect(s) != 1) goto fail;
+    channels[MIRROR] = s;
     return 1;
 fail:
-    ko_out_close();
+    SSL_free(s);
     return 0;
 }
-int ko_out_write(const char *p, size_t n) {
-    if (client) return exact(client, (void *)p, n, 1);
-    while (n) {
-        ssize_t m = send(outbound, p, n, MSG_NOSIGNAL);
-        if (m < 0 && errno == EINTR) continue;
-        if (m <= 0) return 0;
-        p += m;
-        n -= m;
-    }
-    return 1;
-}
-int ko_out_read(void *p, size_t n) {
-    if (client) {
-        ERR_clear_error();
-        int got = SSL_read(client, p, (int)n);
-        return got > 0 || SSL_get_error(client, got) == SSL_ERROR_ZERO_RETURN ? got : -1;
-    }
-    ssize_t got;
-    do { got = recv(outbound, p, n, 0); } while (got < 0 && errno == EINTR);
-    return got;
-}
 
-int ko_peer_pending(void) {
-    return SSL_pending(channels[1]);
-}
-int ko_peer_recv(void *data, size_t cap) {
-    size_t got;
+int ko_peer_pending(void) { return SSL_pending(channels[1]); }
+int ko_channel_write(int slot, const void *data, size_t n) {
+    if (slot < 0 || slot > MIRROR || !channels[slot] || n > INT_MAX) return -1;
     ERR_clear_error();
-    return SSL_read_ex(channels[1], data, cap, &got) ? (int)got : 0;
+    return SSL_write(channels[slot], data, (int)n);
+}
+int ko_channel_read(int slot, void *data, size_t n) {
+    if (slot < 0 || slot > MIRROR || !channels[slot] || n > INT_MAX) return -1;
+    ERR_clear_error();
+    int got = SSL_read(channels[slot], data, (int)n);
+    if (got > 0) return got;
+    return SSL_get_error(channels[slot], got) == SSL_ERROR_ZERO_RETURN ? 0 : -1;
 }

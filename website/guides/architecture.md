@@ -150,7 +150,10 @@ format. A four-byte big-endian length precedes each JSON message, which
 can contain up to 4,096 bytes. A file descriptor message gives the exact
 number of file bytes that follow. Voters transfer those bytes in chunks
 of up to 128 KiB, preserving encrypted headers and authentication tags.
-The receiver syncs each file before accepting the entry.
+The receiver reads until it has every byte declared in the frame or file
+descriptor. An early close fails the transfer, even if TLS shut down
+cleanly. The receiver syncs each file before accepting the entry.
+
 Replication starts after the upload finishes. On `main`, HA workers
 flush verified uploads of 4 MiB or more to their private staging files
 before taking the publication lock. This lets other writes commit during
@@ -231,8 +234,9 @@ On `main`, the [external S3 client](src/replication/transport.blood) signs the e
 request path and headers with SigV4. It reads the open file in chunks of
 up to 64 KiB, decrypting each block locally when necessary. HTTPS uses a
 separate OpenSSL session so a synchronous mirror write can run while the
-original client stays connected. Repair streams the response into a staging
-file and verifies the expected size and digest before replacing local data.
+original client stays connected. A truncated response leaves the write
+queued for retry. Repair streams the response into a staging file and
+verifies the expected size and digest before replacing local data.
 
 ## Where to read the code
 
@@ -241,6 +245,6 @@ The [server](src/server/server.blood) streams requests and takes locks.
 replication. On `main`, the [catalog](src/storage/catalog.blood) uses Blood's `bsqlite`
 package to read and write the existing SQLite tables. Each worker opens
 its own connection. A listing reads up to 64 rows at a time from one
-snapshot. Sockets, cryptography and some operating system calls still
-use native code.
+snapshot. The [native bindings](development.md#native-dependencies-on-main)
+handle OpenSSL operations, socket options and other operating system calls.
 See the [build guide](/kooler/development/) for dependencies and tests.
