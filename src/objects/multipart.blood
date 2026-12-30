@@ -446,7 +446,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
                     std.sys.Fs.remove_tree(folder)?
                     changed(folder)?
                     sync_dir(dir)?
-                }
+                } else { transfer.receipt_read=true }
                 return with_expiration(move reply,dir,meta)
             }
             if meta.upload_id==id || meta.upload_id=="upload-$id" { return error_response(404,"NoSuchUpload") }
@@ -456,6 +456,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         if !std.sys.Fs.exists("$folder/info")? {
             let retry=CompletionRetry { id:move id,receipt:move receipt }
             if retained_completion(dir,key,retry)? is .Some(saved) {
+                transfer.receipt_read=true
                 return completion_reply(req,q,bucket,saved)
             }
             return error_response(404,"NoSuchUpload")

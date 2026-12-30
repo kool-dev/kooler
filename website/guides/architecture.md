@@ -399,6 +399,14 @@ voters over mutual TLS. A successful write requires a majority: the leader
 and at least one follower. Reads also require quorum confirmation, so an
 isolated former leader can't serve a stale copy of the photo.
 
+On `main`, an exact multipart completion retry can read the saved receipt
+under that same quorum guarantee. The worker holds the exclusive publication
+lock from the initial majority check through receipt validation. It skips
+the second quorum call and replay-position write only for a successful
+receipt lookup with no cleanup, notices or journal entries. New completions
+and stale-part removal still go through publication. See the
+[encrypted HA measurements](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries).
+
 On `main`, [Blood](src/cluster/peer_stream.blood) reads and writes the Raft wire
 format. A four-byte big-endian length precedes each JSON message, which
 can contain up to 4,096 bytes. A file descriptor message gives the exact

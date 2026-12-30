@@ -250,10 +250,14 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         if readable(listener.borrow().raw_fd(),40)<=0 { continue }
         let .Some(conn) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move conn) }
+        let accepted=if voter.profile { std.sys.Clock.now() } else { 0u64 }
         let raw=conn.borrow().raw_fd()
         if Native.timeout(raw,1500)!=1 || !peer_handshake(raw,0) { continue }
         defer Native.hangup(0)
         let .Some(req) = (try std.json.decode<Rpc>(message(0))).ok() else { continue }
+        if voter.profile && req.id==3 {
+            std.sys.Stdio.eprintln("ha_us command setup=${(std.sys.Clock.now()-accepted)/1000}")
+        }
         let reply = serve_command(mut voter,req)?
         let _ = send_message(0,std.json.encode(reply))
     }
@@ -271,6 +275,7 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env
     if !configure_listener()? { fail std.sys.io(.Invalid,"gateway peer TLS") }
     let slot = start_workers(count.to_i32(),listener,5)?
     if slot==count.to_i32() { return }
+    let profile=std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
     while Native.stopping()==0 {
         if readable(listener.borrow().raw_fd(),200)<=0 { continue }
         let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
@@ -280,10 +285,14 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env
         // first block for the relay; a failed route must not read it twice.
         let buf=std.bytes.Bytes.new()
         if (std.sys.Net.recv_upto(peer,mut buf,65536) ?? 0)==0 { continue }
+        let started=if profile { std.sys.Clock.now() } else { 0u64 }
         let host = std.sys.Fs.read_text("/data/.raft/route") ?? ""
         if !host.is_empty() {
             if (try open_channel(host,9002,1,120000)).ok() is .Some(leader) {
                 defer close_channel(move leader,1)
+                if profile && buf.len()>=5 && (std.text.from_utf8_slice(buf.view_range(0,5)) ?? "")=="POST " {
+                    std.sys.Stdio.eprintln("ha_us post gateway=${(std.sys.Clock.now()-started)/1000}")
+                }
                 let result=relay(peer,leader,move buf) ?? RelayExit.Closed
                 if result is .Closed { continue }
             }

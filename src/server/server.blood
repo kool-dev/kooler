@@ -611,11 +611,17 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     }
     let handled = if profile { millis() } else { 0u64 }
     if cluster_write {
-        if reply.status>=500 || !publish_changes(transfer.assembly,transfer.tail) {
+        // A saved receipt is a read of the prefix confirmed by check above.
+        // The exclusive lock still pins it. Never bypass publication for
+        // cleanup, notifications, or any other journaled mutation.
+        let replay=transfer.receipt_read && reply.status==200 &&
+            transfer.notices.is_empty() && std.sys.Fs.stat(journal)?.len==0
+        if reply.status>=500 || (!replay && !publish_changes(transfer.assembly,transfer.tail)) {
             let _ = barrier("abort")
             return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
         }
         std.sys.Fs.remove(journal)?
+        if profile && replay { std.sys.Stdio.eprintln("ha_us replay") }
     }
     if transfer.torrent is .Some(meta) {
         // Pin before unlocking. Even the last piece must verify before a 200.

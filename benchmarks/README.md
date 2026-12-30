@@ -75,8 +75,42 @@ are included in the check and publish phases.
 | With GET | 32.98 | 2.00 | 10.87 | 0.18 | 9.89 | 11.37 | 0.12 |
 
 Total includes client and gateway time outside the worker timings.
-Each successful retry still takes two majority checks without appending
+In v0.11.0 each successful retry took two majority checks without appending
 a version. These trials used one Docker host.
+
+### Gateway and coordinator time on slow retries
+
+On `main`, a worker can return a saved completion receipt after its first
+majority check if it made no changes. The comparison uses v0.11.0 with
+the additional timing probes (`gateway-before`) and the optimized worker
+(`gateway-after`). Each build ran four trials per storage setup, alternating
+build order and GET load. Each trial measured 100 successful retries per
+load after 16 overwrites. Values are medians of trial p95s in milliseconds.
+
+| Voter storage | Retry alone | Retry with GET | Concurrent GET |
+| --- | ---: | ---: | ---: |
+| [Three separate tmpfs mounts](completion-gateway.jsonl) | 25.27 → 15.81 | 30.22 → 19.15 | 30.40 → 19.63 |
+| [One shared Btrfs filesystem](completion-gateway-disk.jsonl) | 46.39 → 22.79 | 45.53 → 30.17 | 45.77 → 29.59 |
+
+For the slowest five requests in each trial with a competing GET, gateway
+route lookup and TLS setup averaged 4.17 ms on tmpfs before the change.
+Publication averaged 9.85 ms, including 3.60 ms from coordinator accept
+through TLS and command decoding, 5.53 ms for the majority call and
+0.13 ms to save the replay position. On Btrfs that last step alone took
+8.10 ms. The worker now spends 0.05 ms and 0.25 ms respectively finishing
+these reads. The initial check still includes lock acquisition for the
+bucket and key, quorum confirmation and syncing the empty journal.
+
+To compare images, supply three writable mount points. The driver checks
+their filesystem device IDs and creates a temporary store on each. Omit
+`--volumes` and set `TMPDIR` to use one filesystem. Distinct device IDs
+do not establish physical independence. These runs used a single host
+with one persistent disk. Separate persistent volumes still need testing.
+
+```sh
+uv run --with boto3==1.45.9 python tests/completion_profile.py \
+  kooler:gateway-before kooler:gateway-after --volumes /mnt/a /mnt/b /mnt/c
+```
 
 ## Prometheus scrapes on main
 

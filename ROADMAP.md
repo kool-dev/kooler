@@ -24,8 +24,9 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** investigate the tail latency of shallow HA retries on independent
-volumes. Measure gateway and coordinator delays on the slowest requests.
+**Next:** repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
+on three independent persistent volumes. Measure how much of the initial
+check goes to syncing the empty journal.
 
 ## Partial operation audit
 
@@ -419,8 +420,14 @@ tag identifies a build; production readiness requires the checks below.
 - [x] [Profile 16-version retries](benchmarks/README.md#shallow-encrypted-ha-profile).
   With concurrent reads the two majority calls averaged 11.37 ms combined,
   lock wait 2.00 ms and the handler 0.18 ms across 400 requests.
-- [ ] Explain the higher shallow HA retry p95 in the longer 16-version
-  trials (33.72 to 39.03 ms). Repeat on independent volumes.
+- [x] On `main`, return verified read-only receipts under the first quorum
+  check. In four paired trials with a competing GET, retry p95 fell from
+  30.22 to 19.15 ms across separate tmpfs mounts and 45.53 to 30.17 ms
+  on shared Btrfs. Whole-file and chunk replication both rejected a retry
+  with 503 after a second voter failed. All 120 Blood tests passed.
+- [ ] Verify on independent persistent volumes, including mixed hits and
+  misses. The earlier 16-version regression (33.72 to 39.03 ms) included
+  misses, which still follow the original path.
 - [x] Export [Prometheus storage gauges](OPERATIONS.md#storage-usage) on
   `main`. Standalone tests covered empty objects, overwrites, archived
   versions, incomplete parts and restart. KinD verified live bytes across

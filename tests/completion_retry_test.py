@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from contextlib import closing
@@ -48,6 +49,10 @@ def prepare(s3, root=None, versioned=True):
             ]
         },
     )
+    return complete(s3, root)
+
+
+def complete(s3, root=None):
     uid = s3.create_multipart_upload(**OBJ)["UploadId"]
     part = s3.upload_part(**OBJ, UploadId=uid, PartNumber=1, Body=OLD)
     request = dict(
@@ -165,8 +170,37 @@ def failover(root):
         successor = int(ready(other.meta.endpoint_url).split("-")[-1])
         assert successor != leader
         verify(other, volumes[successor] / ".work", saved, new)
+        active = clients[successor]
+        active.delete_object(**OBJ)
+        request, original = complete(active)
+
+        def replay_count():
+            return (
+                subprocess.check_output(
+                    ["docker", "logs", nodes[successor]],
+                    stderr=subprocess.STDOUT,
+                    timeout=15,
+                )
+                .splitlines()
+                .count(b"ha_us replay")
+            )
+
+        replays = replay_count()
+        for retained in (False, True):
+            if retained:
+                active.put_object(**OBJ, Body=NEW)
+            state = volumes[successor] / ".raft/state"
+            before = state.read_bytes()
+            retry = active.complete_multipart_upload(**request)
+            assert retry["VersionId"] == original["VersionId"]
+            assert state.read_bytes() == before
+            assert not (volumes[successor] / ".work/.changes").exists()
+        assert replay_count() == replays + 2
+        docker("kill", nodes[3 - leader - successor])
+        expect(503, "ServiceUnavailable", active.complete_multipart_upload, **request)
+        assert replay_count() == replays + 2
         print(
-            f"Encrypted HA {leader}->{successor}: retained result, history, usage and one notification passed"
+            f"Encrypted HA {leader}->{successor}: history, usage, one notification and minority rejection passed"
         )
 
 
