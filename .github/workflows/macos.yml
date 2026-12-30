@@ -27,12 +27,14 @@ jobs:
           curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-macos-arm64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
           echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  $RUNNER_TEMP/blood.tar.gz" | shasum -a 256 -c -
           tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
-          ssl=$(brew --prefix openssl@3)
+          brew list openssl@3 >/dev/null || brew install openssl@3
+          test -f /opt/homebrew/include/openssl/evp.h || brew link --force openssl@3
+          test -f /opt/homebrew/include/openssl/evp.h
+          test -f /opt/homebrew/lib/libssl.dylib
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
-          echo "$ssl/bin" >> "$GITHUB_PATH"
-          echo "CPATH=$ssl/include" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=$ssl/lib" >> "$GITHUB_ENV"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Build standalone binary
+        id: build
         run: |
           blood pkg fetch
           blood --frozen check
@@ -42,10 +44,14 @@ jobs:
           otool -L kooler
       - run: blood test
       - name: Signed S3 requests and multipart uploads
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: uv run --with boto3==1.45.9 python tests/s3.py
       - name: Graceful shutdown, stalled client and supervisor crash
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: uv run --with boto3==1.45.9 python tests/shutdown_test.py
       - name: Recover pending notifications after SIGKILL
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: uv run --with boto3==1.45.9 --with requests python tests/notifications_test.py
       - name: TLS, storage integrity and backup restore
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: uv run --with boto3==1.45.9 python tests/engine_test.py

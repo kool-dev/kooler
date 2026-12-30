@@ -7,6 +7,7 @@ Package {
     ffi: Ffi {
         symbols: ["ko_*"]
         common: Link { c_sources: ["src/native/native.c", "src/native/tls.c", "src/native/storage_crypto.c", "src/native/channel.c"], libs: ["ssl", "crypto"] }
+        macos: Link { c_flags: ["-I/opt/homebrew/include"], ld_flags: ["-L/opt/homebrew/lib"] }
     }
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
