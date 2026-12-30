@@ -127,7 +127,8 @@ fn publish(stage: str, path: str, input: Metadata, event_id: str = "", kind: str
     meta.version = "null"
     if versioned && std.sys.Fs.read_text("$folder/.versioning")? == "Enabled" {
         inherit_lock(folder,mut meta)?
-        meta.version = random_id()?
+        let id=completion_id(meta)
+        meta.version = if id.starts_with("m") { upload_version(id) } else { random_id()? }
     }
     meta.acl_id=""
     if object_file && meta.version=="null" && !meta.deleted {

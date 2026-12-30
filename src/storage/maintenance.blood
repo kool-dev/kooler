@@ -138,7 +138,7 @@ fn collect_uploads(max_age: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Env,
         let dir = "$base/${bucket.name}"
         if !std.sys.Fs.exists("$dir/.created")? { continue }
         for item in std.sys.Fs.list(dir)? {
-            if item.kind != .Dir || !item.name.starts_with("upload-") || item.name.len() != 55 { continue }
+            if item.kind != .Dir || !upload_folder(item.name) { continue }
             let path = "$dir/${item.name}"
             let age = std.time.between(std.sys.Fs.stat(path)?.modified, std.sys.Clock.wall()).ns
             if age > 0 && age.to_u64()/1000000000 >= max_age {

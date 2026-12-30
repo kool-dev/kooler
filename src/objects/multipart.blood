@@ -103,6 +103,30 @@ struct PendingUpload {
     stamp: i64 = 0
 }
 
+// New IDs carry the same timestamp and random token as legacy IDs. The
+// prefix tells a retry that it can rule out a miss without listing history.
+fn upload_token(id: str) -> str {
+    if id.len()==49 && id.starts_with("m") { return id[1..49].clone() }
+    if id.len()==48 { return id.clone() }
+    ""
+}
+
+fn valid_upload_id(id: str) -> bool {
+    let token=upload_token(id)
+    !token.is_empty() && (try std.enc.hex_decode_vec(token)).is_ok()
+}
+
+fn upload_folder(name: str) -> bool {
+    name.starts_with("upload-") && valid_upload_id(name[7..name.len()])
+}
+
+// The version remains an opaque 128-bit identifier. Never expose the
+// upload's random token as the version ID.
+fn upload_version(id: str) -> str {
+    let digest=std.enc.hex_32(std.crypto.sha256("multipart-version:$id"))
+    digest[0..32].clone()
+}
+
 fn upload_order(a: PendingUpload, b: PendingUpload) -> std.Ordering {
     if a.key < b.key { return .Less }
     if a.key > b.key { return .Greater }
@@ -125,8 +149,9 @@ fn list_uploads(dir: str, bucket: str, q: Map<str, str>) -> http.Response needs 
     if q.contains("encoding-type") && !encoded { return error_response(400,"InvalidArgument") }
     let cursor = PendingUpload { key: marker.clone(), id: marker_id.clone() }
     if !marker.is_empty() && !marker_id.is_empty() {
-        if marker_id.len()!=48 { return error_response(400,"InvalidArgument") }
-        let .Some(bytes) = (try std.enc.hex_decode_vec(marker_id)).ok() else { return error_response(400,"InvalidArgument") }
+        let token=upload_token(marker_id)
+        if token.is_empty() { return error_response(400,"InvalidArgument") }
+        let .Some(bytes) = (try std.enc.hex_decode_vec(token)).ok() else { return error_response(400,"InvalidArgument") }
         let path = "$dir/upload-$marker_id/info"
         if std.sys.Fs.exists(path)? {
             let info = metadata(path)?
@@ -292,15 +317,19 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
     version_header(completion_xml(bucket,meta), result)
 }
 
+fn completion_id(meta: Metadata) -> str {
+    if meta.upload_id.starts_with("upload-") { return meta.upload_id[7..meta.upload_id.len()].clone() }
+    meta.upload_id.clone()
+}
+
 // A standalone worker can die between publishing the object and removing
 // the parts. Retire those parts before losing the last reference to the ID.
 // HA already publishes both changes in one entry.
 fn retire_upload(dir: str, meta: Metadata) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
     fails { std.sys.IoError } {
     if meta.upload_id.is_empty() || cluster_member() { return }
-    let id=meta.upload_id.clone()
-    if id.starts_with("upload-") { id=id[7..id.len()].clone() }
-    if id.len()!=48 || (try std.enc.hex_decode_vec(id)).is_err() { fail std.sys.io(.Invalid,dir) }
+    let id=completion_id(meta)
+    if !valid_upload_id(id) { fail std.sys.io(.Invalid,dir) }
     let folder="$dir/upload-$id"
     if std.sys.Fs.exists(folder)? {
         std.sys.Fs.remove_tree(folder)?
@@ -315,17 +344,42 @@ fn completion_reply(req: http.Request, q: Map<str,str>, bucket: str, meta: Metad
     encryption_headers(move reply,meta)
 }
 
+// An upload completed before versioning was enabled, or while it was
+// suspended, can later be archived as the null version.
+fn indexed_upload(archive: str, key: str, id: str) -> Option<Metadata>
+    needs { std.sys.Fs, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    for version in [upload_version(id),"null"] {
+        let path="$archive/$version.ver"
+        if !std.sys.Fs.exists(path)? { continue }
+        let saved=metadata(path)?
+        if !saved.deleted && saved.key==key && saved.version==version && completion_id(saved)==id {
+            return .Some(move saved)
+        }
+    }
+    .None
+}
+
+struct CompletionRetry {
+    id: str
+    receipt: str
+}
+
 // External write quorum can only acknowledge the live generation. Never
 // use replication of a later PUT as proof that an earlier upload reached it.
-fn retained_completion(dir: str, key: str, receipt: str) -> Option<Metadata>
+fn retained_completion(dir: str, key: str, retry: CompletionRetry) -> Option<Metadata>
     needs { std.sys.Fs, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if (std.sys.Env.var("KOOLER_WRITE_QUORUM") ?? "1")!="1" { return .None }
     let archive=history(dir,key)
+    if retry.id.starts_with("m") {
+        let .Some(saved)=indexed_upload(archive,key,retry.id)? else { return .None }
+        if saved.completion!=retry.receipt { return .None }
+        return .Some(move saved)
+    }
     if !std.sys.Fs.exists(archive)? { return .None }
     for entry in std.sys.Fs.list(archive)? {
         if entry.kind!=.File || !entry.name.ends_with(".ver") { continue }
         let saved=metadata("$archive/${entry.name}")?
-        if !saved.deleted && saved.key==key && saved.completion==receipt && entry.name=="${saved.version}.ver" {
+        if !saved.deleted && saved.key==key && saved.completion==retry.receipt && entry.name=="${saved.version}.ver" {
             return .Some(move saved)
         }
     }
@@ -347,7 +401,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             stamp[7-i] = (ns % 256).to_u8()
             ns = ns / 256
         }
-        let id = "${std.enc.hex_str(stamp)}$token"
+        let id = "m${std.enc.hex_str(stamp)}$token"
         let folder = "$dir/upload-$id"
         let info = Metadata { key: key.clone(), size: 0, etag: "", media: req.header("content-type") ?? "application/octet-stream",
             modified: std.time.format_rfc3339(now), headers: stored_headers(req) }
@@ -370,7 +424,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         return reply
     }
     let id = q.get("uploadId") ?? ""
-    if id.len() != 48 || (try std.enc.hex_decode_vec(id)).is_err() { return error_response(404, "NoSuchUpload") }
+    if !valid_upload_id(id) { return error_response(404, "NoSuchUpload") }
     let folder = "$dir/upload-$id"
     if q.contains("part") { return get_part(req,dir,bucket,key,q,mut transfer)? }
     if req.method() == .Post {
@@ -400,7 +454,8 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
         // Only a missing upload needs a history lookup. A retained result
         // is independent of conditions on the newer current generation.
         if !std.sys.Fs.exists("$folder/info")? {
-            if retained_completion(dir,key,receipt)? is .Some(saved) {
+            let retry=CompletionRetry { id:move id,receipt:move receipt }
+            if retained_completion(dir,key,retry)? is .Some(saved) {
                 return completion_reply(req,q,bucket,saved)
             }
             return error_response(404,"NoSuchUpload")

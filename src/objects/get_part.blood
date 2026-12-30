@@ -7,6 +7,11 @@ fn completed_part_path(dir: str, key: str, id: str, versions: bool) -> str
     let current=object_path(dir,key)
     if std.sys.Fs.exists(current)? && metadata(current)?.upload_id==id { return current }
     let archive=history(dir,key)
+    if versions && id.starts_with("m") {
+        let .Some(saved)=indexed_upload(archive,key,id)? else { return "" }
+        if saved.upload_id!=id { return "" }
+        return "$archive/${saved.version}.ver"
+    }
     if versions && std.sys.Fs.exists(archive)? {
         for entry in std.sys.Fs.list(archive)? {
             if entry.kind!=.File || !entry.name.ends_with(".ver") { continue }

@@ -86,6 +86,8 @@ deletes in `0.9.0`.**
   with the same upload ID and exact body returns the completed version
   while it is retained. With external write quorum above one, this works
   only while that version is current.
+  New upload IDs on `main` support direct lookup of retained versions.
+  Earlier IDs can require a scan of the key's version history.
   On `main`, new multipart objects support GET and HEAD by `partNumber`.
   `GetPart` reads a part by upload ID before or after completion. Number
   parts consecutively from 1 to keep that ID usable after completion.

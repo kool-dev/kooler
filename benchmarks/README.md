@@ -1,5 +1,56 @@
 # Streaming benchmarks
 
+## Multipart completion retries
+
+Run the [driver](../tests/completion_bench.py) from the repository root
+after `make image`. It needs local Linux Docker with readable cgroup v2
+counters, OpenSSL and uv. Use `--image` to select a previously built image.
+
+```sh
+uv run --with boto3==1.45.9 python tests/completion_bench.py
+uv run --with boto3==1.45.9 python tests/completion_bench.py --depths 16 --pairs 150
+```
+
+Each fresh four-worker deployment completes a multipart upload and overwrites
+the key through S3 until it has 16, then 1,024 historical versions. A hit
+retries the original body and checks the version ID and ETag. A miss changes
+the ETag and checks for `NoSuchUpload`. The driver alternates 50 hits and
+50 misses while another thread repeatedly reads one byte from an unrelated
+key in the same bucket. It measures GET alone first. In encrypted HA, it
+then kills the leader, waits for readiness and repeats the deepest trial
+on the successor. Request latencies exclude the election itself.
+
+[Raw results](completion.jsonl) compare `79e7ec1` and `main` on one Docker
+host in three rounds with alternating build order. Values are medians of
+the three trial p95s in milliseconds, GET rates and sampled peaks. Memory
+is the sum of anonymous memory across running server containers sampled
+about every 20 ms, including the starting and ending values. Short spikes
+can fall between samples. HA uses three voters before failover and two after.
+
+| Mode | Versions | Build | Hit | Miss | Idle GET | Busy GET | GET/s | Peak MiB |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standalone | 16 | 79e7ec1 | 3.95 | 3.86 | 2.12 | 3.20 | 454 | 2.96 |
+| Standalone | 16 | main | 5.08 | 4.89 | 2.03 | 3.89 | 401 | 2.93 |
+| Standalone | 1,024 | 79e7ec1 | 8.04 | 13.50 | 1.49 | 11.12 | 161 | 5.07 |
+| Standalone | 1,024 | main | 4.56 | 4.19 | 1.93 | 3.10 | 493 | 4.79 |
+| Encrypted HA | 16 | 79e7ec1 | 31.54 | 29.56 | 16.45 | 30.46 | 42 | 24.04 |
+| Encrypted HA | 16 | main | 44.54 | 45.34 | 19.40 | 46.34 | 30 | 25.75 |
+| Encrypted HA | 1,024 | 79e7ec1 | 39.24 | 39.78 | 15.84 | 40.73 | 29 | 26.90 |
+| Encrypted HA | 1,024 | main | 32.52 | 33.82 | 17.13 | 32.04 | 39 | 27.49 |
+| After failover | 1,024 | 79e7ec1 | 38.68 | 39.68 | 18.27 | 39.78 | 30 | 21.42 |
+| After failover | 1,024 | main | 35.01 | 30.48 | 22.25 | 30.29 | 40 | 21.63 |
+
+At 1,024 versions, retries and concurrent GETs were faster in both modes.
+Median time from killing the leader to readiness was 3.25 s before and
+2.99 s after. HA peak memory rose 0.59 MiB with all voters running. Most
+of that memory was already present before the retries started.
+
+The 16-version results were slower on `main`. In [three longer rounds](completion-shallow.jsonl)
+with 150 pairs per trial, standalone hit p95 went from 5.16 to 4.73 ms,
+but encrypted HA hit p95 still rose from 33.72 to 39.03 ms and concurrent
+GET p95 from 34.69 to 35.75 ms. These runs include client, network and
+quorum time. They do not isolate the cause of the shallow HA slowdown.
+
 ## Prometheus scrapes on main
 
 Run `uv run --with boto3 python tests/scrape_bench.py` on Linux after

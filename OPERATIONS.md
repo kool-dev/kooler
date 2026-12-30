@@ -49,6 +49,13 @@ alone cannot tell you whether the first completion succeeded.
 
 ### Multipart storage upgrade
 
+On `main`, new multipart upload IDs begin with `m`. Treat IDs as opaque
+and preserve the prefix. Kooler accepts pending uploads and retained
+versions with older IDs. Upgrade all voters together before initiating
+new uploads. Before a downgrade, complete or abort uploads with prefixed
+IDs. Older servers cannot resume them or use those IDs for completion
+retries and `GetPart`.
+
 On `main` after 0.9.0, multipart completion appends the ordered part sizes,
 ETags and available checksums to the object file. The index shares the object's
 encryption settings. The header stores its byte length and SHA-256 digest.

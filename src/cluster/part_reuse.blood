@@ -34,8 +34,7 @@ fn compose_stage(path: str, file: LogFile, recipe: str, header: [u8]) -> bool
     let folder=rows[1]
     let parts=folder.split("/")
     if parts.len()!=2 || !valid_bucket(parts[0]) || !file.name.starts_with("${parts[0]}/") ||
-        parts[1].len()!=55 || !parts[1].starts_with("upload-") ||
-        (try std.enc.hex_decode_vec(parts[1][7..55])).is_err() { return false }
+        !upload_folder(parts[1]) { return false }
     let recent=recent_parts(folder)?
     let fd=std.sys.Fs.open(path,.ReadWriteCreateNew)?
     defer close_file(move fd)

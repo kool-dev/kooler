@@ -113,16 +113,22 @@ independent security review.
 On `main`, `GetPart` reads an unfinished upload directly from its part
 file. After completion, Kooler looks for the upload ID in the current
 object header and, for callers with version access, in that key's history.
-Lookup time can grow with the number of versions. The multipart index
+The multipart index
 stores each part's size, ETag and available checksum. Kooler streams the
 requested bytes from the object file without keeping separate part files.
 
-On `main`, the completed object header binds the upload ID to the hash
-of the completion body. A retry checks the current header first. If the
-upload directory is gone, it can also search that key's retained version
-headers. This search takes time proportional to the number of versions
-in the worst case. A match returns the saved version ID, ETag and checksums
-without republishing the object or sending another notification.
+On `main`, new upload IDs start with `m` followed by the initiation time
+and a random token. When versioning is enabled, the first 128 bits of
+SHA-256 over `multipart-version:` and the full upload ID give the version
+ID. A retry or `GetPart` can therefore open the historical file directly.
+It also checks `null.ver` for uploads completed before versioning or during
+suspension. No separate index needs replication or recovery.
+
+Kooler verifies the key, version and upload ID in the header. Completion
+retries also check the receipt that binds the upload ID to the exact body.
+A match returns the saved version ID, ETag and checksums without republishing
+the object or sending another notification. Older IDs still require a scan
+of that key's history. See the [retry measurements](benchmarks/README.md#multipart-completion-retries).
 
 Standalone publication can leave part files behind if the worker exits
 after renaming the completed object. Before replacing or removing that

@@ -1,5 +1,27 @@
 namespace kooler
 
+test "prefixed upload IDs resolve hits and misses without opening unrelated history" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, Native } {
+        let archive=history("/photos","item")
+        std.sys.Fs.make_dir_all(archive)?
+        let id="m${std.text.repeat("a",48)}"
+        assert upload_folder("upload-$id") && !valid_upload_id("m$id")
+        assert !valid_upload_id("m${std.text.repeat("/",48)}")
+        let version=upload_version(id)
+        assert valid_version(version)
+        let meta=Metadata { key:"item",version:version.clone(),upload_id:"upload-$id",completion:"receipt",
+            size:0,modified:"",media:"image/png",etag:"etag",headers:Map.new<str,str>() }
+        assert completion_id(meta)==id
+        std.sys.write_text("$archive/${std.text.repeat("b",32)}.ver","invalid")?
+        std.sys.write_text("$archive/$version.ver","${std.json.encode(meta)}\n")?
+        let retry=CompletionRetry { id:id.clone(),receipt:"receipt" }
+        assert retained_completion("/photos","item",retry)?.is_some()
+        assert retained_completion("/photos","item",CompletionRetry { id:id.clone(),receipt:"wrong" })?.is_none()
+        std.sys.Fs.remove("$archive/$version.ver")?
+        assert retained_completion("/photos","item",retry)?.is_none()
+    }
+}
+
 test "completion history matches only the retained key and receipt without external write quorum" {
     provide { std.sys.MemFs, std.sys.Env.Test, Native } {
         let archive=history("/photos","item")
@@ -7,11 +29,18 @@ test "completion history matches only the retained key and receipt without exter
         let meta=Metadata { key:"item",version:"null",completion:"receipt",size:0,modified:"",
             media:"image/png",etag:"etag",headers:Map.new<str,str>() }
         std.sys.write_text("$archive/null.ver","${std.json.encode(meta)}\n")?
-        assert retained_completion("/photos","item","receipt")?.is_some()
-        assert retained_completion("/photos","item","other")?.is_none()
-        assert retained_completion("/photos","elsewhere","receipt")?.is_none()
+        let id=std.text.repeat("a",48)
+        let retry=CompletionRetry { id:id.clone(),receipt:"receipt" }
+        assert retained_completion("/photos","item",retry)?.is_some()
+        meta.upload_id="m$id"
+        std.sys.write_text("$archive/null.ver","${std.json.encode(meta)}\n")?
+        retry.id="m$id"
+        assert retained_completion("/photos","item",retry)?.is_some()
+        assert completed_part_path("/photos","item","m$id",true)?=="$archive/null.ver"
+        assert retained_completion("/photos","item",CompletionRetry { id:id.clone(),receipt:"other" })?.is_none()
+        assert retained_completion("/photos","elsewhere",retry)?.is_none()
         std.sys.Env.Test.set("KOOLER_WRITE_QUORUM","2")
-        assert retained_completion("/photos","item","receipt")?.is_none()
+        assert retained_completion("/photos","item",retry)?.is_none()
     }
 }
 

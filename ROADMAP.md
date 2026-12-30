@@ -23,9 +23,9 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** measure multipart retry latency and memory for keys with deep
-version histories. Check the impact on unrelated small requests during HA
-failover before choosing whether to index completed uploads.
+**Next:** profile encrypted HA retries with shallow histories. Separate
+time waiting for the publication lock and quorum from header lookup time.
+Compare small GETs with and without competing retries.
 
 ## Partial operation audit
 
@@ -400,6 +400,15 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 3. Lightweight Blood implementation
 
+- [x] On `main`, use the upload ID to locate a retained completion or
+  `GetPart` version directly. [Three paired trials](benchmarks/README.md#multipart-completion-retries)
+  at 1,024 versions reduced retry p95 from 8.04 to 4.56 ms standalone and
+  39.24 to 32.52 ms in encrypted HA. Retried after six leader losses.
+  Verified pending and retained uploads from `79e7ec1`, mixed pagination
+  markers during aborts, and encrypted part reuse on both followers.
+  All 120 Blood tests passed in debug and release.
+- [ ] Explain the higher shallow HA retry p95 in the longer 16-version
+  trials (33.72 to 39.03 ms). Repeat on independent volumes.
 - [x] Export [Prometheus storage gauges](OPERATIONS.md#storage-usage) on
   `main`. Standalone tests covered empty objects, overwrites, archived
   versions, incomplete parts and restart. KinD verified live bytes across
