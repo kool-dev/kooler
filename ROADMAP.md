@@ -530,8 +530,12 @@ tag identifies a build; production readiness requires the checks below.
   per setup preserved the expected checkpoint boundaries. Two ordinary
   runs needed no retries and verified 251 and 250 versions respectively.
   The injected run recovered 251 versions and a delete marker at commit 259.
-- [ ] Capture voter positions if a spontaneous setup 503 recurs. The
-  original failure lacked that evidence. Separately, one lifecycle guest
+- [x] Capture voter positions on a spontaneous setup 503. In the
+  [79e7ec1 guest run](https://github.com/kool-dev/kooler/actions/runs/52781736465/job/163372091677),
+  all three voters were at term 4, last index 138. Commits were 137, 138
+  and 138. Leader 2 reported ready before the single retry of `checkpoint/139`.
+- [ ] Diagnose the second 503 during checkpoint setup. Preserve the one-retry
+  limit and inspect the voter state at that failure. Separately, one lifecycle guest
   reported an RCU stall before startup. An unchanged rerun passed.
 - [x] Upgrade `main` to Blood 0.0.28 and lock all seven dependencies.
   All 110 debug and release tests passed. Encrypted KinD verified 23
