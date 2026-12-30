@@ -114,6 +114,8 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
     let meta=metadata(path)?
     if meta.deleted { return http.Response.empty(404) }
     let expiry=if archive_class(meta) { restore_expiry(dir,meta,std.sys.Clock.wall().ns)? } else { 0i64 }
+    let (tier,_)=access_state(dir,meta)?
+    if req.method()==.Get && !tier.is_empty() { return error_response(403,"InvalidObjectState") }
     if req.method()==.Get && expiry==0 && archive_class(meta) { return error_response(403,"InvalidObjectState") }
     let physical=std.sys.Fs.stat(path)?.len
     if meta.key!=key || physical<overhead(meta)+meta.size { return http.Response.empty(500) }
@@ -142,11 +144,13 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
         reply=restore_header(move reply,expiry)?.with_header("x-amz-storage-class",storage_class(meta))
     }
     if result==206 { reply=reply.with_header("Content-Range","bytes $start-${end-1}/${meta.size}") }
+    if !tier.is_empty() { reply=reply.with_header("x-amz-archive-status",tier) }
     for name in ["cache-control","content-encoding","content-language","expires"] {
         if direct && (name=="cache-control" || name=="expires") { continue }
         if meta.headers.lookup(name) is .Some(value) { reply=reply.with_header(name,value) }
     }
     if req.method()==.Get {
+        if monitored(meta) { transfer.accessed=.Some(meta.clone()) }
         transfer.download=path.clone()
         transfer.offset=physical-overhead(meta)-meta.size+start
         transfer.length=end-start

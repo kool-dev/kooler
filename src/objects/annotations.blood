@@ -8,7 +8,7 @@ fn annotation_dir(dir: str, parent: Metadata) -> str {
 
 fn remove_sidecars(dir: str, parent: Metadata) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     remove_acl(dir,parent)?
-    if archive_class(parent) { remove_restore(dir,parent)? }
+    if archive_class(parent) || monitored(parent) { remove_restore(dir,parent)? }
     let folder=annotation_dir(dir,parent)
     if !std.sys.Fs.exists(folder)? { return }
     std.sys.Fs.remove_tree(folder)?

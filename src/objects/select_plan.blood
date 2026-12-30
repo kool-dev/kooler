@@ -47,6 +47,7 @@ fn select_object(req: http.Request, dir: str, key: str, mut transfer: Transfer) 
     transfer.length=meta.size
     transfer.encrypted=meta.encrypted
     transfer.download=path.clone()
+    if monitored(meta) { transfer.accessed=.Some(meta.clone()) }
     transfer.selection=.Some(move plan)
     http.Response.empty(200)
 }

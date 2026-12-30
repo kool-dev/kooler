@@ -1,13 +1,12 @@
 namespace kooler
 
-// Store only XML rebuilt from validated values. These settings describe
-// archive eligibility; the local storage engine keeps all objects online.
-fn tiering_xml(body: [u8], id: str) -> str fails { std.Malformed } {
+// Store only XML rebuilt from validated values for the maintenance scan.
+fn parse_tiering(body: [u8], id: str, mut rules: Vec<ArchiveRule>) -> str fails { std.Malformed } {
     let name="IntelligentTieringConfiguration"
     let fields=elements(body,name)?
     let status=""
     let found=false
-    let filter=configuration_filter(fields,name)?.document
+    let filter=configuration_filter(fields,name)?
     let pending=Map.new<str,str>()
     let parent=""
     let tiers=""
@@ -41,7 +40,12 @@ fn tiering_xml(body: [u8], id: str) -> str fails { std.Malformed } {
         else if !path.is_empty() || !value.trim().is_empty() { fail std.Malformed { at:0 } }
     }
     if !found || status.is_empty() || tiers.is_empty() || (deep>0 && archive>=deep) { fail std.Malformed { at:0 } }
-    "<$name xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>$id</Id>$filter<Status>$status</Status>$tiers</$name>"
+    if status=="Enabled" {
+        let match_filter=Expiry { enabled:true,prefix:filter.prefix.clone(),tags:filter.tags.clone() }
+        if archive>0 { rules.push(ArchiveRule { filter:match_filter.clone(),days:archive.to_i64(),tier:"ARCHIVE_ACCESS" }) }
+        if deep>0 { rules.push(ArchiveRule { filter:match_filter.clone(),days:deep.to_i64(),tier:"DEEP_ARCHIVE_ACCESS" }) }
+    }
+    "<$name xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>$id</Id>${filter.document}<Status>$status</Status>$tiers</$name>"
 }
 
 struct ConfigurationFilter {
@@ -121,7 +125,8 @@ fn bucket_tiering(req: http.Request, dir: str, bucket: str, q: Map<str,str>) -> 
         return xml(rule)
     }
     if req.method()==.Put {
-        let .Some(rule)=(try tiering_xml(req.body_bytes(),id)).ok() else { return error_response(400,"MalformedXML") }
+        let parsed=Vec.new<ArchiveRule>()
+        let .Some(rule)=(try parse_tiering(req.body_bytes(),id,mut parsed)).ok() else { return error_response(400,"MalformedXML") }
         if rules.len()>=1000 && !rules.contains(id) { return error_response(400,"TooManyConfigurations") }
         rules.insert(id.clone(),rule)
     } else if req.method()==.Delete {

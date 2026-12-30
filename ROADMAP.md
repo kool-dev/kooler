@@ -37,6 +37,13 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] Apply [Intelligent-Tiering rules](src/objects/access_tier.blood) on `main`.
+  [Encrypted QEMU tests](tests/power/power.py) ran standalone maintenance
+  and HA scans with leader changes on days 60, 91 and 181. A range read
+  delayed archival. HEAD left the timer alone. Current and historical
+  versions with identical bytes reached different tiers. Restored bytes
+  survived failover. All 111 Blood tests passed in debug and release.
+  The [matrix](COMPATIBILITY.md) now counts 61 core and 58 partial operations.
 - [x] Add `INTELLIGENT_TIERING` as a lifecycle destination on `main`.
   [Standalone maintenance](tests/transitions_test.py) verified current
   and noncurrent versions, size limits and repeated scans. The [KinD
@@ -185,8 +192,7 @@ tag identifies a build; production readiness requires the checks below.
 - [x] Support the four [Intelligent-Tiering configuration APIs](OPERATIONS.md#intelligent-tiering-configurations)
   on `main`. [Blood tests](src/buckets/tiering_tests.blood) cover malformed
   replacements, filters and pagination. Signed boto3 tests listed 101
-  rules across restart and retrieved a rule after leader loss. Access-based
-  archival remains unsupported.
+  rules across restart and retrieved a rule after leader loss.
 - [x] Implement [GetPart](tests/get_part_test.py) on `main`. Verified signed
   and presigned reads, part-relative ranges, SHA-256, aborted uploads,
   sparse numbering and archived versions after restart. [Policy tests](tests/policy_test.py)

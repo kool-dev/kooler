@@ -225,8 +225,14 @@ and annotation reports read existing generation headers under the store
 lock and keep no extra index.
 
 On `main`, the bucket's `.tiering` file holds [archive settings](OPERATIONS.md#intelligent-tiering-configurations).
-Raft replicates the saved rules. Intelligent-Tiering does not track access
-or move objects automatically.
+For `INTELLIGENT_TIERING` versions of at least 128 KiB, a generation's
+`.restores` record holds its last access time and optional archive status.
+The [download path](src/objects/access_tier.blood) pins the file, acquires
+the publication lock and checks the generation again, including history
+if a concurrent write replaced it. HA commits the access record through
+Raft before streaming. Maintenance preserves the timestamp when moving
+deeper into archive. A restore clears the status and resets the timestamp.
+These changes leave the payload, ETag and modification time intact.
 
 A [storage class transition](OPERATIONS.md#storage-class-transitions)
 rewrites the file under the write lock to update its header. Kooler stages

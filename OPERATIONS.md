@@ -1059,15 +1059,16 @@ and versions untouched. To reset it, put `STANDARD`. Grant
 `s3:GetBucketDefaultStorageClass` to read the setting and
 `s3:PutBucketDefaultStorageClass` to change it.
 
-`INTELLIGENT_TIERING` is a local classification. Kooler tracks no access
-frequency and moves no bytes between disks. Use lifecycle rules for
-age-based changes.
+`INTELLIGENT_TIERING` keeps bytes on the same volume. To require a
+restore after a period of inactivity, configure an archive tier.
 
 #### Intelligent-Tiering configurations
 
-On `main`, you can save and retrieve S3 archive settings. Even with
-`Status="Enabled"`, Kooler keeps objects online on the same volume.
-These settings neither change the bucket default nor trigger archival.
+On `main`, this rule archives each `INTELLIGENT_TIERING` version of at
+least 128 KiB after 90 days without access. It leaves the bucket default
+unchanged. Run `kooler maintain --once` on standalone or enable
+[HA lifecycle cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup).
+You can use these rules without a lifecycle configuration.
 
 ```python
 rule = {
@@ -1085,6 +1086,30 @@ Omit `Filter` for the whole bucket or supply a `Prefix`, a `Tag`, or an
 `And` combining at least two conditions. Use up to ten distinct tag keys.
 Archive Access accepts 90–730 days and Deep Archive Access accepts 180–730
 days. If you set both, Deep Archive Access must come later.
+
+Upgrade all voters and review saved rules before running scans. Earlier
+builds recorded no reads. **The first scan can archive existing versions**
+based on their modification time. A lifecycle move into the class starts
+a fresh timer. Each version has its own timer, including versions in history.
+Downloads (including ranges and completed parts), Select and source copies
+reset it. HEAD, listings and tag changes leave it alone. Kooler records
+access before streaming, so a disconnected reader can reset the timer.
+Each tracked download incurs a durable metadata write, including a quorum
+commit in HA, even before you configure a rule.
+
+`HeadObject` reports `ArchiveStatus` as `ARCHIVE_ACCESS` or
+`DEEP_ARCHIVE_ACCESS`. The deepest eligible tier wins. Removing or
+disabling a rule leaves archived versions in place. Reads return
+`403 InvalidObjectState` until a caller with `s3:RestoreObject` restores
+the version. Omit `Days`:
+
+```python
+s3.restore_object(Bucket="example", Key="photos/cover", RestoreRequest={})
+```
+
+The version becomes readable immediately and its timer restarts. Add
+`VersionId` for a historical version. Kooler has no physical cold storage
+or separate pricing tiers for online data.
 
 Each bucket holds up to 1,000 configurations. IDs use 1–64 ASCII letters,
 digits, dots, underscores or hyphens. The XML limit is 64 KiB per PUT.
@@ -1142,8 +1167,8 @@ next version's creation. Set `NewerNoncurrentVersions` to keep the newest
   now leaves `INTELLIGENT_TIERING` versions in place.
   Use `INTELLIGENT_TIERING` for current or noncurrent versions. This
   changes the local class and preserves the payload, tags and lock settings.
-  Kooler does not monitor access frequency or automatically move objects
-  between access tiers.
+  [Archive settings](#intelligent-tiering-configurations) control when
+  an idle version requires a restore.
 - Both IA classes require at least 30 days for day-based rules. The
   furthest eligible class wins.
 - Removing a rule leaves existing classes in place. To change one manually,

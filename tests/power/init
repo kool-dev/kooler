@@ -52,6 +52,7 @@ while read -r op i; do
     vol=/mnt/$i
     case $op in
         single) KOOLER_DATA=/single KOOLER_PORT=9003 chroot /app /kooler serve & ;;
+        maintain) KOOLER_DATA=/single chroot /app /kooler maintain --once ;;
         pause) kill -STOP "$(cat "/run/pid$i")" ;;
         stall)
             # Exceed the 600 ms peer timeout but stay below the election timer.

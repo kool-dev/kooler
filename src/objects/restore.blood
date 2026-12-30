@@ -37,6 +37,10 @@ fn restore_expiry(dir: str, meta: Metadata, now: i64) -> i64
 
 fn archive_locked(dir: str, meta: Metadata) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if monitored(meta) {
+        let (tier,_)=access_state(dir,meta)?
+        return !tier.is_empty()
+    }
     archive_class(meta) && restore_expiry(dir,meta,std.sys.Clock.wall().ns)?==0
 }
 
@@ -54,7 +58,8 @@ fn restore_status(dir: str, meta: Metadata) -> str
     "<RestoreStatus><IsRestoreInProgress>false</IsRestoreInProgress><RestoreExpiryDate>$stamp</RestoreExpiryDate></RestoreStatus>"
 }
 
-fn restore_days(body: [u8], deep: bool) -> i64 fails { std.Malformed } {
+priv fn restore_days(body: [u8], deep: bool, intelligent: bool = false) -> i64 fails { std.Malformed } {
+    if intelligent && body.is_empty() { return 0 }
     let values=Map.new<str,str>()
     for field in elements(body,"RestoreRequest")? {
         let name=field.name
@@ -73,6 +78,10 @@ fn restore_days(body: [u8], deep: bool) -> i64 fails { std.Malformed } {
     let tier=if job { values.get("RestoreRequest/GlacierJobParameters/Tier") ?? "" }
         else { values.get("RestoreRequest/Tier") ?? "Standard" }
     if tier!="Standard" && tier!="Bulk" && (deep || tier!="Expedited") { fail std.Malformed { at:0 } }
+    if intelligent {
+        if values.contains("RestoreRequest/Days") { fail std.Malformed { at:0 } }
+        return 0
+    }
     let days=std.num.parse_u64(values.get("RestoreRequest/Days") ?? "") ?? 0
     if days==0 || days>36500 { fail std.Malformed { at:0 } }
     days.to_i64()
@@ -81,6 +90,15 @@ fn restore_days(body: [u8], deep: bool) -> i64 fails { std.Malformed } {
 fn restore_object(req: http.Request, dir: str, meta: Metadata, stage: str)
     -> http.Response needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if monitored(meta) {
+        let (tier,_)=access_state(dir,meta)?
+        if tier.is_empty() { return error_response(403,"InvalidObjectState") }
+        if (try restore_days(req.body_bytes(),tier=="DEEP_ARCHIVE_ACCESS",true)).is_err() {
+            return error_response(400,"InvalidRequest")
+        }
+        save_access(dir,meta,std.time.format_rfc3339(std.sys.Clock.wall()),"",stage)?
+        return http.Response.empty(202)
+    }
     if !archive_class(meta) { return error_response(403,"InvalidObjectState") }
     let .Some(days)=(try restore_days(req.body_bytes(),storage_class(meta)=="DEEP_ARCHIVE")).ok() else {
         return error_response(400,"InvalidRequest")

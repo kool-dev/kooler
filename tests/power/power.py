@@ -58,7 +58,9 @@ def boot(first=False, rtc=None):
         "qemu-system-x86_64", args, encoding="utf-8", timeout=60, echo=False
     )
     try:
-        vm.expect_exact("GUEST_READY")
+        # Software emulation on shared runners can take over a minute.
+        # Keep the longer deadline confined to boot, before starting Kooler.
+        vm.expect_exact("GUEST_READY", timeout=120)
         yield vm
     except Exception:
         print("Guest serial output:", vm.before[-4096:])
@@ -553,6 +555,134 @@ def main():
         print("Recovered checkpoint on all voters and verified a new overwrite")
 
 
+def aged_tiering(first=False):
+    bucket = "tiering-test"
+    body = os.urandom(131072)
+    cold = {"Bucket": bucket, "Key": "photos/cold"}
+    warm = {**cold, "Key": "photos/warm"}
+    versioned = {**cold, "Key": "photos/version"}
+    older = []
+    rule = {
+        "Id": "cold",
+        "Status": "Enabled",
+        "Filter": {"And": {"Prefix": "photos/", "Tags": [{"Key": "a", "Value": "b"}]}},
+        "Tierings": [
+            {"Days": 90, "AccessTier": "ARCHIVE_ACCESS"},
+            {"Days": 180, "AccessTier": "DEEP_ARCHIVE_ACCESS"},
+        ],
+    }
+
+    def status(s3, key):
+        head = s3.head_object(**key)
+        assert head["StorageClass"] == "INTELLIGENT_TIERING"
+        assert head["ServerSideEncryption"] == "AES256"
+        return head.get("ArchiveStatus")
+
+    def wait_for(s3, key, tier):
+        end = time.monotonic() + 30
+        while (found := status(s3, key)) != tier:
+            assert time.monotonic() < end, (key, found, tier)
+            time.sleep(0.2)
+
+    with boot(first) as vm:
+        command(vm, "single", 3)
+        for i in range(3):
+            command(vm, "start", i)
+        for s3 in (client(ready(3)), client(ready())):
+            s3.create_bucket(Bucket=bucket)
+            s3.put_bucket_versioning(
+                Bucket=bucket, VersioningConfiguration={"Status": "Enabled"}
+            )
+            saved = s3.put_object(
+                **versioned,
+                StorageClass="INTELLIGENT_TIERING",
+                Body=body,
+                Tagging="a=b",
+            )
+            older.append({**versioned, "VersionId": saved["VersionId"]})
+            s3.put_bucket_intelligent_tiering_configuration(
+                Bucket=bucket, Id="cold", IntelligentTieringConfiguration=rule
+            )
+            for name in (
+                "photos/cold",
+                "photos/warm",
+                "photos/small",
+                "photos/skip",
+                "other",
+            ):
+                s3.put_object(
+                    Bucket=bucket,
+                    Key=name,
+                    StorageClass="INTELLIGENT_TIERING",
+                    Body=body[:-1] if name.endswith("small") else body,
+                    Tagging="a=c" if name.endswith("skip") else "a=b",
+                )
+
+    for days in (60, 91, 181):
+
+        class Future(datetime):
+            @classmethod
+            def utcnow(cls, offset=days):
+                return super().utcnow() + timedelta(days=offset)
+
+        with (
+            patch("botocore.auth.datetime.datetime", Future),
+            boot(rtc=Future.utcnow()) as vm,
+        ):
+            command(vm, "single", 3)
+            for i in range(3):
+                command(vm, "scan", i)
+            leader = ready()
+            single = client(ready(3))
+            assert "lifecycle_transitioned=" in command(vm, "maintain", 3)
+            for s3, prior in zip((single, client(leader)), older, strict=True):
+                if days == 60:
+                    assert status(s3, cold) is None
+                    s3.put_object(
+                        **versioned,
+                        StorageClass="INTELLIGENT_TIERING",
+                        Body=body,
+                        Tagging="a=b",
+                    )
+                    assert (
+                        s3.get_object(**warm, Range="bytes=0-3")["Body"].read()
+                        == body[:4]
+                    )
+                    continue
+                tier = "ARCHIVE_ACCESS" if days == 91 else "DEEP_ARCHIVE_ACCESS"
+                wait_for(s3, cold, tier)
+                wait_for(s3, prior, tier)
+                if days == 91:
+                    assert status(s3, warm) is None
+                    assert status(s3, versioned) is None
+                else:
+                    wait_for(s3, warm, "ARCHIVE_ACCESS")
+                    wait_for(s3, versioned, "ARCHIVE_ACCESS")
+                for key in ("photos/skip", "photos/small", "other"):
+                    assert status(s3, {**cold, "Key": key}) is None
+                try:
+                    s3.get_object(**cold)
+                except ClientError as exc:
+                    assert exc.response["Error"]["Code"] == "InvalidObjectState"
+                else:
+                    raise AssertionError("archived payload was readable")
+                if days == 181:
+                    s3.restore_object(**cold, RestoreRequest={})
+            command(vm, "pause", leader)
+            successor = ready((leader + 1) % 3)
+            assert successor != leader
+            if days == 91:
+                assert status(client(successor), cold) == "ARCHIVE_ACCESS"
+            if days == 181:
+                for s3 in (single, client(successor)):
+                    assert status(s3, cold) is None
+                    assert s3.get_object(**cold)["Body"].read() == body
+            print(
+                f"Encrypted standalone and HA tiering day {days}: store-{leader} -> store-{successor} passed"
+            )
+
+
 if __name__ == "__main__":
     main()
     aged_cleanup()
+    aged_tiering()

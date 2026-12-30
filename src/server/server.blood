@@ -665,6 +665,15 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     std.sys.Fs.lock(key_lock, .Unlock)?
     std.sys.Fs.lock(bucket_lock, .Unlock)?
     std.sys.Fs.lock(lock, .Unlock)?
+    if transfer.accessed is .Some(meta) {
+        std.sys.Fs.lock(lock,.Exclusive)?
+        let recorded: Option<()> = try record_download("${root()}/$bucket",meta,stage)
+        if recorded.is_none() {
+            std.sys.Fs.lock(lock,.Unlock)?
+            return send_reply(peer,error_response(503,"ServiceUnavailable"),false,false,id)?
+        }
+        std.sys.Fs.lock(lock,.Unlock)?
+    }
     if response_body {
         let valid=(file_sha256(file,transfer.offset,transfer.length) ?? "")==transfer.sha256
         sample.processing_ms=millis()-started

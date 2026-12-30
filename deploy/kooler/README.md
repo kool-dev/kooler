@@ -245,6 +245,11 @@ completed scans. The default `0` disables cleanup. The chart accepts 1–86400
 seconds and sets `KOOLER_HA_EXPIRY_SECONDS` on each voter. Leave `maintenance`
 off. Keep cleanup disabled during restore until you verify the restored data.
 
+On `main`, this interval also controls [Intelligent-Tiering archive scans](../../OPERATIONS.md#intelligent-tiering-configurations).
+Review enabled rules before upgrading. The first scan uses modification
+time for versions with no recorded access. Older voters cannot enforce
+archive status, so finish the rollout before enabling scans.
+
 On `main`, upgrade all voters before saving a lifecycle configuration
 with `varies_by_storage_class`. The leader applies the [transition size
 mode](../../OPERATIONS.md#storage-class-transitions) stored with the bucket

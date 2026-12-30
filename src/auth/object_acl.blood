@@ -34,7 +34,7 @@ fn remove_acl(dir: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, std.sys
 fn seal_sidecars(dir: str, meta: Metadata, stage: str)
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !meta.encrypted && Native.encrypted()==1 {
-        if archive_class(meta) {
+        if archive_class(meta) || monitored(meta) {
             if restore_record(dir,meta)? is .Some(record) {
                 if !record.encrypted { store_sidecar(dir,".restores",record,stage)? }
             }

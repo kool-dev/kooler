@@ -1,0 +1,39 @@
+namespace kooler
+
+test "archive eligibility follows exact idle time, class, size, tags and generation" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Stdio.Null, Native } {
+        let dir="/store/photos"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/.created","ok")?
+        let doc="<IntelligentTieringConfiguration><Id>cold</Id><Filter><And><Prefix>p/</Prefix><Tag><Key>a</Key><Value>b</Value></Tag></And></Filter><Status>Enabled</Status><Tiering><Days>90</Days><AccessTier>ARCHIVE_ACCESS</AccessTier></Tiering><Tiering><AccessTier>DEEP_ARCHIVE_ACCESS</AccessTier><Days>180</Days></Tiering></IntelligentTieringConfiguration>"
+        let query="intelligent-tiering&id=cold"
+        assert tiering_request("PUT",query,doc.replace("Enabled","Disabled"))?.status==200
+        assert archive_rules(dir)?.is_empty()
+        assert tiering_request("PUT",query,doc)?.status==200
+        let rules=archive_rules(dir)?
+        let day=86400000000000i64
+        let meta=Metadata { key:"p/x",size:131072,modified:"1970-01-01T00:00:00Z",etag:"same",media:"text/plain",headers:Map.new<str,str>() }
+        meta.headers.insert("x-amz-storage-class","INTELLIGENT_TIERING")
+        assert !archive_idle(dir,meta,rules,180*day)?
+        meta.tags.insert("a","b")
+        meta.size-=1
+        assert !archive_idle(dir,meta,rules,180*day)?
+        meta.size+=1
+        assert !archive_idle(dir,meta,rules,90*day-1)?
+        assert archive_idle(dir,meta,rules,90*day)?
+        assert !archive_idle(dir,meta,rules,180*day-1)?
+        assert archive_idle(dir,meta,rules,180*day)?
+        assert !archive_idle(dir,meta,rules,181*day)?
+        let (tier,_)=access_state(dir,meta)?
+        assert tier=="DEEP_ARCHIVE_ACCESS"
+        let next=meta.clone()
+        next.acl_id="replacement"
+        assert !archive_locked(dir,next)?
+        assert restore_object(bucket_request("POST","restore","<RestoreRequest><Days>1</Days></RestoreRequest>")?,dir,meta,"/stage")?.status==400
+        assert archive_locked(dir,meta)?
+        assert restore_object(bucket_request("POST","restore","<RestoreRequest/>")?,dir,meta,"/stage")?.status==202
+        assert !archive_locked(dir,meta)?
+        remove_sidecars(dir,meta)?
+        assert restore_record(dir,meta)?.is_none()
+    }
+}

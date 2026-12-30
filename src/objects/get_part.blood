@@ -64,6 +64,7 @@ fn get_part(req: http.Request, dir: str, bucket: str, key: str, q: Map<str,str>,
         bounds
     } else { (0u64,part.size) }
     transfer.download=path.clone()
+    if !pending && monitored(meta) { transfer.accessed=.Some(meta.clone()) }
     transfer.encrypted=meta.encrypted
     transfer.offset=std.sys.Fs.stat(path)?.len-overhead(meta)-meta.size+part.start+a
     transfer.length=b-a

@@ -269,7 +269,7 @@ fn with_expiration(move response: http.Response, dir: str, meta: Metadata) -> ht
 
 // The immediately newer generation establishes when an archived version
 // became noncurrent. Missing intermediate versions delay expiration.
-fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64, mut stats: LifecycleStats) -> u64
+fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, tiers: Vec<ArchiveRule>, today: i64, mut stats: LifecycleStats) -> u64
     needs { Catalog, Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Env } fails { std.sys.IoError,std.Malformed,std.json.Bad } {
     let archive = history(dir,current.key)
     if !std.sys.Fs.exists(archive)? { return 0 }
@@ -310,6 +310,8 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, today: i64, m
             if !target.is_empty() {
                 transition_object(dir,"$archive/${meta.version}.ver",meta,target)?
                 stats.transitioned+=1
+            } else if archive_idle(dir,meta,tiers,std.sys.Clock.wall().ns)? {
+                stats.transitioned+=1
             }
         }
     }
@@ -342,12 +344,16 @@ fn run_expiry() needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys
         let _=prune_responses(dir)?
         let total=rows.len()
         let _=expire_rows(dir,mut rows,total)?
-        if !std.sys.Fs.exists("$dir/.lifecycle")? { continue }
+        if !has_transitions(dir)? { continue }
         let names = expiry_names(dir)?
         let limit = names.len()
         count += expire_batch(dir,mut names,limit,mut stats)?
     }
     std.sys.Stdio.write_out("lifecycle_expired=$count\nlifecycle_transitioned=${stats.transitioned}\n")?
+}
+
+fn has_transitions(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists("$dir/.lifecycle")? || std.sys.Fs.exists("$dir/.tiering")?
 }
 
 fn expiry_names(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -366,8 +372,9 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleS
     needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let today = std.sys.Clock.wall().ns / 86400000000000
-    let rules = stored_expiry_rules("$dir/.lifecycle")?
-    let prune = false
+    let rules = if std.sys.Fs.exists("$dir/.lifecycle")? { stored_expiry_rules("$dir/.lifecycle")? } else { Vec.new<Expiry>() }
+    let tiers=archive_rules(dir)?
+    let prune = !tiers.is_empty()
     for rule in rules {
         if !rule.enabled { continue }
         if rule.noncurrent>0 { prune=true }
@@ -382,7 +389,7 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleS
         if !std.sys.Fs.exists(path)? { continue }
         let meta = metadata(if upload { "$path/info" } else { path.clone() })?
         if !upload && object_path(dir,meta.key)!=path { fail std.sys.io(.Invalid,path) }
-        if prune && versioned && !upload { count+=expire_history(dir,meta,rules,today,mut stats)? }
+        if prune && versioned && !upload { count+=expire_history(dir,meta,rules,tiers,today,mut stats)? }
         let created = std.time.parse_rfc3339(meta.modified)?.ns / 86400000000000
         let expired = for rule in rules {
             if protected(meta) { break false }
@@ -413,6 +420,8 @@ fn expire_batch(dir: str, mut names: Vec<str>, limit: u64, mut stats: LifecycleS
             let target=transition_target(meta,rules,today,created,false,0)
             if !target.is_empty() {
                 transition_object(dir,path,meta,target)?
+                stats.transitioned+=1
+            } else if archive_idle(dir,meta,tiers,std.sys.Clock.wall().ns)? {
                 stats.transitioned+=1
             }
         }
@@ -445,9 +454,9 @@ fn cluster_expiry(mut scan: ExpiryScan) -> bool
         let .Some(dir) = (try scan.dirs.pop()).ok() else { return true }
         scan.dir = dir.clone()
         scan.rows=due_rows(dir)?
-        if std.sys.Fs.exists("$dir/.lifecycle")? { scan.names = expiry_names(dir)? }
+        if has_transitions(dir)? { scan.names = expiry_names(dir)? }
     }
-    if !std.sys.Fs.exists("${scan.dir}/.lifecycle")? { scan.names=[] }
+    if !has_transitions(scan.dir)? { scan.names=[] }
     if scan.names.is_empty() && scan.rows.is_empty() && !std.sys.Fs.exists("${scan.dir}/.responses")? {
         return scan.dirs.is_empty()
     }

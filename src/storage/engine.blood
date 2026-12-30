@@ -38,6 +38,7 @@ shareable extern service Native {
 }
 
 struct Transfer {
+    accessed: Option<Metadata> = .None
     callback: bool = false
     torrent: Option<Metadata> = .None
     express: bool = false

@@ -1,0 +1,85 @@
+namespace kooler
+
+struct ArchiveRule {
+    filter: Expiry
+    days: i64
+    tier: str
+}
+
+fn archive_rules(dir: str) -> Vec<ArchiveRule> needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let rules=Vec.new<ArchiveRule>()
+    if !std.sys.Fs.exists("$dir/.tiering")? { return rules }
+    let docs=std.json.decode<Map<str,str>>(std.sys.Fs.read_text("$dir/.tiering")?)?
+    for id in docs.keys_view() {
+        let doc=docs.get(id) ?? ""
+        let _=parse_tiering(doc,id,mut rules)?
+    }
+    rules
+}
+
+fn monitored(meta: Metadata) -> bool {
+    !meta.deleted && meta.size>=131072 && meta.headers.lookup("x-amz-storage-class")==.Some("INTELLIGENT_TIERING")
+}
+
+// Reuse the generation-bound restore record. For Intelligent-Tiering its
+// timestamp is the last access, preserved even across a deeper transition.
+fn access_state(dir: str, meta: Metadata) -> (str,str)
+    needs { std.sys.Fs, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !monitored(meta) { return ("","") }
+    let .Some(record)=restore_record(dir,meta)? else { return ("",meta.modified.clone()) }
+    let tier=record.headers.get("x-amz-archive-status") ?? ""
+    if tier!="" && tier!="ARCHIVE_ACCESS" && tier!="DEEP_ARCHIVE_ACCESS" { fail std.Malformed { at:0 } }
+    (tier,record.modified.clone())
+}
+
+fn save_access(dir: str, meta: Metadata, stamp: str, tier: str, stage: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let record=Metadata { key:acl_name(dir,meta),size:0,media:"application/x-kooler-restore",
+        modified:stamp.clone(),etag:meta.etag.clone(),sha256:std.enc.hex_32(std.crypto.sha256("")),headers:Map.new<str,str>() }
+    record.headers.insert("x-amz-storage-class","INTELLIGENT_TIERING")
+    if !tier.is_empty() { record.headers.insert("x-amz-archive-status",tier.clone()) }
+    store_sidecar(dir,".restores",record,stage)?
+}
+
+fn archive_idle(dir: str, meta: Metadata, rules: Vec<ArchiveRule>, now: i64) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if rules.is_empty() || !monitored(meta) { return false }
+    let (current,stamp)=access_state(dir,meta)?
+    let last=std.time.parse_rfc3339(stamp)?.ns
+    let target=current.clone()
+    for rule in rules {
+        if target=="DEEP_ARCHIVE_ACCESS" { break }
+        if last<=now-rule.days*86400000000000 && expiry_matches(rule.filter,meta) { target=rule.tier.clone() }
+    }
+    if target==current { return false }
+    save_access(dir,meta,stamp,target,"${root()}/.staging/tier")?
+    true
+}
+
+// The download descriptor is already pinned. Recheck the generation under
+// the publication lock: an overwrite may have moved it into history.
+fn record_download(dir: str, meta: Metadata, stage: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns, std.sys.Random }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let ha=cluster_member()
+    let journal="${root()}/.changes"
+    if ha && (std.sys.Fs.exists(journal)? || !barrier("check")) { fail std.sys.io(.Invalid,journal) }
+    for path in [object_path(dir,meta.key),"${history(dir,meta.key)}/${meta.version}.ver"] {
+        if !std.sys.Fs.exists(path)? { continue }
+        let found=metadata(path)?
+        if acl_name(dir,found)!=acl_name(dir,meta) { continue }
+        if !monitored(found) { return }
+        if archive_locked(dir,found)? { fail std.sys.io(.Invalid,path) }
+        let done=false
+        defer { if ha && !done { let _=barrier("abort") } }
+        if ha { begin_publication(journal)? }
+        save_access(dir,found,std.time.format_rfc3339(std.sys.Clock.wall()),"",stage)?
+        if ha {
+            if !publish_changes() { fail std.sys.io(.Invalid,journal) }
+            std.sys.Fs.remove(journal)?
+        }
+        done=true
+        return
+    }
+}

@@ -87,14 +87,15 @@ fn transition_target(meta: Metadata, rules: Vec<Expiry>, today: i64, since: i64,
 }
 
 fn transition_object(dir: str, path: str, meta: Metadata, target: str)
-    needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    needs { Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let stage="${root()}/.staging/transition.partial"
     if std.sys.Fs.exists(stage)? { discard(stage) }
     defer discard(stage)
     let updated=meta.clone()
     updated.headers.insert("x-amz-storage-class",target.clone())
+    if monitored(updated) { save_access(dir,updated,std.time.format_rfc3339(std.sys.Clock.wall()),"",stage)? }
     if replace_metadata(dir,path,stage,updated)?.status!=200 { fail std.sys.io(.Invalid,path) }
-    if archive_class(meta) { remove_restore(dir,meta)? }
+    if archive_class(meta) || monitored(meta) { remove_restore(dir,meta)? }
 }
 
 test "transition timing, overlapping rules and one-way movement" {

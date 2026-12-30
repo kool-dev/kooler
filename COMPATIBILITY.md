@@ -57,8 +57,8 @@ before switching to a newer build.
 | Operation | Status | Behavior |
 | --- | --- | --- |
 | PutObject | Partial | Streaming, metadata, [website redirects](https://kool-dev.github.io/kooler/hosting/#redirect-one-object), checksums, conditional writes and local AES256. PUT, copy and multipart initiation accept [local storage classes](OPERATIONS.md#storage-class-transitions). No SSE-C or KMS. |
-| GetObject | Partial | Full body, one range or numbered part, versions, conditions and signed overrides. `GLACIER` and `DEEP_ARCHIVE` require an active restore. Returns redirect metadata alongside the original bytes. |
-| HeadObject | Partial | Metadata including `WebsiteRedirectLocation`, storage class and active restore expiry, conditionals, range and part lengths. Errors have no XML body. |
+| GetObject | Partial | Full body, one range or numbered part, versions, conditions and signed overrides. Restore archived versions before reading, including either Intelligent-Tiering archive tier. Returns redirect metadata alongside the original bytes. |
+| HeadObject | Partial | Metadata including `WebsiteRedirectLocation`, storage class, `ArchiveStatus` and active restore expiry, conditionals, range and part lengths. Errors have no XML body. |
 | GetObjectAttributes | Partial | Selected size, ETag, storage class, checksum and paginated parts. Old multipart files lack the index. |
 | CopyObject | Partial | Local source, version selection, metadata replacement, conditional source and destination. Creates one flat object. Redirects require an explicit destination value even with `COPY`. |
 | DeleteObject | Core | Idempotent missing targets, version removal, delete markers and conditional deletes. |
@@ -97,7 +97,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | GetBucketLifecycle | Partial | Legacy view of the stored rule document. |
 | PutBucketLifecycle | Partial | Legacy prefix rules share the lifecycle parser. |
 | GetBucketLifecycleConfiguration | Core | Returns stored rules, including IDs assigned on PUT, and the default transition size mode. |
-| PutBucketLifecycleConfiguration | Partial | Supports both minimum-size modes, generated IDs and combined prefix, tag and size filters. [Local class transitions](OPERATIONS.md#storage-class-transitions) include `INTELLIGENT_TIERING` for current and noncurrent versions. No automatic access-based tiering. [HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) is opt-in. |
+| PutBucketLifecycleConfiguration | Partial | Supports both minimum-size modes, generated IDs and combined prefix, tag and size filters. [Local class transitions](OPERATIONS.md#storage-class-transitions) include `INTELLIGENT_TIERING` for current and noncurrent versions. [HA cleanup](deploy/kooler/README.md#ha-lifecycle-cleanup) is opt-in. |
 | DeleteBucketLifecycle | Core | Idempotent removal. |
 
 ## Other SDK operations
@@ -137,8 +137,8 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | ListDirectoryBuckets | Partial | Scoped, sorted pages with signed cursors. Use `s3express` signing or specify `MaxDirectoryBuckets` (0–1,000) with `s3v4`. |
 | PutBucketAccelerateConfiguration | Partial | Stores `Enabled` or `Suspended`. Dotted bucket names cannot enable acceleration. No edge network or alternate endpoint. |
 | PutBucketAnalyticsConfiguration | Partial | [Daily storage class CSV](OPERATIONS.md#bucket-analytics) with prefix and tag filters. Separate local destination, one file per day. No access history, transition recommendations or cross-account delivery. |
-| PutBucketDefaultStorageClass | Partial | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. No automatic access-based tiering. |
-| PutBucketIntelligentTieringConfiguration | Partial | Saves [archive settings](OPERATIONS.md#intelligent-tiering-configurations) with prefix, tag and `And` filters. Objects stay online. |
+| PutBucketDefaultStorageClass | Core | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. |
+| PutBucketIntelligentTieringConfiguration | Core | [Maintenance scans](OPERATIONS.md#intelligent-tiering-configurations) apply Archive Access and Deep Archive Access rules to idle versions of at least 128 KiB. Supports prefix, tag and `And` filters. |
 | PutBucketInventoryConfiguration | Partial | [Daily or weekly CSV reports](OPERATIONS.md#bucket-inventory) to a separate local bucket. Current or all versions, prefix filters and selected optional fields. No ORC, Parquet, KMS or cross-account delivery. |
 | PutBucketLogging | Partial | [Access logs](OPERATIONS.md#bucket-access-logs) with simple or partitioned prefixes. No target ACL grants. |
 | PutBucketMetricsConfiguration | Partial | [Prometheus request counts, transfer bytes and processing time](OPERATIONS.md#bucket-request-metrics) for a whole bucket or prefix. No CloudWatch, tag filters or access points. |
@@ -148,7 +148,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | PutBucketRequestPayment | Partial | [Requester Pays](OPERATIONS.md#bucket-request-payment) blocks anonymous website and object requests. Administrator only. No cross-account billing or `RequestCharged` response. |
 | PutBucketWebsite | Partial | [Opt-in website host](https://kool-dev.github.io/kooler/hosting/) for one bucket. Index and error documents, redirect-all, up to 50 ordered rules and per-object 301 redirects. |
 | RenameObject | Partial | Atomic within a directory bucket, with source and destination conditions. Rewrites the payload. Remembers the last 256 client tokens per bucket. |
-| RestoreObject | Partial | [Temporary access](OPERATIONS.md#restore-an-archived-object) to current or named `GLACIER` and `DEEP_ARCHIVE` generations. Local restores complete immediately. No offline tier, restore notifications, job upgrades or SELECT restore jobs. |
+| RestoreObject | Partial | [Temporary access](OPERATIONS.md#restore-an-archived-object) for `GLACIER` and `DEEP_ARCHIVE`. Omit `Days` to return an archived Intelligent-Tiering version to online access. Local restores complete immediately. No offline tier, restore notifications, job upgrades or SELECT restore jobs. |
 | SelectObjectContent | Partial | [SQL subset](OPERATIONS.md#query-an-object) over CSV, JSON Lines and JSON documents, including gzip. Streams CSV or JSON with progress, statistics and terminal events. No Parquet, BZIP2 or `ScanRange`. |
 | UpdateBucketMetadataAnnotationTableConfiguration | Partial | Enables or disables a local report of annotation names, sizes, ETags and timestamps by version. |
 | UpdateBucketMetadataInventoryTableConfiguration | Partial | Enables or disables an on-demand report of versions and delete markers. |
