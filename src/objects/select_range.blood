@@ -1,0 +1,86 @@
+namespace kooler
+
+@derive(Copy)
+struct SelectRange {
+    start: Option<u64> = .None
+    end: Option<u64> = .None
+}
+
+fn select_range(values: Map<str,str>) -> SelectRange fails { std.Malformed } {
+    let range=SelectRange {}
+    for name in ["Start","End"] {
+        let .Some(text)=values.lookup("ScanRange/$name") else { continue }
+        for i in 0..text.len() {
+            if text.byte(i)<48 || text.byte(i)>57 { fail std.Malformed { at:0 } }
+        }
+        let n=std.num.parse_u64(text) ?? fail std.Malformed { at:0 }
+        if name=="Start" { range.start=.Some(n) } else { range.end=.Some(n) }
+    }
+    if (range.start.is_none() && range.end.is_none()) || (range.start ?? 0)>(range.end ?? std.u64.MAX) {
+        fail std.Malformed { at:0 }
+    }
+    range
+}
+
+// Half-open interval of eligible record starts. End alone is a suffix length.
+fn select_bounds(range: SelectRange, size: u64) -> (u64,u64) {
+    let .Some(start)=range.start else { return (size-std.num.min(size,range.end ?? 0),size) }
+    let end=range.end ?? size
+    (std.num.min(size,start),if end<size { end+1 } else { size })
+}
+
+@derive(Copy)
+struct SelectWindow {
+    cursor: u64
+    stop: u64
+    skip: bool = false
+    done: bool = false
+}
+
+// Start one byte early. An LF there admits the first requested byte.
+// Otherwise discard the partial line without decoding it. Include the LF
+// ending the last eligible record even when it lies beyond the interval.
+fn select_slice(mut window: SelectWindow, bytes: [u8]) -> (u64,u64) {
+    let pos=window.cursor
+    window.cursor+=bytes.len()
+    let lo=0u64
+    if window.skip {
+        while lo<bytes.len() && pos+lo<window.stop {
+            lo+=1
+            if bytes[lo-1]==10 { window.skip=false; break }
+        }
+        if pos+lo>=window.stop { window.done=true }
+        if window.skip || window.done { return (lo,lo) }
+    }
+    if window.cursor>=window.stop {
+        let hi=if pos<window.stop { window.stop-pos-1 } else { 0u64 }
+        while hi<bytes.len() {
+            hi+=1
+            if bytes[hi-1]==10 { window.done=true; return (lo,hi) }
+        }
+    }
+    (lo,bytes.len())
+}
+
+// Resolve the real CSV header before seeking, including leading comments
+// and blank lines. No data row before Start participates in the query.
+fn select_header(file: std.os.Fd, plan: SelectPlan, offset: u64, size: u64, mut scan: SelectScan, mut scanned: u64) -> u64
+    needs { std.sys.Env, Native, std.sys.Fs } fails { std.sys.IoError } {
+    let buf=std.bytes.Bytes.new()
+    let pos=0u64
+    while pos<size {
+        buf.clear()
+        let n=read_payload(file,offset+pos,std.num.min(size-pos,65536),mut buf)?
+        if n==0 { fail std.sys.io(.UnexpectedEof,"Select header") }
+        scanned+=n
+        let lo=0u64
+        for i in 0..n {
+            if buf.byte(i)!=10 && i+1<n { continue }
+            let _=select_chunk(plan,mut scan,buf.view_range(lo,i+1))
+            if scan.header_seen || !scan.error.is_empty() { return pos+i+1 }
+            lo=i+1
+        }
+        pos+=n
+    }
+    size
+}

@@ -29,7 +29,7 @@ fn query_target(fields: Vec<Element>, id: str, deep: bool) -> QueryTarget fails 
         if !seen.insert(field.name.clone()) { fail std.Malformed { at:0 } }
         if field.name.starts_with(prefix) {
             let suffix=field.name[prefix.len()..field.name.len()]
-            if suffix.starts_with("RequestProgress") { fail std.Malformed { at:0 } }
+            if suffix.starts_with("RequestProgress") || suffix.starts_with("ScanRange") { fail std.Malformed { at:0 } }
             options.push(Element { name:"SelectObjectContentRequest/$suffix",value:field.value.clone() })
             continue
         }

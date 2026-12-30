@@ -13,6 +13,7 @@ struct SelectTest {
 }
 
 struct SelectPlan {
+    range: Option<SelectRange> = .None
     gzip: bool = false
     json_in: bool = false
     json_out: bool = false
@@ -55,9 +56,9 @@ fn select_object(req: http.Request, dir: str, key: str, mut transfer: Transfer) 
 fn select_options(fields: Vec<Element>) -> SelectPlan fails { std.Malformed } {
     let root="SelectObjectContentRequest/"
     let values=Map.new<str,str>()
-    let containers: Vec<str>=["InputSerialization","OutputSerialization","RequestProgress","InputSerialization/CSV",
+    let containers: Vec<str>=["ScanRange","InputSerialization","OutputSerialization","RequestProgress","InputSerialization/CSV",
         "InputSerialization/JSON","OutputSerialization/JSON","OutputSerialization/CSV"]
-    let options: Vec<str>=["Expression","ExpressionType","RequestProgress/Enabled","InputSerialization/CompressionType",
+    let options: Vec<str>=["ScanRange/Start","ScanRange/End","Expression","ExpressionType","RequestProgress/Enabled","InputSerialization/CompressionType",
         "InputSerialization/JSON/Type","InputSerialization/CSV/FileHeaderInfo","InputSerialization/CSV/FieldDelimiter",
         "InputSerialization/CSV/RecordDelimiter","InputSerialization/CSV/QuoteCharacter","InputSerialization/CSV/QuoteEscapeCharacter",
         "InputSerialization/CSV/Comments","InputSerialization/CSV/AllowQuotedRecordDelimiter","OutputSerialization/JSON/RecordDelimiter",
@@ -108,6 +109,10 @@ fn select_options(fields: Vec<Element>) -> SelectPlan fails { std.Malformed } {
     plan.separator=delimiter.byte(0)
     plan.comments=comments.byte(0)
     plan.multiline=multiline=="true"
+    if values.contains("ScanRange") {
+        if plan.gzip || plan.document || plan.multiline { fail std.Malformed { at:0 } }
+        plan.range=.Some(select_range(values)?)
+    }
     plan.progress=progress=="true"
     plan.quote_all=quote=="ALWAYS"
     plan

@@ -110,11 +110,24 @@ fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, s
     let drain=false
     let scanned=0u64
     let processed=0u64
+    let window=SelectWindow { cursor:0,stop:size }
+    if plan.range is .Some(range) && plan.limit>0 {
+        let (start,stop)=select_bounds(range,size)
+        window.stop=stop
+        let header=0u64
+        if start>0 && start<stop && !plan.json_in && plan.header!="NONE" {
+            header=select_header(file,plan,offset,size,mut scan,mut scanned) ?? return "InternalError"
+            if !scan.error.is_empty() { return scan.error.clone() }
+        }
+        window.done=start>=stop || header>=stop
+        window.skip=start>header
+        window.cursor=if window.skip { start-1 } else { header }
+    }
     let next=millis()+5000
-    while plan.limit>0 && (scan.matched<plan.limit || !plan.count.is_empty()) {
+    while !window.done && plan.limit>0 && (scan.matched<plan.limit || !plan.count.is_empty()) {
         buf.clear()
-        if !drain && scanned<size {
-            let got=read_payload(file,offset+scanned,std.num.min(size-scanned,65536),mut buf) ?? 0
+        if !drain && window.cursor<size {
+            let got=read_payload(file,offset+window.cursor,std.num.min(size-window.cursor,65536),mut buf) ?? 0
             if got==0 { return "InternalError" }
             if sink.archive { sink.input.update(buf.view_of()) }
             scanned+=got
@@ -128,9 +141,17 @@ fn run_select(peer: std.os.Fd, file: std.os.Fd, plan: SelectPlan, offset: u64, s
             drain=!data.is_empty()
             buf=std.bytes.Bytes.from_vec(move data)
         }
-        let n=buf.len()
-        if n==0 && scanned==size { break }
         let at=0u64
+        let n=buf.len()
+        if plan.range.is_some() {
+            if n==0 { break }
+            let (lo,hi)=select_slice(mut window,buf.view_of())
+            at=lo
+            n=hi
+        } else {
+            window.cursor=scanned
+            if n==0 && scanned==size { break }
+        }
         while at<n {
             let used=select_chunk(plan,mut scan,buf.view_range(at,n))
             at+=used

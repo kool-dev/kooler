@@ -1,0 +1,41 @@
+namespace kooler
+
+test "Select partitions include precisely the rows starting in each inclusive interval" {
+    let data="ab\r\nc\ndef"
+    for start in 0..11 {
+        for end in start..11 {
+            let (lo,stop)=select_bounds(SelectRange { start:.Some(start),end:.Some(end) },data.len())
+            let expected=""
+            if start==0 { expected.push("ab\r\n") }
+            if start<=4 && end>=4 { expected.push("c\n") }
+            if start<=6 && end>=6 { expected.push("def") }
+            for block in 1..11 {
+                let window=SelectWindow { cursor:if lo==0 { 0 } else { lo-1 },stop,skip:lo>0,done:lo>=stop }
+                let actual=""
+                while !window.done && window.cursor<data.len() {
+                    let pos=window.cursor
+                    let piece=data[pos..std.num.min(pos+block,data.len())]
+                    let (a,b)=select_slice(mut window,piece)
+                    actual.push(piece[a..b])
+                }
+                assert actual==expected
+            }
+        }
+    }
+}
+
+test "Select range syntax distinguishes suffix lengths from inclusive ends" {
+    let xml="<SelectObjectContentRequest><ExpressionType>SQL</ExpressionType><InputSerialization><CSV/></InputSerialization><OutputSerialization><CSV/></OutputSerialization><ScanRange><End>3</End></ScanRange></SelectObjectContentRequest>"
+    let plan=select_options(elements(xml,"SelectObjectContentRequest")?)?
+    let .Some(range)=plan.range else { assert false; return }
+    assert select_bounds(range,9)==(6,9)
+    assert select_bounds(range,2)==(0,2)
+    assert select_bounds(range,0)==(0,0)
+    assert select_bounds(SelectRange { start:.Some(3) },9)==(3,9)
+    assert select_bounds(SelectRange { start:.Some(1),end:.Some(std.u64.MAX) },9)==(1,9)
+    for bad in ["","<Start>-1</Start>","<Start>1</Start><End>0</End>","<End/>","<Start>1</Start><Start>2</Start>",
+        "<End>18446744073709551616</End>","<Start>1.0</Start>"] {
+        let fields=elements(xml.replace("<End>3</End>",bad),"SelectObjectContentRequest")?
+        assert (try select_options(fields)).is_err()
+    }
+}

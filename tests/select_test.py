@@ -61,6 +61,9 @@ def verify(stream, expected, size, processed=None):
         else:
             assert "Cont" in event
     assert ended and result == expected
+    if isinstance(size, range):
+        assert stats["BytesScanned"] in size, stats
+        size = stats["BytesScanned"]
     assert (
         stats
         == details
@@ -80,6 +83,82 @@ def malformed(client, data, source, code):
         assert error.response["Error"]["Code"] == code, error
     else:
         raise AssertionError("Expected a terminal stream error")
+
+
+def ranges(client):
+    # Place the first byte of a multibyte character at the end of a GCM
+    # block. Its row spans three blocks and must belong to exactly one scan.
+    header = b"# notes\r\n\r\nname,qty\r\n"
+    prefix = header + b"#" + b"x" * (65535 - len(header) - 2) + b"\n"
+    row = "é".encode() + b"z" * 65536 + b",2\r\n"
+    tail = b"last,3"
+    data = prefix + row + tail
+    client.put_object(**obj, Body=data)
+    assert client.head_object(**obj)["ServerSideEncryption"] == "AES256"
+    csv = {"CSV": {"FileHeaderInfo": "USE"}}
+    args = request("SELECT s.qty FROM S3Object s", csv, "CSV")
+    start = len(prefix)
+    last = start + len(row)
+    for bounds, expected, processed in [
+        ({"Start": 0, "End": start - 1}, b"", start),
+        ({"Start": start, "End": start}, b"2\n", len(row)),
+        ({"Start": start + 1}, b"3\n", len(tail)),
+        ({"Start": last - 1, "End": last - 1}, b"", 0),
+        ({"Start": last}, b"3\n", len(tail)),
+        ({"End": len(tail)}, b"3\n", len(tail)),
+        ({"End": len(tail) - 1}, b"", 0),
+        ({"Start": len(data)}, b"", 0),
+        ({"End": 0}, b"", 0),
+    ]:
+        verify(
+            events(client, **args, ScanRange=bounds),
+            expected,
+            range(processed, len(data) + 65537),
+            processed,
+        )
+    ignored = request(
+        "SELECT _2 FROM S3Object", {"CSV": {"FileHeaderInfo": "IGNORE"}}, "CSV"
+    )
+    verify(
+        events(client, **ignored, ScanRange={"Start": last}),
+        b"3\n",
+        65536 + len(tail) + 1,
+        len(tail),
+    )
+    # Seek past malformed input and stop before another malformed record.
+    prefix = b"x" * 200000 + b"\n"
+    row = b'{"id":7}\r\n'
+    args = request("SELECT s.id FROM S3Object s", LINES, "CSV")
+    args["Key"] = "partition.jsonl"
+    client.put_object(Bucket=bucket, Key=args["Key"], Body=prefix + row + b"{bad}\n")
+    args["ScanRange"] = {"Start": len(prefix), "End": len(prefix)}
+    verify(events(client, **args), b"7\n", len(row) + 7, len(row))
+    count = request("SELECT COUNT(*) FROM S3Object", LINES, "CSV")
+    count["Key"] = args["Key"]
+    verify(
+        events(client, **count, ScanRange={"Start": 5, "End": 6}),
+        b"0\n",
+        range(1, 65537),
+        0,
+    )
+    for source, bounds in [
+        (LINES, {}),
+        (LINES, {"Start": 2, "End": 1}),
+        (CSV, {"Start": 0}),
+        ({"JSON": {"Type": "DOCUMENT"}}, {"Start": 0}),
+        ({**LINES, "CompressionType": "GZIP"}, {"Start": 0}),
+    ]:
+        expect(
+            400,
+            "InvalidRequest",
+            client.select_object_content,
+            **request("SELECT * FROM S3Object", source),
+            ScanRange=bounds,
+        )
+    print(
+        "Encrypted ScanRange: inclusive CSV, suffix, CRLF, split UTF-8, headers, JSON Lines and stats passed"
+    )
+    return args
 
 
 def queries(client):
@@ -110,13 +189,6 @@ def queries(client):
         "InvalidExpression",
         client.select_object_content,
         **request("DELETE FROM S3Object", LINES),
-    )
-    expect(
-        400,
-        "InvalidRequest",
-        client.select_object_content,
-        **request("SELECT * FROM S3Object", LINES),
-        ScanRange={"Start": 1},
     )
     # Stop consuming after the first event. Another worker must be able to
     # replace the key while the first worker still holds its open descriptor.
@@ -168,6 +240,13 @@ def standalone(root):
         deny_reader(client, reader)
         client.delete_object(**obj)
         expect(404, "NoSuchKey", client.select_object_content, **args)
+    key = root / "range-key"
+    key.write_bytes(os.urandom(32))
+    with server(str(root / "encrypted"), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
+        client.create_bucket(Bucket=bucket)
+        saved = ranges(client)
+    with server(str(root / "encrypted"), KOOLER_SSE_KEY_FILE=str(key)) as (client, _):
+        verify(events(client, **saved), b"7\n", 17, 10)
     print(
         "Select: signed CSV, gzip JSON, terminal errors, progress, stats, pinned overwrite and policy denial passed"
     )
@@ -184,13 +263,16 @@ def ha(root):
         leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
         client = clients[(leader + 1) % 3]
         client.create_bucket(Bucket=bucket)
+        saved = ranges(client)
         data = queries(client)
         reader = scoped(client, command(client, "user-add", "reader", bucket, "read"))
         document(reader, data)
         docker("kill", nodes[leader])
         assert int(ready(client.meta.endpoint_url).split("-")[-1]) != leader
         document(reader, data)
+        verify(events(reader, **saved), b"7\n", 17, 10)
         deny_reader(client, reader)
+        expect(403, "AccessDenied", reader.select_object_content, **saved)
         print(
             "Select: encrypted CSV and JSON, follower forwarding, concurrent overwrite and query after leader loss passed"
         )

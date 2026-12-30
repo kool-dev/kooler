@@ -86,6 +86,13 @@ builds a plan for one object. Queries never run against SQLite. The
 between blocks, checks encrypted blocks before decoding and frames results
 with CRC32 checksums. A slow client occupies a worker until the query ends.
 
+For [ScanRange](OPERATIONS.md#split-a-select-query-by-byte-range) on `main`,
+the worker seeks one byte before the requested start. If that byte is a
+newline, the next row starts inside the range. Otherwise the worker skips
+the partial row before decoding UTF-8. It reads through the newline of the
+last eligible row or EOF. CSV queries with `USE` or `IGNORE` also read the
+original header. Encrypted reads authenticate each touched block.
+
 On `main`, the [Blood encryption code](src/storage/encryption.blood) buffers up to
 64 KiB of plaintext per staged write. Multipart completion uses the same
 buffer across part boundaries and the part index. OpenSSL authenticates

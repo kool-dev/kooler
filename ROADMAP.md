@@ -44,7 +44,7 @@ local queue filters matter to self-hosted clients even when AWS SQS is absent.
 | Access control | `GetBucketAcl`, `PutBucketAcl`, `PutBucketPolicy`, `PutPublicAccessBlock`, `GetObjectAcl`, `PutObjectAcl` | Policy conditions, XML grants and public access blocks. Preserve private defaults. |
 | Data protection | `PutObjectLockConfiguration`, `PutObjectRetention`, `GetBucketLifecycle`, `PutBucketLifecycle`, `PutBucketLifecycleConfiguration`, `PutBucketReplication` | Retention boundaries, legacy rules, tag filters and replication of version history. |
 | Reports and events | `GetBucketNotification`, `PutBucketNotification`, `PutBucketNotificationConfiguration`, `PutBucketAnalyticsConfiguration`, `PutBucketInventoryConfiguration`, `PutBucketLogging`, `PutBucketMetricsConfiguration` | Legacy queue responses, event coverage, report formats and tag filters. |
-| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, SELECT output settings and scan ranges. |
+| Specialized clients | `CreateSession`, `GetObjectTorrent`, `ListDirectoryBuckets`, `PutBucketWebsite`, `RenameObject`, `RestoreObject`, `SelectObjectContent` | Session scope, size limits, pagination, redirects, token replay, SELECT output settings, SQL coverage, Parquet and BZIP2. |
 
 ### Local design or AWS service dependencies (22)
 
@@ -280,6 +280,13 @@ tag identifies a build; production readiness requires the checks below.
   Requester Pays and versions. [HA tests](tests/ha_test.py) verified leader
   loss, revocation, minority refusal, restart and encrypted restoration at
   commit 334.
+- [x] On `main`, support [Select scan ranges](OPERATIONS.md#split-a-select-query-by-byte-range).
+  [Blood tests](src/objects/select_range_tests.blood) checked 660 combinations
+  of bounds and block sizes. [Signed requests](tests/select_test.py) verified
+  CRLF, CSV headers, a split UTF-8 character, suffix scans and an unterminated
+  final row. An encrypted JSON Lines scan at offset 200,001 reported 17 bytes
+  scanned and 10 processed before and after standalone restart and HA leader
+  loss with both transfer modes. All 126 Blood tests passed in debug and release.
 - [x] Stream [S3 Select](OPERATIONS.md#query-an-object) on `main`.
   [Blood tests](src/objects/select_tests.blood) exercise byte boundaries,
   event CRCs, SQL validation and object permissions. [Signed clients](tests/select_test.py)

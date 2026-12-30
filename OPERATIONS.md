@@ -900,6 +900,30 @@ other aggregate functions are unavailable.
 input consumed and `BytesReturned` counts result bytes before event
 framing. `LIMIT` can stop a query before the end of the object.
 
+#### Split a Select query by byte range
+
+On `main`, add `ScanRange={"Start": 0, "End": 1048575}` to the
+`select_object_content` call above to query the first MiB. Start the next
+request at `1048576`. Both offsets are zero-based and inclusive. A row
+belongs to the range containing its **first byte**. Kooler finishes that
+row even if it crosses the boundary. The next query skips the partial row.
+
+`{"Start": 1048576}` reads from that offset through EOF.
+`{"End": 1048576}` alone selects the last MiB. To scan just the first
+byte, specify both `Start: 0` and `End: 0`.
+
+Use uncompressed CSV with `AllowQuotedRecordDelimiter` disabled or JSON
+Lines. CSV headers come from the beginning of the object for every range.
+`BytesScanned` includes header reads, boundary checks and block read-ahead.
+`BytesProcessed` counts bytes fed to the record parser in the selected
+interval, including the rest of the last row. Each request applies its own
+`LIMIT` or `COUNT(*)`. Keep the key unchanged across requests so all ranges
+read the same generation.
+
+Empty or reversed ranges, gzip, JSON documents and multiline CSV return
+`400 InvalidRequest` when used with `ScanRange`. Archive SELECT restore
+jobs do not accept ranges.
+
 ### Object annotations
 
 On `main`, attach UTF-8 text to a specific object version without changing
