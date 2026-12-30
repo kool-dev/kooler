@@ -5,7 +5,7 @@ test "aggregate and labeled scrapes agree and reject invalid bucket counts" {
         let tmp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db=catalog_db(tmp.path())?
-        provide { CatalogDB(move db,0) } {
+        provide { CatalogDB(move db,0,.None) } {
             let _=setup_catalog(false)?
             for details in [false,true] {
                 let buckets=Map.new<str,BucketUsage>()
@@ -30,7 +30,7 @@ test "legacy usage migration counts zero-byte objects and survives replacement a
         let tmp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db=catalog_db(tmp.path())?
-        provide { CatalogDB(move db,0) } {
+        provide { CatalogDB(move db,0,.None) } {
             Catalog.batch("CREATE TABLE usage(bucket TEXT PRIMARY KEY,bytes INTEGER NOT NULL);
 CREATE TABLE objects(bucket TEXT,key TEXT,meta TEXT NOT NULL,size INTEGER NOT NULL,PRIMARY KEY(bucket,key)) WITHOUT ROWID;
 INSERT INTO usage VALUES('one',4),('two',0),('empty',0);

@@ -15,7 +15,7 @@ import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
-from itertools import pairwise
+from itertools import pairwise, permutations
 from pathlib import Path
 from threading import Event
 
@@ -375,6 +375,12 @@ def main():
     parser.add_argument("--trials", type=int, default=3)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
+        "--compare",
+        nargs="+",
+        metavar="IMAGE",
+        help="Alternate kooler:local with one or two existing Docker images",
+    )
+    parser.add_argument(
         "--encrypted",
         action="store_true",
         help="Use a disposable storage key in both modes",
@@ -392,6 +398,16 @@ def main():
     ):
         parser.error("Use positive values, workers <= 128 and requests >= concurrency")
     image = json.loads(docker("image", "inspect", "kooler:local"))[0]
+    images = {"kooler:local": image["Id"]}
+    if args.compare:
+        if len(args.compare) > 2:
+            parser.error("Compare at most two baselines")
+        for name in args.compare:
+            identity = json.loads(docker("image", "inspect", name))[0]["Id"]
+            if identity in images.values():
+                parser.error(f"Duplicate image: {name}")
+            images[name] = identity
+    orders = list(permutations(images))
     with ExitStack() as stack:
         output = stack.enter_context(args.output.open("x")) if args.output else None
         key = None
@@ -424,6 +440,7 @@ def main():
                 ),
                 "boto3": boto3.__version__,
                 "image": image["Id"],
+                **({"images": images} if args.compare else {}),
                 "image_bytes": image["Size"],
                 "sse": args.encrypted,
                 "peer_mtls": True,
@@ -432,7 +449,12 @@ def main():
         modes = ["single", "ha"] if args.mode == "both" else [args.mode]
         for repeat in range(1, args.trials + 1):
             for mode in modes:
-                trial(args, image["Id"], mode, repeat, emit, key)
+                for name in orders[(repeat - 1) % len(orders)]:
+
+                    def report(row, name=name):
+                        emit({**row, "image": name} if args.compare else row)
+
+                    trial(args, images[name], mode, repeat, report, key)
 
 
 if __name__ == "__main__":

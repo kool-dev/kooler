@@ -368,8 +368,16 @@ tag identifies a build; production readiness requires the checks below.
   verified 23 acknowledged versions after a 30-second partition, restored
   encrypted history at commit 360 and preserved both acknowledged versions
   through disk exhaustion and leader loss.
-- [ ] Investigate the [1 MiB standalone results](benchmarks/README.md#encrypted-storage-on-main).
-  Median PUT throughput fell 9.8% in six alternating rounds.
+- [x] Profile [1 MiB standalone writes](benchmarks/README.md#standalone-catalog-writers-on-main)
+  and queue concurrent catalog writers on `main`. Across six rounds of
+  200 PUTs, median throughput reached 146.64 MiB/s versus 132.14 on
+  `43d950c`. PUT p95 fell from 73.85 to 35.81 ms and p50 rose from
+  23.00 to 26.07 ms. All 99 Blood tests passed. Four encrypted HA
+  benchmark clusters converged at commit 28.
+- [ ] Investigate an intermittent connection close during the KinD
+  minority PUT check. The first run closed before the expected 503.
+  An isolated rerun held the minority at commit 303, verified 23
+  acknowledged versions after healing and restored encrypted commit 361.
 - [ ] Review the remaining Linux process and shared-counter bindings as
   Blood adds OS support. Keep cryptographic operations in maintained libraries.
 - [ ] Test the documented transfer and multipart limits on suitable storage.

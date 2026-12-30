@@ -33,6 +33,15 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
+On `main`, standalone servers with multiple workers use a file lock on
+`.catalog-open` to queue writers for SQLite's single WAL writer slot.
+Each worker takes the lock for the quota reservation and again for the
+index update. It releases the lock after each commit or rollback, so
+other workers can use the catalog during the file rename and directory
+sync. An interrupted publication still leaves a durable intent for
+restart recovery. HA already serializes publication under its global
+lock and skips this extra step.
+
 On `main`, [transformed responses](OPERATIONS.md#return-a-transformed-object)
 use `.responses/<route>` inside a bucket. The initial record binds a
 random route and the hash of a 256-bit token to the reader credential,

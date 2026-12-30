@@ -161,7 +161,7 @@ fn maintenance(once: bool)
         fail std.sys.io(.Invalid, "initialize storage with serve before maintenance")
     }
     let db=catalog_db(root())?
-    provide { CatalogDB(move db,0) } { maintain(once,ttl,interval)? }
+    provide { CatalogDB(move db,0,.None) } { maintain(once,ttl,interval)? }
 }
 
 fn maintain(once: bool,ttl: u64,interval: u64)

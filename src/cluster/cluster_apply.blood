@@ -155,7 +155,7 @@ test "follower replay accounts for replacements and deletes across a batch bound
         let tmp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db=catalog_db(tmp.path())?
-        provide { CatalogDB(move db,0) } {
+        provide { CatalogDB(move db,0,.None) } {
             assert setup_catalog(false)?
             begin_rebuild()?
             finish_rebuild()?
@@ -270,7 +270,7 @@ fn apply_committed(applied: u64) needs { std.sys.Env, Native, std.sys.Fs, std.sy
     }
     check_store_key(base,false)?
     let db=catalog_db(base)?
-    provide { CatalogDB(move db,0) } { replay_commits(state,cursor)? }
+    provide { CatalogDB(move db,0,.None) } { replay_commits(state,cursor)? }
     save_prefix(state)?
     std.sys.write_text("/data/.raft/applied.tmp","${state.commit}")?
     std.sys.Fs.rename("/data/.raft/applied.tmp","/data/.raft/applied")?

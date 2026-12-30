@@ -76,6 +76,9 @@ memory, CPU, throughput and request latency. Run `make benchmark` on Linux
 to measure a local build with disposable Docker volumes. On `main`,
 `make benchmark BENCH_ARGS="--encrypted"` uses a temporary 32-byte key
 and checks the AES256 response header on every GET.
+To compare with an existing local Docker image, add `--compare IMAGE`
+and use an even number of trials. The driver switches the order each
+round. With two baseline images, use six trials to cover every ordering.
 
 ```sh
 make test          # Blood tests, AWS CLI v2, boto3 and system tests; needs uv

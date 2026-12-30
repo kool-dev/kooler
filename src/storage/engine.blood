@@ -214,7 +214,7 @@ enum CatalogMode { Open, Track, Rebuild }
 fn prepare_catalog(base: str, mode: CatalogMode) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let db=catalog_db(base)?
-    provide { CatalogDB(move db,0) } {
+    provide { CatalogDB(move db,0,.None) } {
         let rebuild=setup_catalog(mode is .Track)?
         if !cluster_member() && std.sys.Fs.exists("$base/.rename")? {
             let intent=std.json.decode<RenameIntent>(std.sys.Fs.read_text("$base/.rename")?)?

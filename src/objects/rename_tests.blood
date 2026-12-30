@@ -30,7 +30,7 @@ test "standalone rename recovery completes either side of destination installati
             assert metadata(target)?.key=="new"
             assert std.sys.Fs.read_text("$dir/.rename-receipt")?=="retry"
             let db=catalog_db(base)?
-            provide { CatalogDB(move db,0) } {
+            provide { CatalogDB(move db,0,.None) } {
                 assert object_size(bucket,"old")?.is_none()
                 assert object_size(bucket,"new")? == .Some(3)
                 assert number("SELECT bytes FROM usage")?==3

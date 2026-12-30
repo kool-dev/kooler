@@ -62,7 +62,7 @@ test "weekly current inventory pages the catalog, publishes once and skips a rec
         defer std.r#test.TempDir.close_quiet(move tmp)
         let base=tmp.path()
         let db=catalog_db(base)?
-        provide { CatalogDB(move db,0), std.sys.Env.Test } {
+        provide { CatalogDB(move db,0,.None), std.sys.Env.Test } {
             std.sys.Env.Test.set("KOOLER_DATA",base)
             std.sys.Env.Test.set("KOOLER_ACCESS_KEY","owner")
             assert setup_catalog(false)?

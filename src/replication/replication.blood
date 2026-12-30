@@ -170,7 +170,7 @@ fn replicate(once: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock,
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?
     let db=catalog_db(base)?
-    provide { CatalogDB(move db,0) } { send_queue(base,peers,once)? }
+    provide { CatalogDB(move db,0,.None) } { send_queue(base,peers,once)? }
 }
 
 fn send_queue(base: str,peers: Vec<Peer>,once: bool) needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Net, std.sys.Dns }

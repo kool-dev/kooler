@@ -87,6 +87,55 @@ used 100 requests per operation. Median PUT fell from 135.93 to 122.56
 MiB/s and GET from 482.36 to 472.21 MiB/s. Median PUT p95 rose from
 59.32 to 68.90 ms. Peak anonymous memory stayed near 6.1 MiB.
 
+## Standalone catalog writers on main
+
+The earlier 9.8% PUT drop varied between runs. In three instrumented
+rounds of 200 requests per operation, `43d950c` reached 107.97 MiB/s
+and `9ff8ab3` reached 127.59 MiB/s. The new cluster check in `changed`
+averaged 3 microseconds. On `9ff8ab3` the two catalog transactions
+averaged 16.83 ms combined. Workers waiting for the SQLite WAL writer
+retry with increasing sleeps, from 0.5 to 10 ms.
+
+On `main`, the kernel wakes a waiting standalone worker when the
+previous catalog writer closes its lock descriptor. Both transactions
+still use `synchronous=FULL`. In a second instrumented comparison with
+`9ff8ab3`, reservation p95 fell from 48.73 to 20.02 ms and index update
+p95 from 48.10 to 23.75 ms. These timings include lock waits. Temporary
+monotonic timers in the profiling builds measured each stage separately.
+
+The throughput runs below used uninstrumented release images on one
+Docker host. Each round started fresh stores with four workers, four
+client threads and 1 MiB objects. The driver verified the payload and
+metadata after every PUT workload. Values are medians of six trials
+per build. Peak memory is anonymous memory during PUT.
+
+| Requests per operation | Build | PUT MiB/s | PUT p50 ms | PUT p95 ms | Peak MiB |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 100 | `43d950c` | 105.33 | 28.42 | 82.91 | 6.09 |
+| 100 | `9ff8ab3` | 91.17 | 35.21 | 97.64 | 6.08 |
+| 100 | `main` | 134.70 | 28.19 | 34.97 | 6.08 |
+| 200 | `43d950c` | 132.14 | 23.00 | 73.85 | 6.37 |
+| 200 | `main` | 146.64 | 26.07 | 35.81 | 6.34 |
+
+The [100-request comparison](catalog-writers.jsonl) used each of the
+six possible build orders once. In the [longer alternating run](catalog-paired.jsonl),
+throughput rose 11.0% and p95 fell 51.5% against `43d950c`, while p50
+rose 3.07 ms. The original difference between the two older commits
+cannot be attributed to a specific source change from these runs.
+The JSON headers record the checkout's base commit. `kooler:local`
+identifies the build with the writer lock by image digest.
+
+To repeat with existing local baseline images, run:
+
+```sh
+make benchmark BENCH_ARGS="--mode single --sizes 1 --workers 4 --concurrency 4 --requests 100 --trials 6 --compare kooler:baseline-43d950c kooler:before-9ff8ab3"
+make benchmark BENCH_ARGS="--mode single --sizes 1 --workers 4 --concurrency 4 --requests 200 --trials 6 --compare kooler:baseline-43d950c"
+```
+
+The [encrypted HA comparison](catalog-encrypted-ha.jsonl) ran two rounds
+against `9ff8ab3` with 12 requests each at 1 and 16 MiB. All four
+clusters converged at commit 28. HA skips the standalone lock.
+
 ## HA worker memory
 
 On `main`, each HA worker pool loads its peer TLS configuration once

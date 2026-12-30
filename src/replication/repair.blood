@@ -30,7 +30,7 @@ fn compare_inventory(base: str, peers: Vec<Peer>) -> u64
     needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.json.Bad } {
     let db=try { bsqlite.Database.open("$base/.catalog.sqlite")? } catch { e=>fail catalog_error(e) }
     db.set_busy_timeout(std.time.seconds(30))
-    provide { CatalogDB(move db,0) } { inspect_inventory(base,peers)? }
+    provide { CatalogDB(move db,0,.None) } { inspect_inventory(base,peers)? }
 }
 
 fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64

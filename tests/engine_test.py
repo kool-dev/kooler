@@ -5,10 +5,12 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 from s3 import denied as rejected
 from s3 import server, tls_settings
 
@@ -133,3 +135,35 @@ with tempfile.TemporaryDirectory() as directory:
         rejected(lambda: client.put_object(**obj, Body=b"x"), "InsufficientStorage")
         assert client.get_object(**obj)["Body"].read() == bytes(28)
 print("TLS, permissions, quota, catalog and HTTP reuse passed")
+
+with tempfile.TemporaryDirectory() as directory:
+    with server(directory, KOOLER_WORKERS="4", KOOLER_BUCKET_QUOTA="32") as (client, _):
+        client.create_bucket(Bucket=bucket)
+
+        def compete(i):
+            key = f"item-{i:02}"
+            try:
+                client.put_object(Bucket=bucket, Key=key, Body=bytes([i]) * 4)
+                return key
+            except ClientError as exc:
+                assert exc.response["Error"]["Code"] == "QuotaExceeded", exc
+                return None
+
+        with ThreadPoolExecutor(4) as pool:
+            winners = sorted(filter(None, pool.map(compete, range(32))))
+        assert len(winners) == 8
+        assert [
+            o["Key"] for o in client.list_objects_v2(Bucket=bucket)["Contents"]
+        ] == winners
+    with sqlite3.connect(Path(directory) / ".catalog.sqlite") as db:
+        assert db.execute("SELECT count(*) FROM pending").fetchone() == (0,)
+        assert db.execute("SELECT bytes,live FROM usage").fetchall() == [(32, 8)]
+    with server(directory, KOOLER_WORKERS="1", KOOLER_BUCKET_QUOTA="32") as (client, _):
+        for key in winners:
+            assert (
+                client.get_object(Bucket=bucket, Key=key)["Body"].read()
+                == bytes([int(key[-2:])]) * 4
+            )
+        client.delete_object(Bucket=bucket, Key=winners[0])
+        client.put_object(Bucket=bucket, Key="replacement", Body=b"full")
+print("Concurrent quota admission, rollback and single-worker restart passed")

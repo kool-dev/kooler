@@ -52,8 +52,10 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     let id = start_workers(total.to_i32(),listener,grace.to_i32())?
     if id==workers.to_i32() && !external.is_empty() { return ha_sender(external) }
     if id < workers.to_i32() {
+        // HA publication already serializes writers under the global lock.
+        let gate: Option<str> = if workers>1 && !cluster_member() { .Some("$base/.catalog-open") } else { .None }
         let db=catalog_db(base)?
-        provide { CatalogDB(move db,quota) } { worker(listener,id.to_u64(),reserve,endpoint) }
+        provide { CatalogDB(move db,quota,gate) } { worker(listener,id.to_u64(),reserve,endpoint) }
     }
 }
 

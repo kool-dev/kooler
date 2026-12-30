@@ -4,6 +4,8 @@ namespace kooler
 // before forking and each worker owns its own layer until shutdown.
 service Catalog {
     fn limit() -> u64
+    fn enter_writer() -> Option<std.os.Fd> fails { std.sys.IoError }
+    fn leave_writer(move gate: Option<std.os.Fd>)
     fn batch(sql: str) fails { std.sys.IoError }
     fn run(sql: str, params: Vec<bsqlite.OwnedVal>) -> i64 fails { std.sys.IoError }
     fn query(sql: str, params: Vec<bsqlite.OwnedVal> = []) -> bsqlite.RowSet fails { std.sys.IoError }
@@ -30,9 +32,22 @@ fn catalog_db(base: str) -> bsqlite.Database needs { std.sys.Fs, std.sys.Stdio }
     move db
 }
 
-layer CatalogDB(move db: bsqlite.Database, quota: u64): Catalog needs { std.sys.Fs, std.sys.Stdio } {
+layer CatalogDB(move db: bsqlite.Database, quota: u64, writer: Option<str>): Catalog needs { std.sys.Fs, std.sys.Stdio } {
     let store: std.sync.Mutex<bsqlite.Database> = wrap_db(move db)
     defer close_catalog(move store)
+    // WAL has one writer. Let the kernel wake a waiting worker on unlock
+    // instead of having all contenders sleep and retry BEGIN IMMEDIATE.
+    // Each transaction owns its descriptor; close or process exit releases it.
+    fn enter_writer() -> Option<std.os.Fd> fails { std.sys.IoError } {
+        let .Some(path)=writer else { return .None }
+        let fd=std.sys.Fs.open(path,.ReadWriteCreateNoFollow)?
+        errdefer close_file(move fd)
+        std.sys.Fs.lock(fd,.Exclusive)?
+        .Some(move fd)
+    }
+    fn leave_writer(move gate: Option<std.os.Fd>) {
+        match move gate { .Some(fd)=>close_file(move fd), .None=>() }
+    }
     fn limit() -> u64 { quota }
     fn batch(sql: str) fails { std.sys.IoError } {
         let result=std.sync.Mutex.with<bsqlite.Database,Result<bsqlite.Outcome,bsqlite.Error>>(store,|mut conn: bsqlite.Database| -> Result<bsqlite.Outcome,bsqlite.Error> {
@@ -154,6 +169,8 @@ fn snapshot_row(mut rows: SnapshotRows,bucket: str,key: str,body: str,size: u64)
 }
 
 fn reserve(bucket: str,key: str,size: u64) -> bool needs { Catalog } fails { std.sys.IoError } {
+    let gate=Catalog.enter_writer()?
+    defer Catalog.leave_writer(move gate)
     Catalog.batch("BEGIN IMMEDIATE")?
     let done=false
     defer { if !done { let _=try Catalog.batch("ROLLBACK") } }
@@ -181,6 +198,8 @@ fn adjust_usage(bucket: str,bytes: i64,live: i64) needs { Catalog } fails { std.
 }
 
 fn record(bucket: str,key: str,meta: str,size: u64,rebuilding: bool) needs { Catalog } fails { std.sys.IoError } {
+    let gate: Option<std.os.Fd> = if rebuilding { .None } else { Catalog.enter_writer()? }
+    defer Catalog.leave_writer(move gate)
     if !rebuilding { Catalog.batch("BEGIN IMMEDIATE")? }
     errdefer { if !rebuilding { let _=try Catalog.batch("ROLLBACK") } }
     let previous=object_size(bucket,key)?
@@ -251,7 +270,7 @@ test "partial HA snapshot stays invalid across chunk commits and reopen" {
         let tmp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db=catalog_db(tmp.path())?
-        provide { CatalogDB(move db,0) } {
+        provide { CatalogDB(move db,0,.None) } {
             assert setup_catalog(false)?
             begin_rebuild()?
             let rows=SnapshotRows {}
@@ -266,7 +285,7 @@ test "partial HA snapshot stays invalid across chunk commits and reopen" {
             // Leave the tail uncommitted, as on an interrupted rebuild.
         }
         let reopened=catalog_db(tmp.path())?
-        provide { CatalogDB(move reopened,0) } {
+        provide { CatalogDB(move reopened,0,.None) } {
             assert setup_catalog(false)?
             assert number("SELECT count(*) FROM objects")?==8192
             begin_rebuild()?
@@ -287,7 +306,7 @@ test "catalog accounts for outstanding reservations and replacement growth" {
         let tmp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let db=catalog_db(tmp.path())?
-        provide { CatalogDB(move db,10) } {
+        provide { CatalogDB(move db,10,.None) } {
             assert setup_catalog(true)?
             begin_rebuild()?
             finish_rebuild()?
@@ -299,6 +318,40 @@ test "catalog accounts for outstanding reservations and replacement growth" {
             assert number("SELECT bytes FROM usage")?==5
             assert number("SELECT count(*) FROM queue")?==1
             assert !setup_catalog(false)?
+        }
+    }
+}
+
+test "standalone catalog releases the writer between commits and after rollback" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path="${tmp.path()}/.catalog-open"
+        let other=std.sys.Fs.open(path,.ReadWriteCreateNoFollow)?
+        defer close_file(move other)
+        let db=catalog_db(tmp.path())?
+        provide { CatalogDB(move db,8,.Some(path)) } {
+            let _=setup_catalog(true)?
+            begin_rebuild()?
+            finish_rebuild()?
+            let held=Catalog.enter_writer()?
+            let attempt=try std.sys.Fs.lock(other,.ExclusiveNonBlocking)
+            Catalog.leave_writer(move held)
+            assert attempt is .Err { error:std.sys.IoError { kind:.WouldBlock,.. } }
+            assert reserve("photos","a",8)?
+            std.sys.Fs.lock(other,.ExclusiveNonBlocking)?
+            std.sys.Fs.lock(other,.Unlock)?
+            assert !reserve("photos","b",1)?
+            std.sys.Fs.lock(other,.ExclusiveNonBlocking)?
+            std.sys.Fs.lock(other,.Unlock)?
+            assert (try record("photos","b","bad",1,false)).is_err()
+            std.sys.Fs.lock(other,.ExclusiveNonBlocking)?
+            std.sys.Fs.lock(other,.Unlock)?
+            record("photos","a","ok",8,false)?
+            std.sys.Fs.lock(other,.ExclusiveNonBlocking)?
+            assert number("SELECT count(*) FROM pending")?==0
+            assert number("SELECT count(*) FROM queue")?==1
+            assert number("SELECT bytes FROM usage")?==8
         }
     }
 }
