@@ -29,6 +29,7 @@ and failure testing continues throughout.
 | HA failover | main | [Journal fault tests](tests/publication_fault_test.py) recovered writes on all gateways in 2.2 s after a failed sync and 2.3 s after failed removal. The v0.17.0 baseline still returned 503 after 30 s on the sync fault. |
 | Leader health | main | [Three failure drills](tests/leader_fault_test.py) passed twice within 20 s per recovery. The baseline missed the deadline with lost replies, a full 64 MiB volume and persistent replay sync errors. |
 | Stored bytes | main | [Damaged leader](tests/verified_read_test.py): full and range GET returned 500, copy aborted, and the lagging voter rejected damaged bytes with current and legacy descriptors. |
+| Voter repair | main | A recurring scan found a damaged object. Offline repair from a healthy voter restored the working copy after restart. [Donor tests](tests/cluster_scrub_test.py) also covered a 4 MiB + 17 byte chunked file and a cold snapshot. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
 The integrity comparison used three alternating local Docker trials,
