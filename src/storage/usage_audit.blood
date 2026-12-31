@@ -1,0 +1,75 @@
+namespace kooler
+
+// Check every current key against its catalog row. Matching the global row
+// count then rules out stale rows, even for zero-byte objects and lost buckets.
+fn audit_catalog(base: str) -> BucketUsage
+    needs { Catalog, std.sys.Env, std.sys.Fs, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if number("PRAGMA user_version")?!=1 || number("SELECT EXISTS(SELECT 1 FROM pending)")?!=0 ||
+        std.sys.Fs.exists("$base/.rename")? || std.sys.Fs.exists("$base/.changes")? {
+        fail std.sys.io(.Invalid,"incomplete catalog; finish recovery before checking usage")
+    }
+    let buckets=Map.new<str,BucketUsage>()
+    let expected=scrape_usage(true,mut buckets)?
+    let total=BucketUsage {}
+    for dir in std.sys.Fs.list(base)? {
+        if dir.kind!=.Dir || !valid_bucket(dir.name) { continue }
+        let folder="$base/${dir.name}"
+        if !std.sys.Fs.exists("$folder/.created")? { fail std.sys.io(.Invalid,folder) }
+        let used=BucketUsage {}
+        for entry in std.sys.Fs.list(folder)? {
+            if !entry.name.ends_with(".obj") { continue }
+            let path="$folder/${entry.name}"
+            let meta=metadata(path)?
+            if object_path(folder,meta.key)!=path { fail std.sys.io(.Invalid,path) }
+            if meta.deleted { continue }
+            if object_size(dir.name,meta.key)?!=.Some(meta.size.to_i64()) {
+                fail std.sys.io(.Invalid,"object size mismatch: $path")
+            }
+            used.live+=1
+            used.bytes+=meta.size
+        }
+        let saved=buckets.get(dir.name) ?? BucketUsage {}
+        if used.live!=saved.live || used.bytes!=saved.bytes {
+            fail std.sys.io(.Invalid,"usage mismatch: ${dir.name}")
+        }
+        total.live+=used.live
+        total.bytes+=used.bytes
+    }
+    if total.live!=expected.live || total.bytes!=expected.bytes ||
+        number("SELECT count(*) FROM objects")?!=total.live.to_i64() {
+        fail std.sys.io(.Invalid,"orphaned catalog entries")
+    }
+    total
+}
+
+fn audit_usage(base: str) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let owner=std.sys.Fs.open("$base/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move owner)
+    std.sys.Fs.lock(owner,.ExclusiveNonBlocking)?
+    let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    if !std.sys.Fs.exists("$base/.catalog.sqlite")? { fail std.sys.io(.Invalid,"missing catalog") }
+    check_store_key(base,false)?
+    let db=catalog_db(base)?
+    provide { CatalogDB(move db,0,.None) } {
+        let total=audit_catalog(base)?
+        std.sys.Stdio.write_out("Verified usage: objects=${total.live} bytes=${total.bytes}\n")?
+    }
+}
+
+fn audit_voter() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if root()!="/data" { fail std.sys.io(.Invalid,"mount the stopped voter at /data") }
+    let owner=std.sys.Fs.open("/data/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move owner)
+    std.sys.Fs.lock(owner,.ExclusiveNonBlocking)?
+    let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    if state.commit==0 || resume_index(state)?!=state.commit {
+        fail std.sys.io(.Invalid,"local replay incomplete")
+    }
+    audit_usage("/data/.work")?
+    std.sys.Stdio.write_out("Local voter ${state.member} commit=${state.commit}\n")?
+}

@@ -489,6 +489,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 provide { std.tasks.Tasks = std.tasks.PoolTasks, PeerElection } { return cluster()? }
             }
             if args[0]=="cluster-backup" && args.len()==2 { return cluster_backup(args[1])? }
+            if args[0]=="cluster-check-usage" && args.len()==1 { return audit_voter()? }
             if args[0]=="cluster-verify" && args.len()==3 {
                 verify_backup(args[1],args[2])?
                 return std.sys.Stdio.write_out("Verified HA backup digest and storage key\n")?
@@ -508,6 +509,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
             }
             if args[0] == "split" && args.len() == 5 { return split_snapshot(args)? }
             if args[0] == "recover" && args.len() == 4 { return join_snapshot(args)? }
+            if args[0]=="check-usage" && args.len()==1 { return audit_usage(root())? }
             if args[0] == "restore" && args.len() == 2 { check_store_key(args[1], false)? }
             else if args[0] != "health" && !args[0].starts_with("--") { check_store_key(root(), false)? }
             if args[0] == "fence" && args.len() == 1 { return set_fence(true)? }
@@ -528,12 +530,12 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), .Rebuild)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.12.0\n")?
+            std.sys.Stdio.write_out("kooler 0.13.0\n")?
             if args[0]=="--version" { return }
             if args[0]=="metadata" {
                 return std.sys.Stdio.write_out("Usage: kooler metadata BUCKET journal|inventory|annotations\n")?
             }
-            std.sys.Stdio.write_out("Usage: kooler [command]\n\nServer modes:\n  serve    Standalone server (default)\n  cluster  Three-node Raft cluster with automatic failover\n\nCluster tools:\n  cluster-status | cluster-backup NAME | cluster-verify NAME SHA256\n\nStandalone tools:\n  health | stats | verify | repair | reindex | encrypt | fence | unfence\n  metadata BUCKET journal|inventory|annotations\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once] (outbound S3 mirror)\n  user-list | user-remove ACCESS\n  user-add ACCESS BUCKETS read|write [TTL_SECONDS]\n  user-set ACCESS BUCKETS read|write\n  BUCKETS: comma-separated names or quoted \'*\' for all buckets\n")?
+            std.sys.Stdio.write_out("Usage: kooler [command]\n\nServer modes:\n  serve    Standalone server (default)\n  cluster  Three-node Raft cluster with automatic failover\n\nCluster tools:\n  cluster-status | cluster-check-usage | cluster-backup NAME | cluster-verify NAME SHA256\n\nStandalone tools:\n  health | stats | verify | check-usage | repair | reindex | encrypt | fence | unfence\n  metadata BUCKET journal|inventory|annotations\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once] (outbound S3 mirror)\n  user-list | user-remove ACCESS\n  user-add ACCESS BUCKETS read|write [TTL_SECONDS]\n  user-set ACCESS BUCKETS read|write\n  BUCKETS: comma-separated names or quoted \'*\' for all buckets\n")?
             if args[0] != "--help" { fail std.Malformed { at: 0 } }
             return
         }

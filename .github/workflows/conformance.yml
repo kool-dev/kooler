@@ -54,6 +54,10 @@ jobs:
           name: conformance-linux-amd64
       - run: chmod +x kooler
       - run: make -o build s3-test
+      - name: Reconcile usage and quota after restart and restore
+        run: uv run --with boto3==1.45.9 python tests/usage_test.py
+      - name: Check storage and quota alert thresholds
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD:/repo:ro" -w /repo prom/prometheus:v3.5.0 test rules tests/storage_alerts.yml
       - uses: actions/setup-go@v5
         with:
           go-version-file: tests/go/go.mod
@@ -87,6 +91,8 @@ jobs:
       - run: chmod +x kooler
       - run: make -o build image
       - run: python3 tests/docker_test.py
+      - name: Reconcile usage and quota after encrypted HA failover and restore
+        run: uv run --with boto3==1.45.9 python tests/usage_test.py --ha
       - name: Check delete marker reads and copies after encrypted failover
         run: uv run --with boto3==1.45.9 python tests/delete_marker_test.py --ha
       - name: Retry overwritten multipart completions after encrypted failover

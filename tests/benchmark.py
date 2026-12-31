@@ -85,6 +85,7 @@ def deployment(
     backup=None,
     kms=None,
     restore_seconds=0,
+    settings=None,
 ):
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
@@ -123,14 +124,17 @@ def deployment(
         for i in range(3 if ha else 1):
             name = f"{group}-{i}"
             options = []
+            for key, value in (settings or {}).items():
+                options += ["-e", f"{key}={value}"]
             if restore_seconds:
                 options += ["-e", f"KOOLER_RESTORE_SECONDS={restore_seconds}"]
-            if volumes:
+            if volumes and (volumes[i] / ".raft").is_dir():
                 volumes[i].joinpath(".raft/state").write_text(
                     json.dumps(
                         {"member": name, "term": 1, "base": 1, "last": 1, "commit": 1}
                     )
                 )
+            if volumes:
                 options += ["--user", f"{os.getuid()}:{os.getgid()}"]
             if encryption:
                 options += [

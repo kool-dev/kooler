@@ -1,0 +1,31 @@
+groups:
+  - name: kooler-storage
+    rules:
+      - alert: KoolerStorageLow
+        expr: kooler_storage_available_bytes - kooler_storage_min_free_bytes < 1073741824
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kooler has less than 1 GiB above its upload reserve on {{ $labels.instance }}"
+      - alert: KoolerStorageExhausted
+        expr: kooler_storage_available_bytes <= kooler_storage_min_free_bytes
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kooler reached its upload reserve on {{ $labels.instance }}"
+      - alert: KoolerScrapeFailed
+        expr: up{job="kooler"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kooler metrics unavailable on {{ $labels.instance }}"
+      - alert: KoolerBucketNearQuota
+        expr: kooler_bucket_live_bytes / ignoring(bucket) group_left() (kooler_bucket_quota_bytes > 0) >= 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kooler bucket {{ $labels.bucket }} reached 90% of its quota on {{ $labels.instance }}"

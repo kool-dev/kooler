@@ -517,6 +517,11 @@ the SQLite database stays local. A write can succeed before the followers
 finish indexing it. A new leader waits for its index to catch up before
 serving requests.
 
+On `main`, the offline [usage check](OPERATIONS.md#storage-usage) takes
+the owner and publication locks. A stopped voter must have a valid local
+replay position at its committed index. The check compares current object
+headers, catalog rows and quota totals without changing the replay position.
+
 On `main`, a follower with an existing catalog can group changes for
 up to 500 ms from the start of its previous replay. At eight pending
 commits it skips this delay. Initial reconstruction and leader promotion

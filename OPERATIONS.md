@@ -1239,6 +1239,30 @@ control request bodies. `kooler_sent_object_bytes_total` counts file downloads.
 
 ### Storage usage
 
+On `main`, stop the standalone server and run `kooler check-usage` with
+the usual data directory and encryption keys. It compares current object
+headers with catalog keys, sizes and bucket totals. A mismatch returns a
+nonzero exit code. Preserve a backup, run `kooler verify` to check payloads,
+then use `kooler reindex` if only the catalog needs rebuilding. Run the
+check again before restarting.
+
+For HA, stop **one voter at a time** with both peers healthy. Mount that
+voter's volume at `/data`, set `KOOLER_DATA=/data` and run
+`kooler cluster-check-usage` with its keys. The result covers the printed
+local commit. Other voters can have newer writes. If replay is incomplete,
+restart the voter, let it catch up and repeat. For a persistent mismatch,
+preserve the volume and follow the voter replacement procedure. Never
+reindex a live cluster directory. Both checks scan every current object
+header and leave catalog rows unchanged.
+
+Load [kooler-alerts.yml](https://github.com/kool-dev/kooler/blob/main/deploy/kooler-alerts.yml)
+through Prometheus `rule_files`. The example warns after five minutes
+below 1 GiB above the upload reserve or at 90% of a positive bucket quota.
+It fires a critical alert after one minute at or below the reserve or two
+minutes of failed scrapes for the `kooler` job. Adjust the warning margin
+to cover your write rate and response time. Configure Alertmanager delivery
+separately. Bucket warnings require bucket metrics.
+
 On `main`, the authenticated Prometheus endpoint reports the following
 gauges. Import the [Grafana dashboard](https://github.com/kool-dev/kooler/blob/main/deploy/grafana.json)
 and select your Prometheus data source.

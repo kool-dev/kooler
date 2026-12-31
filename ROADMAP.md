@@ -24,7 +24,7 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement and low-space alerts. Document which counters survive restart. Kooler enforces bucket-scoped access keys. Kool Cloud maps buckets and keys to customers and manages pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** reconcile usage after failover and restore. Measure the remaining
+**Next:** measure the remaining
 time spent on follower assembly and Raft publication.
 Investigate the high GET p95 through Docker's published port.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
@@ -79,6 +79,13 @@ measurement or review is recorded here or linked from the change. A release
 tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
+
+- [x] On `main`, verify [usage and quota](tests/usage_test.py) through
+  eight concurrent writers, multipart retry, standalone restart, two
+  encrypted leader failures and backup restoration in both modes. Offline
+  checks rejected swapped sizes, orphan rows, pending writes and stale
+  counters. All 118 Blood tests passed in debug and release. Promtool
+  verified [alert thresholds](tests/storage_alerts.yml) with synthetic data.
 
 - [x] Release [v0.12.0](https://github.com/kool-dev/kooler/releases/tag/v0.12.0)
   at `49f8a39`. [Conformance](https://github.com/kool-dev/kooler/actions/runs/52882728505)
