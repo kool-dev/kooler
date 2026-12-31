@@ -15,7 +15,7 @@ fn acl_visible(dir: str, meta: Metadata) -> bool needs { std.sys.Env, std.sys.Fs
     // Older objects carry the initial ACL in the header. New headers are
     // always private, so losing a grant cannot expose a new object.
     if !std.sys.Fs.exists(path)? { return meta.public_read }
-    let record=metadata(path)?
+    let record=metadata(path,false)?
     if record.key!=name || record.media!="application/x-kooler-acl" || record.size!=0 ||
         (meta.encrypted && !record.encrypted) { fail std.sys.io(.Invalid,path) }
     record.public_read

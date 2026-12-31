@@ -1,6 +1,13 @@
 groups:
   - name: kooler-storage
     rules:
+      - alert: KoolerColdStorageLow
+        expr: kooler_cold_available_bytes < 1073741824
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kooler has less than 1 GiB free on the cold volume on {{ $labels.instance }}"
       - alert: KoolerStorageLow
         expr: kooler_storage_available_bytes - kooler_storage_min_free_bytes < 1073741824
         for: 5m

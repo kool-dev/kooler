@@ -126,7 +126,7 @@ fn deliver(peer: Peer, change: Change, markers: bool) -> bool needs { Catalog, N
         return code == 204 || (!scoped && code == 404)
     }
     let expected = std.json.decode<Metadata>(header)?
-    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let file = std.sys.Fs.open(generation_path(path)?, .ReadNonBlockNoFollow)?
     defer close_file(move file)
     let meta = metadata_fd(file, path)?
     if meta.deleted || expected.deleted || expected.key != change.key || meta.key != change.key || meta.version != expected.version ||

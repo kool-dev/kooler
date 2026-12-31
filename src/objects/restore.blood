@@ -12,7 +12,7 @@ fn restore_record(dir: str, meta: Metadata) -> Option<Metadata>
     let name=acl_name(dir,meta)
     let path="$dir/.restores/$name"
     if !std.sys.Fs.exists(path)? { return .None }
-    let record=metadata(path)?
+    let record=metadata(path,false)?
     if record.key!=name || record.media!="application/x-kooler-restore" || record.size!=0 ||
         record.etag!=meta.etag || (meta.encrypted && !record.encrypted) { fail std.sys.io(.Invalid,path) }
     if storage_class(record)!=storage_class(meta) { return .None }

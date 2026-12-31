@@ -265,7 +265,7 @@ fn append_range(src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64
 
 fn append_hashed(src: str, dest: std.os.Fd, mut writer: PayloadWriter, start: u64, length: u64, expected: str, mut whole: PayloadHash, collect: bool = true)
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
-    let input = std.sys.Fs.open(src, .ReadNonBlockNoFollow)?
+    let input = std.sys.Fs.open(generation_path(src)?, .ReadNonBlockNoFollow)?
     defer close_file(move input)
     append_pinned(input,src,dest,mut writer,start,length,expected,mut whole,collect)?
 }

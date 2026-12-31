@@ -45,9 +45,9 @@ fn object_path(dir: str, key: str) -> str {
 }
 
 // One JSON line and the raw body share an atomic rename. Listing only reads the header.
-fn metadata(path: str) -> Metadata needs { std.sys.Env, std.sys.Fs, Native }
+fn metadata(path: str, live: bool = true) -> Metadata needs { std.sys.Env, std.sys.Fs, Native }
     fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(if live { generation_path(path)? } else { path.clone() }, .ReadNonBlockNoFollow)?
     defer { let _ = try std.sys.Fs.close(move fd) }
     metadata_fd(fd, path)?
 }
@@ -223,7 +223,7 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
     meta.legal = false
     meta.until = ""
     meta.retention = "COMPLIANCE"
-    let length = std.sys.Fs.stat(src)?.len - overhead(meta)
+    let length = std.sys.Fs.stat(generation_path(src)?)?.len - overhead(meta)
     // CopyObject creates a new, single-part representation.
     meta.index_size = 0
     meta.index_sha256 = ""
@@ -367,7 +367,7 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     }
     if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
     if !exists { return error_response(404, "NoSuchKey") }
-    let file=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    let file=std.sys.Fs.open(generation_path(path)?, .ReadNonBlockNoFollow)?
     defer { let _=try std.sys.Fs.close(move file) }
     let (meta,offset)=object_layout(file,path)?
     if meta.deleted {

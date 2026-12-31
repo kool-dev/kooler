@@ -46,6 +46,13 @@ fn storage_metrics() -> str
     let out="# TYPE kooler_storage_live_bytes gauge\nkooler_storage_live_bytes ${total.bytes}\n"
     out.push("# TYPE kooler_storage_live_objects gauge\nkooler_storage_live_objects ${total.live}\n")
     out.push("# TYPE kooler_storage_available_bytes gauge\nkooler_storage_available_bytes $free\n")
+    if std.sys.Env.var("KOOLER_COLD_DIR") is .Some(cold) {
+        check_volumes()?
+        let fd=std.sys.Fs.open("$cold/.kooler-tier",.ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        let available=Native.free(fd.borrow().raw_fd())
+        out.push("# TYPE kooler_cold_available_bytes gauge\nkooler_cold_available_bytes $available\n")
+    }
     out.push("# TYPE kooler_storage_min_free_bytes gauge\nkooler_storage_min_free_bytes $reserve\n")
     out.push("# TYPE kooler_bucket_quota_bytes gauge\nkooler_bucket_quota_bytes ${Catalog.limit()}\n")
     if details {

@@ -14,6 +14,7 @@ fn serve(port: u16) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env,
     let owner = std.sys.Fs.open("$base/.owner", .ReadWriteCreateNoFollow)?
     defer close_file(move owner)
     std.sys.Fs.lock(owner, .ExclusiveNonBlocking)?
+    if cluster_member() { check_volumes()? } else { init_volumes()? }
     check_store_key(base, true)?
     let quota = std.num.parse_u64(std.sys.Env.var("KOOLER_BUCKET_QUOTA") ?? "0")?
     let reserve = std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0")?
@@ -394,6 +395,9 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     rx.push_bytes(conn.rx.view_range(0, end))
     let req = http.Request { head, rx, body_span: std.bytes.Span { off: end.to_u32(), len: 0 } }
     let head_only = head.method == .Head
+    if std.sys.Env.var_bytes("KOOLER_COLD_DIR").is_some() && (try check_volumes()).is_err() {
+        return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
+    }
     let path = std.text.from_utf8_slice(req.path()) ?? ""
     let host = if endpoint.host.is_empty() { "" } else { std.text.ascii_lower_str(req.header("host") ?? "") }
     let website = !endpoint.host.is_empty() && !host.is_empty() && host.split(":")[0]==endpoint.host
@@ -698,7 +702,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
             }
         }
     }
-    let file = std.sys.Fs.open(transfer.download, .ReadNonBlockNoFollow)?
+    let file = std.sys.Fs.open(generation_path(transfer.download)?, .ReadNonBlockNoFollow)?
     defer close_file(move file)
     std.sys.Fs.lock(key_lock, .Unlock)?
     std.sys.Fs.lock(bucket_lock, .Unlock)?

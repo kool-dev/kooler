@@ -42,7 +42,7 @@ fn save_event(parent: str, name: str, data: str)
 
 fn load_event(path: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let meta=metadata(path)?
+    let meta=metadata(path,false)?
     if meta.key!=leaf(path) || meta.size>33554432 { fail std.sys.io(.Invalid,path) }
     let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
     defer close_file(move fd)

@@ -45,7 +45,7 @@ fn encrypt_generation(path: str, stage: str) -> u64 needs { std.sys.Env, std.sys
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let meta = metadata(path)?
     if meta.encrypted { return 0 }
-    let length = std.sys.Fs.stat(path)?.len
+    let length = std.sys.Fs.stat(generation_path(path)?)?.len
     if !meta.deleted && meta.sha256.is_empty() { verify_payload(path, meta)? }
     let file = new_stage(stage)?
     defer close_file(move file)

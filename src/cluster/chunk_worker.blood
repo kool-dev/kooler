@@ -6,7 +6,8 @@ fn stage_peers(file: LogFile, assembly: str, hashes: str)
     needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } {
     let peers=stage_hosts()
     if peers.len()!=2 { return }
-    let .Some(fd)=(try std.sys.Fs.open("/data/.work/${file.name}",.ReadNonBlockNoFollow)).ok() else { return }
+    let .Some(input)=(try log_source("/data/.work/${file.name}",file.name)).ok() else { return }
+    let .Some(fd)=(try std.sys.Fs.open(input,.ReadNonBlockNoFollow)).ok() else { return }
     defer close_file(move fd)
     let left=(try stage_channel(peers[0],1)).ok()
     defer { match move left { .Some(peer)=>close_channel(move peer,1), .None=>() } }
@@ -90,7 +91,7 @@ fn restage_delta() needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.s
     let .Some(peer)=(try open_channel(host,9003,1,15000)).ok() else { return }
     defer close_channel(move peer,1)
     if !send_message(1,"batch") || !send_message(1,std.json.encode(req)) || message(1)!="ready" { return }
-    if send_entry_files(1,dir,entry,true,false)? { let _=message(1) }
+    if send_entry_files(1,entry_sources(dir,entry)?,entry,true,false)? { let _=message(1) }
 }
 
 fn staging_delta(mut voter: Voter, id: u64, mut plan: Replication) -> bool needs { Native, std.sys.ProcSys, std.sys.Stdio } {

@@ -147,7 +147,7 @@ operation is outside the SDK list. See [POST tests](tests/post_test.py).
 | ListDirectoryBuckets | Partial | Scoped, sorted pages with signed cursors. Use `s3express` signing or specify `MaxDirectoryBuckets` (0–1,000) with `s3v4`. |
 | PutBucketAccelerateConfiguration | No | Transfer acceleration is unavailable. |
 | PutBucketAnalyticsConfiguration | Partial | [Daily storage class CSV](OPERATIONS.md#bucket-analytics) with prefix and tag filters. Separate local destination, one file per day. No access history, transition recommendations or cross-account delivery. |
-| PutBucketDefaultStorageClass | Core | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both use the same volume. |
+| PutBucketDefaultStorageClass | Core | [New writes](OPERATIONS.md#bucket-default-storage-class) inherit `STANDARD` or `INTELLIGENT_TIERING`. Both start on hot storage. |
 | PutBucketIntelligentTieringConfiguration | Core | [Maintenance scans](OPERATIONS.md#intelligent-tiering-configurations) apply Archive Access and Deep Archive Access rules to idle versions of at least 128 KiB. Supports prefix, tag and `And` filters. |
 | PutBucketInventoryConfiguration | Partial | [Daily or weekly CSV reports](OPERATIONS.md#bucket-inventory) to a separate local bucket. Current or all versions, prefix filters and selected optional fields. No ORC, Parquet, KMS or cross-account delivery. |
 | PutBucketLogging | Partial | [Access logs](OPERATIONS.md#bucket-access-logs) with simple or partitioned prefixes. No target ACL grants. |

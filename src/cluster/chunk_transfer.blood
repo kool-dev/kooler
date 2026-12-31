@@ -28,8 +28,10 @@ fn stage_manifests(assembly: str, tail: UploadTail) -> bool needs { std.sys.Fs, 
         if name.is_empty() || roots.contains(name) { continue }
         if !safe_file(name) { fail std.sys.io(.Invalid,name) }
         let path="$base/$name"
-        if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len<4194304 { continue }
-        let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+        if !std.sys.Fs.exists(path)? { continue }
+        let input=log_source(path,name)?
+        if std.sys.Fs.stat(input)?.len<4194304 { continue }
+        let fd=std.sys.Fs.open(input,.ReadNonBlockNoFollow)?
         defer close_file(move fd)
         let size=std.sys.Fs.size(fd)?
         let digest=if tail.path==path && tail.size==size {
@@ -45,7 +47,7 @@ fn stage_manifests(assembly: str, tail: UploadTail) -> bool needs { std.sys.Fs, 
     for name in roots.keys_view() {
         if selected.is_empty() || name.ends_with(".obj") { selected=name.clone() }
     }
-    let file=LogFile { name:selected.clone(),size:std.sys.Fs.stat("$base/$selected")?.len,
+    let file=LogFile { name:selected.clone(),size:std.sys.Fs.stat(log_source("$base/$selected",selected)?)?.len,
         chunks:roots.get(selected) ?? "" }
     let cached=tail.path=="$base/$selected" && tail.size==file.size
     stage_peers(file,assembly,if cached { tail.hashes.clone() } else { "" })

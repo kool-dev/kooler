@@ -189,7 +189,20 @@ access and reading the header, without streaming the payload.
 On `main`, the [default storage class](OPERATIONS.md#bucket-default-storage-class)
 lives in the bucket's `.storage-class` file. Raft commits changes to this
 file and includes it in backups. Changing the default leaves existing
-objects in place. `INTELLIGENT_TIERING` uses the same volume as `STANDARD`.
+objects in place. New uploads start on the hot volume.
+
+On `main`, [local tiers](OPERATIONS.md#local-storage-tiers) pair two Linux
+mounts using a random identifier. The mover verifies the source, copies
+the complete stored file in 256 KiB blocks and checks its SHA-256 after
+sync. It syncs the destination directory before replacing the hot file
+with a descriptor containing the digest. The namespace and quota stay
+on the hot volume. Backups and Raft transfers carry complete files.
+
+On a stopped voter, the mover switches the committed log link before
+the working copy. A crash between the two leaves equivalent bytes at
+both paths. Offline collection checks the catalog and marks current
+objects, historical versions and the retained Raft log including its
+checkpoint and uncommitted suffix before removing unused generations.
 
 On `main`, the [transition size mode](OPERATIONS.md#storage-class-transitions)
 and the lifecycle rules share one `.lifecycle` file. Plain XML keeps the
@@ -242,7 +255,7 @@ A [storage class transition](OPERATIONS.md#storage-class-transitions)
 rewrites the file under the write lock to update its header. Kooler stages
 the complete object and preserves its version ID. In HA, the leader also
 replicates the replacement. Changing a large photo's class costs a full
-write per replica and leaves the photo on the same volume.
+write per replica before any subsequent placement pass.
 
 On `main`, [RestoreObject](OPERATIONS.md#restore-an-archived-object) writes
 a small record under `.restores/` using the same generation identity as

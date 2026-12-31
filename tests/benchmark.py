@@ -86,6 +86,7 @@ def deployment(
     kms=None,
     restore_seconds=0,
     settings=None,
+    cold=None,
 ):
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
@@ -124,6 +125,8 @@ def deployment(
         for i in range(3 if ha else 1):
             name = f"{group}-{i}"
             options = []
+            if cold:
+                options += ["-v", f"{cold[i]}:/cold", "-e", "KOOLER_COLD_DIR=/cold"]
             for key, value in (settings or {}).items():
                 options += ["-e", f"{key}={value}"]
             if restore_seconds:
@@ -143,11 +146,11 @@ def deployment(
                     "-e",
                     "KOOLER_SSE_KEY_FILE=/key",
                 ]
+            if backup:
+                options += ["-v", f"{backup}:/backup"]
             if ha:
                 if kms:
                     options += ["-v", f"{kms}:/kms:ro", "-e", "KOOLER_KMS_KEY_DIR=/kms"]
-                if backup:
-                    options += ["-v", f"{backup}:/backup"]
                 options += [
                     "--network-alias",
                     f"{name}.{group}-headless",

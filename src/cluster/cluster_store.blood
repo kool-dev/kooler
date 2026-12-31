@@ -112,6 +112,13 @@ fn seal_entry(path: str, entry: LogEntry, profile: bool = false, previous: str =
     sync_dir("/data/.raft")?
 }
 
+// Raft stores generations under numeric names. Only the logical name
+// identifies which entries can contain a cold descriptor.
+fn log_source(path: str, name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    if name.ends_with(".obj") || name.ends_with(".ver") { return generation_path(path)? }
+    path.clone()
+}
+
 fn safe_file(name: str) -> bool {
     if name == ".sse-key-id" || name == ".users.json" { return true }
     let parts = name.split("/")
@@ -122,7 +129,7 @@ fn safe_file(name: str) -> bool {
     true
 }
 
-priv fn add_local(mut state: HardState, noop: bool, profile: bool = false, chunks: bool = false) needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
+priv fn add_local(mut state: HardState, noop: bool, profile: bool = false, chunks: bool = false) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let entry = LogEntry { epoch: state.term }
     begin_entry()?
@@ -146,7 +153,14 @@ priv fn add_local(mut state: HardState, noop: bool, profile: bool = false, chunk
                 if name.ends_with(".obj") || name.ends_with(".ver") || name.contains("/upload-") || name.contains("/.responses/") {
                     pin_file(path,dest)?
                 } else { let _ = std.sys.Fs.copy_file_with(path,dest,std.sys.CopyOptions {})? }
-                let fd = std.sys.Fs.open(dest,.ReadNonBlockNoFollow)?
+                let input = log_source(dest,name)?
+                if input != dest {
+                    // The log pins the descriptor itself, so flush it too.
+                    let descriptor = std.sys.Fs.open(dest,.ReadNonBlockNoFollow)?
+                    defer close_file(move descriptor)
+                    std.sys.Fs.sync(descriptor,.Stable)?
+                }
+                let fd = std.sys.Fs.open(input,.ReadNonBlockNoFollow)?
                 defer close_file(move fd)
                 file.size = std.sys.Fs.size(fd)?
                 if chunks && file.size>=4194304 {
@@ -229,7 +243,7 @@ fn install_file(name: str, src: str) needs { std.sys.Fs } fails { std.sys.IoErro
     } else { let _ = std.sys.Fs.copy_file_with(src,target,std.sys.CopyOptions {})? }
 }
 
-fn build_checkpoint(state: HardState) needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+fn build_checkpoint(state: HardState) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let manifests=Map.new<str,str>()
     let paths = committed_paths(state,mut manifests)?
@@ -239,18 +253,18 @@ fn build_checkpoint(state: HardState) needs { Native, std.sys.Fs, std.sys.Stdio,
         let src = paths.get(name) ?? ""
         let target = "/data/.raft/tmp/${entry.files.len()}"
         pin_file(src,target)?
-        entry.files.push(LogFile { name: name.clone(), size: std.sys.Fs.stat(src)?.len, chunks:manifests.get(src) ?? "" })
+        entry.files.push(LogFile { name: name.clone(), size: std.sys.Fs.stat(log_source(src,name)?)?.len, chunks:manifests.get(src) ?? "" })
     }
     seal_entry("/data/.raft/s${state.commit}",entry)?
 }
 
-fn compact(mut state: HardState) needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
+fn compact(mut state: HardState) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if state.commit-state.base < 128 { return }
     checkpoint_log(mut state)?
 }
 
-fn checkpoint_log(mut state: HardState) needs { std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
+fn checkpoint_log(mut state: HardState) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if state.commit == state.base { return }
     build_checkpoint(state)?

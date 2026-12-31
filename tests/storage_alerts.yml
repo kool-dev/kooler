@@ -4,6 +4,8 @@ evaluation_interval: 1m
 tests:
   - interval: 1m
     input_series:
+      - series: 'kooler_cold_available_bytes{instance="leader"}'
+        values: '100x7'
       - series: 'kooler_storage_available_bytes{instance="leader"}'
         values: '1100 1100 1100 1100 1100 1100 100 99'
       - series: 'kooler_storage_min_free_bytes{instance="leader"}'
@@ -19,6 +21,11 @@ tests:
       - series: 'up{job="kooler",instance="leader"}'
         values: '1 0 1 1 1 0 0 0'
     alert_rule_test:
+      - eval_time: 5m
+        alertname: KoolerColdStorageLow
+        exp_alerts:
+          - exp_labels: {instance: leader, severity: warning}
+            exp_annotations: {summary: "Kooler has less than 1 GiB free on the cold volume on leader"}
       - eval_time: 4m
         alertname: KoolerStorageLow
         exp_alerts: []

@@ -1,4 +1,7 @@
 {{- $ha := eq .Values.mode "ha" }}
+{{- if and .Values.coldStorageClass (not .Values.coldStorage) }}
+{{- fail "coldStorageClass requires coldStorage" }}
+{{- end }}
 {{- if and .Values.objectKeysSecret (not .Values.encryptionSecret) }}
 {{- fail "objectKeysSecret requires encryptionSecret" }}
 {{- end }}
@@ -18,6 +21,13 @@
 {{- fail "replacement requires HA with bootstrap disabled" }}
 {{- end }}
 {{- $count := ternary 3 1 $ha }}
+{{- if .Values.backupClaim }}
+{{- range $i := until $count }}
+{{- if has $.Values.backupClaim (list (printf "data-%s-%d" $.Release.Name $i) (printf "cold-%s-%d" $.Release.Name $i)) }}
+{{- fail "backupClaim must be separate from each pod's data and cold claims" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if and (hasKey .Values "replicas") (ne (int .Values.replicas) $count) }}
 {{- fail "mode single requires one replica and mode ha requires three" }}
 {{- end }}
@@ -183,6 +193,10 @@ spec:
             {{- end }}
             - name: KOOLER_DATA
               value: /data
+            {{- if $.Values.coldStorage }}
+            - name: KOOLER_COLD_DIR
+              value: /cold
+            {{- end }}
             - name: KOOLER_BIND
               value: "0.0.0.0"
             - name: KOOLER_PORT
@@ -202,6 +216,10 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            {{- if $.Values.coldStorage }}
+            - name: cold
+              mountPath: /cold
+            {{- end }}
             {{- if $.Values.backupClaim }}
             - name: backup
               mountPath: /backup
@@ -247,17 +265,23 @@ spec:
         {{- end }}
         {{- end }}
   volumeClaimTemplates:
+    {{- $claims := list (dict "name" "data" "size" .Values.storage "class" .Values.storageClass) }}
+    {{- if .Values.coldStorage }}
+    {{- $claims = append $claims (dict "name" "cold" "size" .Values.coldStorage "class" (default .Values.storageClass .Values.coldStorageClass)) }}
+    {{- end }}
+    {{- range $claims }}
     - metadata:
-        name: data
+        name: {{ .name }}
       spec:
-        accessModes: [{{ if eq .Values.storageMode "replicated" }}ReadWriteOncePod{{ else }}ReadWriteOnce{{ end }}]
+        accessModes: [{{ if eq $.Values.storageMode "replicated" }}ReadWriteOncePod{{ else }}ReadWriteOnce{{ end }}]
         volumeMode: Filesystem
-        {{- if .Values.storageClass }}
-        storageClassName: {{ .Values.storageClass | quote }}
+        {{- if .class }}
+        storageClassName: {{ .class | quote }}
         {{- end }}
         resources:
           requests:
-            storage: {{ .Values.storage | quote }}
+            storage: {{ .size | quote }}
+    {{- end }}
 {{- if or $ha .Values.podDisruptionBudget }}
 ---
 apiVersion: policy/v1

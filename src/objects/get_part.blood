@@ -71,7 +71,7 @@ fn get_part(req: http.Request, dir: str, bucket: str, key: str, q: Map<str,str>,
     transfer.download=path.clone()
     if !pending && monitored(meta) { transfer.accessed=.Some(meta.clone()) }
     transfer.encrypted=meta.encrypted
-    transfer.offset=std.sys.Fs.stat(path)?.len-overhead(meta)-meta.size+part.start+a
+    transfer.offset=std.sys.Fs.stat(generation_path(path)?)?.len-overhead(meta)-meta.size+part.start+a
     transfer.length=b-a
     let status=if range.is_some() { 206u16 } else { 200u16 }
     let reply=http.Response { status,content_type:"application/octet-stream",headers:"",body:.SizedEmpty(b-a) }

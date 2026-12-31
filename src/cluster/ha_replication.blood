@@ -87,7 +87,7 @@ fn send_pending(peer: Peer, hash: str) -> bool
     let id=peer_id(peer)
     if !job.targets.contains(id) { return true }
     let object="$dir/$hash.obj"
-    let file=std.sys.Fs.open(object,.ReadNonBlockNoFollow)?
+    let file=std.sys.Fs.open(generation_path(object)?, .ReadNonBlockNoFollow)?
     defer close_file(move file)
     let meta=metadata_fd(file,object)?
     if object_path(dir,meta.key)!=object { return false }

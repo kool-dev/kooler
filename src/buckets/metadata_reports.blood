@@ -21,7 +21,7 @@ fn journal_notices(bucket: str, notices: Vec<Notice>, stage: str)
 
 fn journal_row(dir: str, id: str) -> Metadata needs { std.sys.Env, Native, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let row=metadata("$dir/.journal/$id")?
+    let row=metadata("$dir/.journal/$id",false)?
     if row.key!=id || row.media!="application/x-kooler-journal" || row.size!=0 ||
         !id.starts_with("${std.time.parse_rfc3339(row.modified)?.ns}-") ||
         !row.headers.contains("key") || !row.headers.contains("event") || !row.headers.contains("size") {
@@ -87,9 +87,9 @@ struct TableRow {
     current: bool = false
 }
 
-priv fn report_generation(dir: str, path: str, current: bool, notes: bool)
+priv fn report_generation(dir: str, path: str, current: bool, notes: bool, live: bool)
     needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let meta=metadata(path)?
+    let meta=metadata(path,live)?
     let row=TableRow { bucket:leaf(dir),key:meta.key.clone(),version:meta.version.clone(),current,
         modified:meta.modified.clone(),size:meta.size,etag:meta.etag.clone(),storage_class:storage_class(meta),deleted:meta.deleted }
     if !notes { return std.sys.Stdio.write_out("${std.json.encode(row)}\n")? }
@@ -134,9 +134,9 @@ fn metadata_report(bucket: str, table: str)
     for entry in std.sys.Fs.list(dir)? {
         let path="$dir/${entry.name}"
         if entry.kind==.File && entry.name.ends_with(".obj") {
-            report_generation(dir,path,true,notes)?
+            report_generation(dir,path,true,notes,!snapshot)?
         } else if entry.kind==.Dir && entry.name.starts_with("history-") {
-            for prior in std.sys.Fs.list(path)? { report_generation(dir,"$path/${prior.name}",false,notes)? }
+            for prior in std.sys.Fs.list(path)? { report_generation(dir,"$path/${prior.name}",false,notes,!snapshot)? }
         }
     }
 }

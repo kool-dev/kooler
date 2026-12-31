@@ -13,6 +13,9 @@ encryptionSecret: ""
 objectKeysSecret: ""
 storage: 100Gi
 storageClass: ""
+# Optional second PVC per pod. An empty class inherits storageClass.
+coldStorage: ""
+coldStorageClass: ""
 # replicated requires an explicitly named CSI class with ReadWriteOncePod.
 storageMode: single
 workers: 4

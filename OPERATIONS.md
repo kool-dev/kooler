@@ -916,7 +916,7 @@ and versions untouched. To reset it, put `STANDARD`. Grant
 `s3:GetBucketDefaultStorageClass` to read the setting and
 `s3:PutBucketDefaultStorageClass` to change it.
 
-`INTELLIGENT_TIERING` keeps bytes on the same volume. To require a
+`INTELLIGENT_TIERING` starts on the hot volume. To require a
 restore after a period of inactivity, configure an archive tier.
 
 #### Intelligent-Tiering configurations
@@ -975,10 +975,44 @@ time and pass `NextContinuationToken` as `ContinuationToken` for the next
 page. Grant `s3:GetIntelligentTieringConfiguration` to read or list and
 `s3:PutIntelligentTieringConfiguration` to write or delete.
 
+#### Local storage tiers
+
+On `main`, Linux installations can use a dedicated HDD mount for cold
+objects. Leave `KOOLER_COLD_DIR` unset for single-volume storage. To opt
+in, mount an empty volume at `/cold` and set `KOOLER_COLD_DIR=/cold` on
+the server and every maintenance, replication and backup process. Start
+the server first. Keep `/data` and `/cold` together. Each voter needs
+its own pair. Never copy the hidden pairing files to a replacement disk.
+
+New writes land on `/data`. Standalone `kooler maintain` checks placement
+after lifecycle processing. Run `kooler tier` for a single pass. Each
+move holds the publication lock while copying and verifying one version,
+so schedule large moves during quiet periods. The pass moves `STANDARD_IA`,
+`ONEZONE_IA`, `GLACIER_IR` and locked archives to `/cold`, including
+historical versions. A successful restore grants access immediately
+after the job finishes. The next pass brings the restored version back
+to hot storage while the grant lasts.
+
+For HA, confirm all three voters are caught up. Stop one follower,
+mount its pair and keys in a maintenance container and run
+`kooler cluster-tier`. Restart it and wait for catch-up before touching
+another voter. Keep room for full generations on `/data`: old log
+entries can retain hot copies until compaction, and recovery can bring
+objects back to hot storage. The other two voters must remain available.
+
+Watch `kooler_cold_available_bytes`. To free obsolete cold copies, stop
+the server and sidecars and run `kooler tier-gc` or, for one stopped
+voter, `kooler cluster-tier-gc`. Keep a verified independent backup.
+If a move fails, restore the original mounts, check space and retry.
+If pairing fails during first startup, preserve both volumes and inspect
+the pending marker before retrying. If a volume is lost, recover from a
+verified backup on fresh volumes or replace that voter. Never downgrade
+a paired store to a release that cannot resolve cold objects.
+
 #### Storage class transitions
 
-On `main`, all storage classes use the same disks and replica count.
-Changing class saves no disk space. `GLACIER_IR` remains immediately
+All classes keep the same replica count. With [local tiers](#local-storage-tiers),
+placement changes on the next pass. `GLACIER_IR` remains immediately
 readable. `GLACIER` and `DEEP_ARCHIVE` require a
 [restore](#restore-an-archived-object) before you can read the bytes.
 
@@ -1086,7 +1120,7 @@ classes. `GLACIER` and Intelligent-Tiering `ARCHIVE_ACCESS` also accept
 In v0.12.0, use `KOOLER_RESTORE_SECONDS=0` (default) for immediate access
 or `1`–`86400` for background jobs. This sets the Standard delay in seconds.
 For example, `KOOLER_RESTORE_SECONDS=10` schedules Bulk after 20 seconds,
-Standard after 10 and Expedited after 5. The bytes stay on the same volume.
+Standard after 10 and Expedited after 5.
 Worker zero checks jobs automatically, even with lifecycle scans disabled.
 Allow extra time for a busy worker or a backlog.
 

@@ -19,7 +19,7 @@ and failure testing continues throughout.
 | --- | --- | --- |
 | 1. Practical S3 compatibility | v0.11.0 released | Signed clients verified versioned reads, copies and multipart retries after standalone restart and encrypted HA failover. See the [release notes](releases/v0.11.0.md). |
 | 2. Storage and replication efficiency | v0.12.0 released | [Streaming PUTs and multipart assembly](benchmarks/ha-writes.md) reduced median lock time by 35% and 68% respectively. [Million-key recovery](benchmarks/README.md#ha-recovery-with-one-million-keys) peaked at 69.0 MiB of anonymous memory across three voters. |
-| 2. [Physical storage tiering](#physical-storage-tiering) | Future, unscheduled | Move inactive versions from SSD to HDD and restore them safely. Qualify local tiers and [separate Helm PVCs](#helm-deployment-for-local-tiers) in standalone and HA before adding a remote S3 archive. |
+| 2. [Physical storage tiering](#physical-storage-tiering) | Local tiers on `main` | Qualify local tiers and [separate Helm PVCs](#helm-deployment-for-local-tiers) on independent disks before adding a remote S3 archive. |
 | 3. Move remaining application logic into Blood | Each release | Review the four native files (378 lines at the macOS port) against each Blood upgrade. Require process crash, shutdown, TLS and encrypted recovery tests for replacements. Keep maintained cryptographic libraries. |
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement and low-space alerts. Document which counters survive restart. Kooler enforces bucket-scoped access keys. Kool Cloud maps buckets and keys to customers and manages pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
@@ -606,20 +606,21 @@ tag identifies a build; production readiness requires the checks below.
 
 ### Physical storage tiering
 
-Planned under storage efficiency, with no release target yet. Today,
-[Intelligent-Tiering](OPERATIONS.md#intelligent-tiering-configurations)
-tracks inactivity and controls access on a single volume. Keep that setup
-as the default. Make extra storage optional.
+On `main`, [local tiers](OPERATIONS.md#local-storage-tiers) are optional.
+Docker tests covered encrypted historical ranges, copies, verified HA
+backups after leader loss, restore, mismatched mounts and offline cleanup.
+HA placement requires one stopped voter at a time. Independent physical
+disk and power-loss tests remain open.
 
 **Local disks first.** A server with a 1 TB SSD and an 8 TB HDD should
 be able to keep recent uploads on the SSD, move inactive versions to the
 HDD automatically and restore them without changing the application's S3 keys.
 
-- [ ] Let operators map hot storage to NVMe or SSD and cold storage to
+- [x] Let operators map hot storage to NVMe or SSD and cold storage to
   a separate HDD volume. Use lifecycle transitions and Intelligent-Tiering
   inactivity rules to schedule moves. Keep online classes readable from
   either disk. For archive classes, honor `RestoreObject` and restore expiry.
-- [ ] Copy one version at a time with bounded memory. Verify the destination
+- [x] Copy one version at a time with bounded memory. Verify the destination
   checksum and sync the file and directory before switching the recorded
   location. Recheck the generation before switching. Reclaim the source
   only after the switch is durable and readers and backups have released it.
@@ -633,10 +634,11 @@ HDD automatically and restore them without changing the application's S3 keys.
 
 #### Helm deployment for local tiers
 
-The [current chart](deploy/kooler/README.md) creates one data PVC per pod.
-Keep existing single-volume installs working without a values change.
+The [chart](deploy/kooler/README.md) creates one data PVC per pod by
+default. KinD tests verified provisioning and retention with two standalone
+claims and six HA claims.
 
-- [ ] Add opt-in hot and cold `volumeClaimTemplates` to the StatefulSet.
+- [x] Add opt-in hot and cold `volumeClaimTemplates` to the StatefulSet.
   Give each tier its own size and `storageClassName`. Document an example
   with `1Ti` of SSD and `8Ti` of HDD **per pod**. Keep the backup claim
   separate. Reject shared writable data claims across voters.

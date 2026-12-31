@@ -117,7 +117,7 @@ fn site_file(req: http.Request, dir: str, key: str, status: u16, mut transfer: T
     let (tier,_)=access_state(dir,meta)?
     if req.method()==.Get && !tier.is_empty() { return error_response(403,"InvalidObjectState") }
     if req.method()==.Get && expiry==0 && archive_class(meta) { return error_response(403,"InvalidObjectState") }
-    let physical=std.sys.Fs.stat(path)?.len
+    let physical=std.sys.Fs.stat(generation_path(path)?)?.len
     if meta.key!=key || physical<overhead(meta)+meta.size { return http.Response.empty(500) }
     let start=0u64
     let end=meta.size

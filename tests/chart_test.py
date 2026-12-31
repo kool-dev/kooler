@@ -8,7 +8,7 @@ chart = "deploy/kooler"
 subprocess.run(["helm", "lint", "--strict", chart], check=True)
 
 
-def render(*args, version="1.32.0", reject=False, ha=False):
+def render(*args, version="1.32.0", reject=False, ha=False, cold=False):
     result = subprocess.run(
         ["helm", "template", "storage", chart, "--kube-version", version, *args],
         capture_output=True,
@@ -46,8 +46,19 @@ def render(*args, version="1.32.0", reject=False, ha=False):
     assert docs["Service"]["type"] == "ClusterIP"
     pod = workload["template"]["spec"]
     assert pod["automountServiceAccountToken"] is False
+    claims = workload["volumeClaimTemplates"]
+    names = ["data", "cold"] if cold else ["data"]
+    assert [c["metadata"]["name"] for c in claims] == names
+    assert all(v["name"] not in names for v in pod.get("volumes", []))
     for container in pod["containers"]:
         env = {v["name"]: v["value"] for v in container["env"]}
+        assert env["KOOLER_DATA"] == "/data"
+        assert env.get("KOOLER_COLD_DIR") == ("/cold" if cold else None)
+        mounts = [m for m in container["volumeMounts"] if m["name"] in ("data", "cold")]
+        assert [m["name"] for m in mounts] == names
+        for mount in mounts:
+            assert mount["mountPath"] == "/" + mount["name"]
+            assert not mount.get("readOnly", False)
         assert (
             int(env["KOOLER_SHUTDOWN_SECONDS"]) < pod["terminationGracePeriodSeconds"]
         )
@@ -72,6 +83,45 @@ assert {c["name"] for c in containers} == {"serve", "replicate", "maintain"}
 render(*replicated, reject=True)
 render(*replicated, "--set", "storageClass=block", version="1.28.0", reject=True)
 ha_args = ["-f", f"{chart}/values-ha.yaml"]
+for profile, settings, count, cold_class in [
+    (small, [], 2, None),
+    (
+        replicated,
+        ["--set", "storageClass=block,maintenance=true,replication=true"],
+        2,
+        "block",
+    ),
+    (ha_args, ["--set", "storageClass=fast"], 6, "archive"),
+]:
+    ha = profile == ha_args
+    _, original, _ = render(*profile, *settings, ha=ha)
+    docs, hot, containers = render(
+        *profile,
+        *settings,
+        "--set",
+        "coldStorage=500Gi,coldStorageClass=archive" if ha else "coldStorage=500Gi",
+        ha=ha,
+        cold=True,
+    )
+    assert hot == original
+    workload = docs["StatefulSet"]
+    claims = workload["volumeClaimTemplates"]
+    assert workload["replicas"] * len(claims) == count
+    cold = claims[1]["spec"]
+    assert cold["accessModes"] == hot["accessModes"]
+    assert cold["volumeMode"] == "Filesystem"
+    assert cold["resources"]["requests"]["storage"] == "500Gi"
+    assert cold.get("storageClassName") == cold_class
+    if profile == replicated:
+        assert {c["name"] for c in containers} == {"serve", "replicate", "maintain"}
+for invalid in [
+    "coldStorageClass=archive",
+    "coldStorage=0Gi",
+    "coldStorage=shared",
+    "coldClaim=vault",
+]:
+    render("--set", invalid, reject=True)
+render(*ha_args, "--set", "coldStorage=1Gi,backupClaim=cold-storage-2", reject=True)
 render("--set", "objectKeysSecret=keys", reject=True)
 for profile in [small, ha_args]:
     _, _, keyed = render(

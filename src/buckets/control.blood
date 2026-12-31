@@ -179,7 +179,7 @@ fn replace_metadata(dir: str, path: str, stage: str, input: Metadata, verify: bo
 
 fn stage_generation(path: str, stage: str, mut meta: Metadata, verify: bool) -> http.Response
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let length = std.sys.Fs.stat(path)?.len - overhead(meta)
+    let length = std.sys.Fs.stat(generation_path(path)?)?.len - overhead(meta)
     let fd = new_stage(stage,meta.kms_arn)?
     defer close_file(move fd)
     if verify {

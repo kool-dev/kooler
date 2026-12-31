@@ -17,6 +17,8 @@ fn file_sha256(fd: std.os.Fd, start: u64, size: u64) -> str needs { std.sys.Env,
 fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let base = if source.is_empty() { root() } else { source.clone() }
+    // Portable snapshots must verify using only their own bytes.
+    let live = source.is_empty() && !std.sys.Fs.exists("$base/.snapshot")?
     let lock = std.sys.Fs.open("$base/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     std.sys.Fs.lock(lock, .Exclusive)?
@@ -51,7 +53,7 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                 for generation in std.sys.Fs.list("$folder/.annotations")? {
                     let notes="$folder/.annotations/${generation.name}"
                     for file in std.sys.Fs.list(notes)? {
-                        verify_payload("$notes/${file.name}",annotation_meta(notes,file.name)?)?
+                        verify_payload("$notes/${file.name}",annotation_meta(notes,file.name)?,false)?
                     }
                 }
             }
@@ -59,21 +61,21 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
                 let archive = "$folder/${entry.name}"
                 for prior in std.sys.Fs.list(archive)? {
                     let old = "$archive/${prior.name}"
-                    let meta = metadata(old)?
+                    let meta = metadata(old,live)?
                     if history(folder, meta.key) != archive || prior.name != "${meta.version}.ver" {
                         fail std.sys.io(.Invalid, old)
                     }
-                    verify_payload(old, meta)?
+                    verify_payload(old, meta, live)?
                     let _=acl_visible(folder,meta)?
                     let _=restore_expiry(folder,meta,0)?
                 }
             }
             if !entry.name.ends_with(".obj") { continue }
             let path = "$folder/${entry.name}"
-            let meta = metadata(path)?
+            let meta = metadata(path,live)?
             if verify {
                 if object_path(folder, meta.key) != path { fail std.sys.io(.Invalid, path) }
-                verify_payload(path, meta)?
+                verify_payload(path, meta, live)?
                 let _=acl_visible(folder,meta)?
                 let _=restore_expiry(folder,meta,0)?
             }
@@ -82,15 +84,15 @@ fn inspect_store(verify: bool, source: str = "") needs { std.sys.Fs, std.sys.Env
             bytes += meta.size
         }
     }
-    if verify && std.sys.Fs.exists("$base/.catalog.sqlite")? && compare_inventory(base, [])? != objects {
+    if verify && std.sys.Fs.exists("$base/.catalog.sqlite")? && compare_inventory(base, [], live)? != objects {
         fail std.sys.io(.Invalid, "catalog object count")
     }
     std.sys.Stdio.write_out("buckets=$buckets objects=$objects bytes=$bytes verified=$verify\n")?
 }
 
-fn verify_payload(path: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+fn verify_payload(path: str, meta: Metadata, live: bool = true) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     if meta.deleted && meta.size == 0 { return }
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(if live { generation_path(path)? } else { path.clone() }, .ReadNonBlockNoFollow)?
     defer close_file(move fd)
     let len = std.sys.Fs.size(fd)? - overhead(meta)
     if len < meta.size { fail std.sys.io(.Invalid, path) }

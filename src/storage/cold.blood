@@ -1,0 +1,298 @@
+namespace kooler
+
+// A descriptor is local to one volume pair. Names are derived from all
+// stored bytes, including the header, encryption tags and multipart index.
+fn generation_path(path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(cold)=std.sys.Env.var("KOOLER_COLD_DIR") else { return path.clone() }
+    if std.sys.Fs.stat(path)?.len!=77 { return path.clone() }
+    let ref=std.sys.Fs.read_text(path) ?? fail std.sys.io(.Invalid,path)
+    if !ref.starts_with("KOOLER-COLD1:") { return path.clone() }
+    let digest=ref[13..77].clone()
+    if !valid_seed(digest) || cold.is_empty() { fail std.sys.io(.Invalid,path) }
+    let blob="$cold/generations/$digest"
+    if std.sys.Fs.resolve(blob)?!=blob { fail std.sys.io(.Invalid,blob) }
+    blob
+}
+
+fn volume_root() -> str needs { std.sys.Env } {
+    if cluster_member() { "/data" } else { root() }
+}
+
+fn check_volumes() needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let hot="${volume_root()}/.kooler-tier"
+    let .Some(cold)=std.sys.Env.var("KOOLER_COLD_DIR") else {
+        if std.sys.Fs.exists(hot)? || std.sys.Fs.exists("${volume_root()}/.tier-pending")? ||
+            std.sys.Env.var_bytes("KOOLER_COLD_DIR").is_some() { fail std.sys.io(.Invalid,"missing KOOLER_COLD_DIR") }
+        return
+    }
+    let id=std.sys.Fs.read_text(hot) ?? fail std.sys.io(.Invalid,hot)
+    if cold.is_empty() || !valid_seed(id) || (std.sys.Fs.read_text("$cold/.kooler-tier") ?? "")!=id ||
+        !std.sys.Fs.exists("$cold/generations")? ||
+        std.sys.Fs.resolve("$cold/generations")?!="$cold/generations" { fail std.sys.io(.Invalid,"wrong cold volume") }
+}
+
+fn init_volumes() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, Native }
+    fails { std.sys.IoError, std.Malformed } {
+    let .Some(cold)=std.sys.Env.var("KOOLER_COLD_DIR") else { return check_volumes()? }
+    let hot=volume_root()
+    if !std.os.linux() || !cold.starts_with("/") || cold=="/" || std.sys.Fs.resolve(cold)?!=cold ||
+        cold.contains(" ") || cold.contains("\\") || cold.contains("\n") ||
+        cold.starts_with("${std.sys.Fs.resolve(hot)?}/") || std.sys.Fs.resolve(hot)?.starts_with("$cold/") ||
+        std.sys.Fs.stat(cold)?.file_id()==std.sys.Fs.stat(hot)?.file_id() {
+        fail std.sys.io(.Invalid,"cold storage needs a separate Linux mount")
+    }
+    let mounted=for line in std.sys.Fs.read_text("/proc/self/mountinfo")?.lines() {
+        let fields=line.split(" ")
+        if fields.len()>5 && fields[4]==cold { break true }
+    } else { false }
+    if !mounted { fail std.sys.io(.Invalid,"cold volume is not mounted") }
+    if std.sys.Fs.exists("$hot/.kooler-tier")? { return check_volumes()? }
+    let lock=std.sys.Fs.open("$cold/.tier-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    if std.sys.Fs.exists("$hot/.tier-pending")? {
+        let id=std.sys.Fs.read_text("$hot/.tier-pending")?
+        if !valid_seed(id) || std.sys.Fs.read_text("$cold/.kooler-tier")?!=id {
+            fail std.sys.io(.Invalid,"incomplete cold volume pairing")
+        }
+        std.sys.Fs.rename("$hot/.tier-pending","$hot/.kooler-tier")?
+        sync_dir(hot)?
+    } else if !std.sys.Fs.exists("$hot/.kooler-tier")? {
+        for item in std.sys.Fs.list(cold)? {
+            if item.name!=".tier-lock" && item.name!="lost+found" { fail std.sys.io(.Invalid,"cold volume already in use") }
+        }
+        let id=std.enc.hex_32(std.crypto.sha256(random_id()?))
+        raft_write(hot,".tier-pending",id)?
+        std.sys.Fs.make_dir_all("$cold/generations")?
+        raft_write(cold,".kooler-tier",id)?
+        std.sys.Fs.rename("$hot/.tier-pending","$hot/.kooler-tier")?
+        sync_dir(hot)?
+    }
+    check_volumes()?
+}
+
+fn cold_candidate(folder: str, meta: Metadata) -> bool
+    needs { std.sys.Env, std.sys.Fs, Native, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let class=meta.headers.get("x-amz-storage-class") ?? ""
+    !meta.deleted && (class=="STANDARD_IA" || class=="ONEZONE_IA" || class=="GLACIER_IR" || archive_locked(folder,meta)?)
+}
+
+// The publication lock protects the selected path throughout a move. For a
+// stopped voter, replace the committed log link first. An interruption can
+// leave two representations of the same bytes; restart accepts either one.
+fn place_generation(folder: str, path: str, log: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let cold=std.sys.Env.var("KOOLER_COLD_DIR") ?? fail std.sys.io(.Invalid,"missing cold volume")
+    let meta=metadata(path)?
+    let to_cold=cold_candidate(folder,meta)?
+    let src=generation_path(path)?
+    if to_cold==(src!=path) { return }
+    let id=std.sys.Fs.stat(path)?.file_id()
+    if id.is_none() { fail std.sys.io(.Invalid,path) }
+    verify_payload(path,meta)?
+    let digest=stored_hash(src)?
+    let blob="$cold/generations/$digest"
+    if src!=path && src!=blob { fail std.sys.io(.Invalid,"cold generation digest") }
+    if !log.is_empty() && stored_hash(generation_path(log)?)?!=digest { fail std.sys.io(.Invalid,"log generation differs") }
+    let dest=std.path.parent(path) ?? fail std.sys.io(.Invalid,path)
+    let staging=volume_root()
+    let stage="$staging/.tier.partial"
+    discard(stage)
+    defer discard(stage)
+    if to_cold {
+        if std.sys.Fs.exists(blob)? {
+            if stored_hash(blob)?!=digest { fail std.sys.io(.Invalid,blob) }
+        } else {
+            let temp="$cold/.tier.partial"
+            discard(temp)
+            defer discard(temp)
+            verified_copy(src,temp,digest)?
+            std.sys.Fs.rename(temp,blob)?
+        }
+        sync_dir("$cold/generations")?
+        sync_dir(cold)?
+        raft_write(staging,".tier.partial","KOOLER-COLD1:$digest")?
+    } else { verified_copy(src,stage,digest)? }
+    check_volumes()?
+    if std.sys.Fs.stat(path)?.file_id()!=id { fail std.sys.io(.Invalid,path) }
+    if !log.is_empty() {
+        let tmp="$log.partial"
+        discard(tmp)
+        pin_file(stage,tmp)?
+        std.sys.Fs.rename(tmp,log)?
+        sync_dir(std.path.parent(log) ?? fail std.sys.io(.Invalid,log))?
+    }
+    std.sys.Fs.rename(stage,path)?
+    sync_dir(dest)?
+    sync_dir(staging)?
+}
+
+fn place_bucket(base: str, bucket: str, sub: str, paths: Map<str,str>, ha: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let folder="$base/$bucket"
+    for entry in std.sys.Fs.list("$base/$sub")? {
+        let name="$sub/${entry.name}"
+        if sub==bucket && entry.kind==.Dir && entry.name.starts_with("history-") {
+            place_bucket(base,bucket,name,paths,ha)?
+            continue
+        }
+        if entry.kind!=.File || !entry.name.ends_with(if sub==bucket { ".obj" } else { ".ver" }) { continue }
+        let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+        defer close_file(move lock)
+        std.sys.Fs.lock(lock,.Exclusive)?
+        if !std.sys.Fs.exists("$base/$name")? { continue }
+        let log=paths.get(name) ?? ""
+        if ha && log.is_empty() { fail std.sys.io(.Invalid,name) }
+        place_generation(folder,"$base/$name",log)?
+    }
+}
+
+fn place_store(base: str, paths: Map<str,str>, ha: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let cold=std.sys.Env.var("KOOLER_COLD_DIR") ?? fail std.sys.io(.Invalid,"missing cold volume")
+    check_volumes()?
+    let gate=std.sys.Fs.open("$cold/.tier-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move gate)
+    std.sys.Fs.lock(gate,.ExclusiveNonBlocking)?
+    for dir in std.sys.Fs.list(base)? {
+        if dir.kind==.Dir && valid_bucket(dir.name) && std.sys.Fs.exists("$base/${dir.name}/.created")? {
+            place_bucket(base,dir.name,dir.name,paths,ha)?
+        }
+    }
+}
+
+fn place_voter() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if root()!="/data" { fail std.sys.io(.Invalid,"mount voter at /data") }
+    let owner=std.sys.Fs.open("/data/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move owner)
+    std.sys.Fs.lock(owner,.ExclusiveNonBlocking)?
+    let work=std.sys.Fs.open("/data/.work/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move work)
+    std.sys.Fs.lock(work,.ExclusiveNonBlocking)?
+    let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    if state.commit==0 || resume_index(state)?!=state.commit { fail std.sys.io(.Invalid,"incomplete replay") }
+    check_store_key("/data/.work",false)?
+    let manifests=Map.new<str,str>()
+    let paths=committed_paths(state,mut manifests)?
+    place_store("/data/.work",paths,true)?
+}
+
+fn stored_hash(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer close_file(move fd)
+    let length=std.sys.Fs.size(fd)?
+    let hash=std.crypto.Sha256.new()
+    let buf=std.bytes.Bytes.with_capacity(262144)
+    let pos=0u64
+    while pos<length {
+        buf.clear()
+        let n=std.sys.Fs.read_at(fd,pos,std.num.min(262144,length-pos),mut buf)?
+        if n==0 { fail std.sys.io(.UnexpectedEof,path) }
+        hash.update(buf.view_of())
+        pos+=n
+    }
+    std.enc.hex_32(hash.finish())
+}
+
+fn verified_copy(src: str, dest: str, digest: str) needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let input=std.sys.Fs.open(src,.ReadNonBlockNoFollow)?
+    defer close_file(move input)
+    let output=std.sys.Fs.open(dest,.ReadWriteCreateNew)?
+    defer close_file(move output)
+    let length=std.sys.Fs.size(input)?
+    let buf=std.bytes.Bytes.with_capacity(262144)
+    let pos=0u64
+    while pos<length {
+        buf.clear()
+        let n=std.sys.Fs.read_at(input,pos,std.num.min(262144,length-pos),mut buf)?
+        if n==0 { fail std.sys.io(.UnexpectedEof,src) }
+        std.sys.Fs.write_all(output,buf.view_of())?
+        pos+=n
+    }
+    std.sys.Fs.sync(output,.Stable)?
+    if stored_hash(dest)?!=digest { fail std.sys.io(.Invalid,dest) }
+}
+
+// Reclaim only offline, after marking the working tree and every retained
+// log entry (including the uncommitted suffix). A failed scan deletes nothing.
+fn mark_blob(path: str, mut keep: Set<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let resolved=generation_path(path)?
+    if resolved==path {
+        if std.sys.Fs.stat(path)?.len<16384 { fail std.sys.io(.Invalid,path) }
+        return
+    }
+    let digest=leaf(resolved)
+    if keep.insert(digest.clone()) && stored_hash(resolved)?!=digest { fail std.sys.io(.Invalid,path) }
+}
+
+fn reclaim_cold(ha: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let hot=root()
+    if ha && hot!="/data" { fail std.sys.io(.Invalid,"mount stopped voter at /data") }
+    let base=if ha { "/data/.work" } else { hot.clone() }
+    let cold=std.sys.Env.var("KOOLER_COLD_DIR") ?? fail std.sys.io(.Invalid,"missing cold volume")
+    let owner=std.sys.Fs.open("$hot/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move owner)
+    std.sys.Fs.lock(owner,.ExclusiveNonBlocking)?
+    let local=std.sys.Fs.open("$base/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move local)
+    if ha { std.sys.Fs.lock(local,.ExclusiveNonBlocking)? }
+    check_volumes()?
+    let guard=std.sys.Fs.open("$cold/.tier-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move guard)
+    std.sys.Fs.lock(guard,.ExclusiveNonBlocking)?
+    let lock=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    check_store_key(base,false)?
+    if !std.sys.Fs.exists("$base/.catalog.sqlite")? { fail std.sys.io(.Invalid,"missing catalog") }
+    let db=catalog_db(base)?
+    provide { CatalogDB(move db,0,.None) } { let _=audit_catalog(base)? }
+    let keep=Set.new<str>()
+    for dir in std.sys.Fs.list(base)? {
+        if dir.kind!=.Dir || !valid_bucket(dir.name) { continue }
+        let folder="$base/${dir.name}"
+        for entry in std.sys.Fs.list(folder)? {
+            let path="$folder/${entry.name}"
+            if entry.name.ends_with(".obj") { mark_blob(path,mut keep)? }
+            if entry.name.starts_with("history-") {
+                for item in std.sys.Fs.list(path)? {
+                    if item.name.ends_with(".ver") { mark_blob("$path/${item.name}",mut keep)? }
+                }
+            }
+        }
+    }
+    if ha {
+        let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+        if state.commit==0 || state.last<state.commit || resume_index(state)?!=state.commit {
+            fail std.sys.io(.Invalid,"incomplete replay")
+        }
+        for index in std.num.max(1,state.base)..state.last+1 {
+            let dir=log_dir(state,index)
+            let entry=log_entry(state,index)?
+            for i in 0..entry.files.len() {
+                let file=entry.files[i]
+                if !file.removed && (file.name.ends_with(".obj") || file.name.ends_with(".ver")) {
+                    mark_blob("$dir/$i",mut keep)?
+                }
+            }
+        }
+    }
+    let removed=0u64
+    let dir="$cold/generations"
+    check_volumes()?
+    for item in std.sys.Fs.list(dir)? {
+        if item.kind==.File && valid_seed(item.name) && !keep.contains(item.name) {
+            std.sys.Fs.remove("$dir/${item.name}")?
+            removed+=1
+        }
+    }
+    sync_dir(dir)?
+    std.sys.Stdio.write_out("Reclaimed $removed cold generations\n")?
+}

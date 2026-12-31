@@ -1,7 +1,7 @@
 # Kooler on Kubernetes
 
 Each release creates an internal S3 Service and a StatefulSet with one permanent
-claim per pod. `mode: single` runs one server. `mode: ha` runs exactly three
+claim per pod by default. `mode: single` runs one server. `mode: ha` runs exactly three
 Raft voters. Never manually scale the StatefulSet or switch modes on an existing
 claim. Use a fresh release and migrate through the S3 API.
 
@@ -29,7 +29,7 @@ for the SQLite WAL.
 ## Install
 
 The [Helm repository](https://kool-dev.github.io/kooler/) publishes each chart
-with its matching image. Version 0.12.0 supports Linux amd64 and arm64.
+with its matching image. Version 0.13.0 supports Linux amd64 and arm64.
 To use the profiles and commands below
 without cloning the repository, download the chart into an empty directory:
 
@@ -38,22 +38,22 @@ helm repo add kooler https://kool-dev.github.io/kooler/
 helm repo update kooler
 helm search repo kooler/kooler --versions
 mkdir -p deploy
-helm pull kooler/kooler --version 0.12.0 --untar --untardir deploy
+helm pull kooler/kooler --version 0.13.0 --untar --untardir deploy
 ```
 
-For a standalone install you can also use `kooler/kooler --version 0.12.0`
+For a standalone install you can also use `kooler/kooler --version 0.13.0`
 directly in place of `deploy/kooler`. The repository package defaults to
 the versioned GHCR image. The source checkout defaults to `kooler:local`
 for kind development.
 
-Use the public `ghcr.io/kool-dev/kooler:0.12.0` image.
+Use the public `ghcr.io/kool-dev/kooler:0.13.0` image.
 To run a local build, run `make image` and publish `kooler:local` to a
 registry the cluster can reach. Create the namespace and provision a Secret named
 `kooler-credentials` with `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` using
 your secret manager. Keep credentials out of Helm values. For a private
 registry, supply `imagePullSecrets` as a list of `{name: ...}` entries.
 
-For example, set `IMAGE=ghcr.io/kool-dev/kooler:0.12.0`
+For example, set `IMAGE=ghcr.io/kool-dev/kooler:0.13.0`
 or pin the digest returned by the registry. For private images, create a
 `ghcr` image pull Secret in `storage` with a read-only package token and add
 `--set-string 'imagePullSecrets[0].name=ghcr'` to the installation command.
@@ -105,6 +105,44 @@ contains one entry per local key, named `<sha256-of-arn>.key`, with
 and sets `KOOLER_KMS_KEY_DIR`. Upgrade every voter and confirm the new
 files are mounted before using an ARN. Keep old entries for retained
 versions and backups. Supply both Secrets when restoring a cluster.
+
+## Optional cold volume per pod (main)
+
+For a fresh install with the chart and image from `main`, add these values
+to the chosen profile. Adjust the size and StorageClass for your cluster:
+
+```yaml
+storage: 1Ti
+storageClass: ssd
+coldStorage: 8Ti
+coldStorageClass: archive
+```
+
+`coldStorage` defaults to `""` (disabled). A size adds a separate writable
+PVC at `/cold` alongside `/data`. The chart sets `KOOLER_COLD_DIR=/cold`
+on the server, each voter and any maintenance or replication sidecars.
+Leave this variable out of the credentials Secret. `storage` and
+`storageClass` still configure `/data`. An empty `coldStorageClass` inherits
+`storageClass`, or uses the cluster default if both are empty. Both classes
+must support the profile's access mode and attach to the same node.
+
+Standalone gets two claims. HA gets six: each voter has its own pair,
+for example `data-storage-0` and `cold-storage-0`. Never share a cold
+claim across pods or use it for `/backup`. Enable standalone `maintenance`
+to move eligible versions. HA requires a [placement pass on one stopped
+voter at a time](https://kool-dev.github.io/kooler/operations/#local-storage-tiers).
+Size each HA data volume for the full store, including recovery.
+
+**Migration and rollback:** Kubernetes makes StatefulSet claim templates
+immutable. To add or remove the cold volume, use a new Helm release with
+fresh claims and, for HA, a new peer Secret. Verify an independent backup,
+pause writes and migrate through S3. Check object digests, required versions,
+archive restores and bucket settings before switching traffic. Keep the
+original release and claims intact. Before new writes, you can switch back
+to the original release. After new writes, pause clients and reconcile
+changes first. Avoid `helm rollback` across layouts or downgrading to an
+image that cannot read the cold data. Back up and recover both claims
+together for each ordinal.
 
 ## Three-voter HA
 
@@ -197,7 +235,7 @@ the highest locally known committed index. Compare voters after writes settle.
 The command reads local disk; it does not establish quorum.
 
 **Capacity and limitations:** Use a filesystem with durable flushes, hard
-links and atomic rename. Each PVC holds a full copy. The leader pins immutable
+links and atomic rename. Each voter holds a full copy. The leader pins immutable
 payload files with hard links and copies mutable control files. Allow space
 for staged transfers, overwritten generations retained until compaction and
 incoming checkpoints. Election recovery rebuilds the working tree and SQLite
@@ -432,9 +470,9 @@ disable `podDisruptionBudget`, drain, confirm the replacement is Ready, then
 restore the budget. Rolling updates still interrupt service. A startup probe
 allows 30 minutes for catalog recovery. Readiness checks local storage.
 
-Helm uninstall retains the PVC (`data-storage-0` for release `storage`).
+Helm uninstall retains the PVCs (`data-storage-0` and, if enabled, `cold-storage-0` for release `storage`).
 Reinstall with the same release, namespace and claim configuration to reuse
-it. Changing storage class or access mode requires a migration to a new
+them. Changing storage class or access mode requires a migration to a new
 claim; take and verify an independent backup first. Retention and replication
 do not protect against accidental deletion of data inside the volume.
 
@@ -455,5 +493,8 @@ HTTP 503 and verifies every acknowledged version after the network heals.
 `make chart-test` requires Helm, kubeconform and uv. `make kubernetes-test`
 also requires Docker, kind, kubectl and the build toolchain. It creates a
 temporary single-node cluster, writes two object versions, replaces the pod,
-reads both versions, checks claim retention after uninstall and deletes the
-cluster. It does not simulate CSI node fencing.
+reads both versions, checks retention of both claims after uninstall and
+deletes the cluster. On `main`, with `kooler:local` already built, run
+`uv run --with boto3 python tests/kubernetes_test.py --ha` to check six
+claims on three workers. These tests cover provisioning and pod replacement.
+They do not exercise cold eviction or CSI node fencing.

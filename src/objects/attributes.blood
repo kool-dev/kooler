@@ -27,7 +27,7 @@ fn index_bytes(fd: std.os.Fd, meta: Metadata) -> std.bytes.Bytes
 fn preserve_index(path: str, dest: std.os.Fd, mut writer: PayloadWriter, meta: Metadata)
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     if meta.index_size==0 { return }
-    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(generation_path(path)?, .ReadNonBlockNoFollow)?
     defer close_file(move fd)
     let buf = index_bytes(fd,meta)?
     write_payload(dest,mut writer,buf.view_of())?
@@ -35,7 +35,7 @@ fn preserve_index(path: str, dest: std.os.Fd, mut writer: PayloadWriter, meta: M
 
 fn object_parts(path: str, meta: Metadata) -> Vec<ObjectPart>
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed } {
-    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    let fd = std.sys.Fs.open(generation_path(path)?, .ReadNonBlockNoFollow)?
     defer close_file(move fd)
     let buf = index_bytes(fd,meta)?
     let text = std.text.from_utf8_slice(buf.view_of())?

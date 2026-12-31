@@ -33,7 +33,7 @@ fn annotation_name(name: str) -> bool {
 fn annotation_meta(folder: str, file: str) -> Metadata needs { std.sys.Env, Native, std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let path="$folder/$file"
-    let meta=metadata(path)?
+    let meta=metadata(path,false)?
     if meta.media!="application/x-kooler-annotation" || meta.acl_id!=leaf(folder) ||
         !annotation_name(meta.key) || std.enc.hex_32(std.crypto.sha256(meta.key))!=file ||
         meta.size==0 || meta.size>1048576 || meta.index_size!=0 || meta.deleted ||

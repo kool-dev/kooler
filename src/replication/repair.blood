@@ -26,14 +26,14 @@ fn recover_from(peer: Peer, bucket: str, expected: Metadata, stage: str, path: s
     true
 }
 
-fn compare_inventory(base: str, peers: Vec<Peer>) -> u64
+fn compare_inventory(base: str, peers: Vec<Peer>, live: bool = true) -> u64
     needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.json.Bad } {
     let db=try { bsqlite.Database.open("$base/.catalog.sqlite")? } catch { e=>fail catalog_error(e) }
     db.set_busy_timeout(std.time.seconds(30))
-    provide { CatalogDB(move db,0,.None) } { inspect_inventory(base,peers)? }
+    provide { CatalogDB(move db,0,.None) } { inspect_inventory(base,peers,live)? }
 }
 
-fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
+fn inspect_inventory(base: str, peers: Vec<Peer>, live: bool = true) -> u64
     needs { std.sys.Env, Native, Catalog, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns } fails { std.sys.IoError, std.json.Bad } {
     Catalog.batch("BEGIN")?
     let check=Catalog.query("PRAGMA integrity_check")?
@@ -60,7 +60,7 @@ fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
         let .Some(expected)=next_meta(mut page,bucket,"")? else { continue }
         let path = object_path("$base/$bucket", expected.key)
         count += 1
-        let local: Option<Metadata> = try metadata(path)
+        let local: Option<Metadata> = try metadata(path,live)
         if local is .Some(meta) {
             if meta.key != expected.key || meta.version != expected.version || meta.sha256 != expected.sha256 ||
                 meta.deleted || meta.size != expected.size || meta.etag != expected.etag || meta.kms_arn!=expected.kms_arn {
@@ -68,7 +68,7 @@ fn inspect_inventory(base: str, peers: Vec<Peer>) -> u64
                 // Never overwrite it based on an ambiguous inventory.
                 fail std.sys.io(.Invalid, "catalog generation mismatch: $path")
             }
-            if peers.is_empty() || (try verify_payload(path, meta)).is_ok() { continue }
+            if peers.is_empty() || (try verify_payload(path, meta, live)).is_ok() { continue }
         }
         let ok = for peer in peers {
             if recover_from(peer, bucket, expected, stage, path) ?? false {
