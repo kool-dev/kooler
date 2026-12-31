@@ -5,6 +5,36 @@ from **551 to 504 ms** in four interleaved trials per build. Three of the
 four pairs improved. Throughput rose from 8.13 to 8.60 MiB/s. The global
 write lock remains the largest source of request delay.
 
+## Leader assembly before publication
+
+On `main`, median lock time for a 128 MiB multipart completion fell
+from 1,003 to 318 ms. A second client completed a median of 49 HEAD
+requests during the operation, up from one. The completing client waited
+about 26 ms longer. Each build sent 34,116 file and recipe bytes across
+both followers per completion.
+
+| Build | Total ms | Before lock: assembly and sync ms | Lock held ms | Slowest HEAD ms | Peak anon MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `9894190` | 1,009 | 0 | 1,003 | 1,027 | 32.80 |
+| `main` | 1,035 | 716 | 318 | 336 | 33.17 |
+
+The [raw runs](assembly-ha.jsonl) used the 128 MiB chunk-mode command
+below with `KOOLER_BENCH_IMAGE` set to `kooler:ha-9894190`, `kooler:local`,
+`kooler:local` and `kooler:ha-9894190` in order. All four clusters
+converged at commit 36. Values are medians of six trials per build on
+one Linux Docker host. The completion timer excludes eight 16 MiB part
+uploads. The old build assembled under the lock. The new timing before
+the lock includes assembly admission, selection, sync and tail hashing.
+The longest new lock interval was 619 ms, below the shortest baseline
+interval of 944 ms. The HEAD figures describe individual stalls.
+
+The [encrypted recovery test](../tests/chunk_recovery.py) held a shared
+lock and observed a private assembly grow while the upload remained
+available. In separate encrypted races with both transfer modes, replacing
+a selected part returned `InvalidPart`, aborting returned `NoSuchUpload`
+and a competing write defeated `If-None-Match: *`. An identical completion
+retry returned the same ETag and the downloaded bytes matched.
+
 ## Streaming during upload
 
 With `KOOLER_HA_CHUNKS=1`, `main` sent 124 MiB per follower before

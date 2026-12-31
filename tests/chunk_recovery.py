@@ -1,5 +1,6 @@
 """Interrupt encrypted Raft transfers on isolated local Docker volumes."""
 
+import fcntl
 import hashlib
 import http.client
 import json
@@ -46,7 +47,7 @@ def corrupt_chunk(path):
         stream.write(bytes([byte ^ 1]))
 
 
-def complete(client, followers):
+def complete(client, followers, work):
     item = {"Bucket": BUCKET, "Key": "assembled"}
     upload = dict(
         **item,
@@ -72,7 +73,25 @@ def complete(client, followers):
         )
     before = [len(log(node)) for node in followers]
     request = dict(**upload, MultipartUpload={"Parts": parts})
-    done = client.complete_multipart_upload(**request)
+    # A shared reader prevents publication. The leader must still finish
+    # building the private object, without consuming the upload.
+    with ThreadPoolExecutor(1) as pool:
+        with (work / ".lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            future = pool.submit(client.complete_multipart_upload, **request)
+            size = sum(map(len, blocks))
+            wait_for(
+                lambda: (
+                    future.done()
+                    or any(
+                        p.stat().st_size >= size
+                        for p in (work / ".staging").glob("*.partial")
+                    )
+                )
+            )
+            assert not future.done()
+            assert (work / BUCKET / f"upload-{upload['UploadId']}" / "info").exists()
+        done = future.result(timeout=30)
     sent = 0
     for node, start in zip(followers, before, strict=True):
         lines = log(node)[start:]
@@ -199,7 +218,7 @@ def main(root):
         assert clients[other].get_object(**item)["Body"].read() == body
         print("Rejected overwrite left the committed generation intact")
         upload, blocks, parts, tag = complete(
-            clients[leader], [nodes[lag], nodes[other]]
+            clients[leader], [nodes[lag], nodes[other]], volumes[leader] / ".work"
         )
         note = dict(**item, AnnotationName="review")
         text = "checkpoint: проверено".encode()

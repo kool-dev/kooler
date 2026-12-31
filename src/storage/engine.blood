@@ -42,6 +42,7 @@ struct Transfer {
     accessed: Option<Metadata> = .None
     express: bool = false
     tail: UploadTail = UploadTail {}
+    prepared: Option<PreparedCompletion> = .None
     assembly: str = ""
     notify: bool = false
     event_id: str = ""

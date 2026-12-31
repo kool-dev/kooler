@@ -476,7 +476,23 @@ mixed deployments and on a staging miss for a new write, the coordinator
 can still stream files directly. This also applies to extra large files
 in a new entry.
 
-For [multipart completion](src/cluster/part_reuse.blood), the leader sends
+On `main`, the HA leader can [assemble a multipart object](src/objects/multipart.blood)
+before taking the publication lock. This applies in both transfer modes
+when the selected parts total at least 4 MiB and each has a SHA-256
+digest. A separate lock allows one private assembly at a time. The worker
+opens one part at a time, verifies its bytes against the selected digest,
+appends the part index and syncs the staging file. With chunk transfers
+enabled it also hashes the immutable tail. Other workers can still read,
+write, replace parts or abort the upload.
+
+Under the publication lock, the leader confirms quorum and checks
+permissions, destination conditions and the current upload again. It
+compares the ordered part numbers, sizes, ETags, checksums and SHA-256
+digests with the prepared selection before publishing. A replaced part
+cannot silently substitute different bytes. If preparation failed, the
+normal locked path checks the current state and can rebuild the file.
+
+For [multipart completion with chunk transfers](src/cluster/part_reuse.blood), the leader sends
 the stored header, upload directory, ordered part numbers and SHA-256
 digests. Each follower opens its own immutable parts, regenerates the
 part index, and verifies both the index and the full stored manifest.
@@ -485,8 +501,8 @@ parts also undergo a plaintext digest check during re-encryption.
 It can use recent committed log entries while local replay catches up.
 The result is a complete independent file, so deleting upload parts
 cannot invalidate a completed object. The publication lock still covers
-assembly and transfer. The [roadmap](ROADMAP.md#large-object-replication-proposal)
-tracks the remaining work to shorten this lock.
+the final header, follower assembly or transfer and Raft commit. See the
+[128 MiB measurements](benchmarks/ha-writes.md#leader-assembly-before-publication).
 
 On `main`, a candidate asks the voter that granted its pre-vote for the
 first binding vote. This avoids a second wait on a paused leader while the

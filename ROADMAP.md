@@ -24,7 +24,8 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** reduce multipart assembly lock time and cold recovery memory against the v0.12 targets.
+**Next:** reduce cold recovery memory and measure the remaining time spent
+on follower assembly and Raft publication against the v0.12 targets.
 Investigate the high GET p95 through Docker's published port.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
 when three independent persistent volumes are available.
@@ -766,7 +767,14 @@ can stage a large file and reuse multipart data on each voter.
   fell about 23% for both PUT and completion.
 - [x] Remove redundant plaintext part hashing on followers. [Median completion](benchmarks/ha-writes.md#multipart-verification)
   fell from 1,055 to 1,004 ms. A damaged part failed manifest verification.
-- [ ] Reduce multipart lock time and total write latency. Move remaining
+- [x] Move large HA multipart assembly on the leader before publication.
+  In [six trials per build](benchmarks/ha-writes.md#leader-assembly-before-publication),
+  median lock time fell from 1,003 to 318 ms and total completion time
+  rose from 1,009 to 1,035 ms. Encrypted races covered replacement, abort,
+  destination conditions and retries in both transfer modes. All 115 Blood
+  tests passed in debug and release, along with local S3 conformance and
+  encrypted checkpoint recovery.
+- [ ] Reduce follower assembly time and total write latency. Move remaining
   staging misses, new multi-file writes and election-time transfers off Raft.
 - [ ] Keep referenced chunks through compaction, backup, restore and voter
   replacement. Reclaim abandoned uploads without deleting bytes needed by

@@ -110,6 +110,7 @@ def run(size, trials):
                 sizes = list(map(int, re.findall(r"ha_ms follower bytes=(\d+)", lines)))
                 stages = list(map(int, re.findall(r"ha_ms stage bytes=(\d+)", lines)))
                 early = sum(map(int, re.findall(r"ha_ms stream bytes=(\d+)", lines)))
+                assembled = re.findall(r"ha_ms assembled ms=(\d+)", lines)
                 gaps = list(map(int, re.findall(r"ha_ms contact gap=(\d+)", lines)))
                 phases = re.findall(
                     rf"ha_ms {op} .*?lock=(\d+) check=(\d+) apply=(\d+) publish=(\d+)",
@@ -131,6 +132,9 @@ def run(size, trials):
                             "image": image,
                             "lock_wait_ms": wait,
                             "lock_held_ms": check + apply + publish,
+                            "assembly_before_lock_ms": int(assembled[0])
+                            if assembled
+                            else 0,
                             "publish_ms": publish,
                             "chunks": os.environ.get("KOOLER_HA_CHUNKS") == "1",
                             "op": op,

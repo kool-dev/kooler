@@ -230,11 +230,32 @@ fn list_parts(folder: str, fields: str, q: Map<str, str>) -> http.Response needs
     xml(out)
 }
 
-fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, mut transfer: Transfer, q: Map<str,str>) -> http.Response
-    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+struct SelectedPart {
+    number: u64
+    size: u64
+    sha256: str
+}
+
+struct CompletionParts {
+    parts: Vec<SelectedPart> = []
+    total: u64 = 0
+    index: str = ""
+    etag: str = ""
+    algorithm: str = ""
+    composite_sum: str = ""
+    recipe: str = ""
+}
+
+struct PreparedCompletion {
+    selection: str
+    hash: str
+    checksum: str
+}
+
+fn select_parts(req: http.Request, folder: str, info: Metadata, mut plan: CompletionParts) -> http.Response
+    needs { std.sys.Fs, Native, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let .Some((rows, _)) = (try records(req.body_bytes(), "CompleteMultipartUpload", "Part")).ok()
         else { return error_response(400, "MalformedXML") }
-    let numbers = Vec.new<u64>()
     let digests = std.bytes.Bytes.new()
     let sums = std.bytes.Bytes.new()
     let composite = info.sum_type=="COMPOSITE"
@@ -258,58 +279,129 @@ fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: st
                 (row.get(field) ?? "")!=meta.sum_value) { return error_response(400,"BadDigest") }
         }
         if composite { sums.push_bytes(std.enc.base64_decode_vec(meta.sum_value,.Standard)?) }
-        if numbers.len()+1 < rows.len() && meta.size < 5242880 { small = true }
+        if plan.parts.len()+1 < rows.len() && meta.size < 5242880 { small = true }
         if meta.size > 5497558138880 - total { return error_response(400, "EntityTooLarge") }
         total += meta.size
         digests.push_bytes(std.enc.hex_decode_vec(digest)?)
-        numbers.push(n)
+        if !plan.index.is_empty() { plan.index.push("\n") }
+        plan.index.push("${meta.size}:${meta.sum_algorithm}:${meta.sum_value}:$digest")
+        plan.recipe.push("\n$n:${meta.sha256}")
+        plan.parts.push(SelectedPart { number:n,size:meta.size,sha256:meta.sha256.clone() })
         last = n
     }
     if small { return error_response(400, "EntityTooSmall") }
-    let body = new_stage(transfer.stage)?
-    defer close_file(move body)
-    let writer=PayloadWriter {}
-    defer clear_pending(mut writer)
-    let whole = PayloadHash { algorithm:if composite { "" } else { algorithm.clone() } }
-    let index = ""
-    let reuse=cluster_member() && total>=4194304 && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1")
-    let recipe=if reuse { "$bucket/${leaf(folder)}" } else { "" }
-    for n in numbers {
-        let path = "$folder/$n"
-        let part = metadata(path)?
-        let length = std.sys.Fs.stat(path)?.len - overhead(part)
-        if length < part.size { return error_response(500, "InternalError") }
-        append_hashed(path,body,mut writer,length-part.size,part.size,part.sha256,mut whole)?
-        if reuse { recipe.push("\n$n:${part.sha256}") }
-        if !index.is_empty() { index.push("\n") }
-        index.push("${part.size}:${part.sum_algorithm}:${part.sum_value}:${part.etag.replace("\"","")}")
-    }
-    write_payload(body,mut writer,index)?
-    emit_record(body,mut writer)?
-    let (hash,full) = finish_hash(move whole)
-    let sum = full.clone()
+    plan.total=total
+    plan.algorithm=algorithm.clone()
     if composite {
         let combined = PayloadHash { algorithm:algorithm.clone() }
         hash_block(mut combined,sums.view_of())
         let (_,digest) = finish_hash(move combined)
-        sum = "$digest-${numbers.len()}"
+        plan.composite_sum = "$digest-${plan.parts.len()}"
     }
-    let etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${numbers.len()}\""
-    let meta = Metadata { key: info.key.clone(), size: total, etag: etag.clone(), media: info.media.clone(),
+    plan.etag = "\"${std.enc.hex_str(std.crypto.md5(digests.view_of()))}-${plan.parts.len()}\""
+    http.Response.empty(200)
+}
+
+// The recipe binds ordered part numbers and plaintext digests. The index
+// binds sizes, ETags and checksums. Compare both again under publication.
+fn selection_id(folder: str, plan: CompletionParts) -> str {
+    let hash=std.crypto.Sha256.new()
+    hash.update("$folder:${plan.algorithm}:${plan.composite_sum}:${plan.index.len()}:")
+    hash.update(plan.index)
+    hash.update(plan.recipe)
+    std.enc.hex_32(hash.finish())
+}
+
+fn assemble_parts(stage: str, folder: str, plan: CompletionParts) -> PreparedCompletion
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let body = new_stage(stage)?
+    defer close_file(move body)
+    let writer=PayloadWriter {}
+    defer clear_pending(mut writer)
+    let whole = PayloadHash { algorithm:if plan.composite_sum.is_empty() { plan.algorithm.clone() } else { "" } }
+    for selected in plan.parts {
+        let path = "$folder/${selected.number}"
+        let input=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+        defer close_file(move input)
+        let (part,offset)=object_layout(input,path)?
+        if part.size!=selected.size || part.sha256!=selected.sha256 { fail std.sys.io(.Invalid,path) }
+        append_pinned(input,path,body,mut writer,offset,part.size,selected.sha256,mut whole,true)?
+    }
+    write_payload(body,mut writer,plan.index)?
+    emit_record(body,mut writer)?
+    let (hash,full) = finish_hash(move whole)
+    PreparedCompletion { selection:selection_id(folder,plan),hash,checksum:full }
+}
+
+fn completion_condition(req: http.Request, live: bool, etag: str) -> Option<http.Response> {
+    if req.header("if-match") is .Some(expected) {
+        if !live { return .Some(error_response(404,"NoSuchKey")) }
+        if !etag_matches(expected,etag) { return .Some(error_response(412,"PreconditionFailed")) }
+    }
+    if req.header("if-none-match") is .Some(excluded) {
+        if live && etag_matches(excluded,etag) { return .Some(error_response(412,"PreconditionFailed")) }
+    }
+    .None
+}
+
+// A speculative read may race a replacement or an abort. It never decides
+// the S3 result: dispatch repeats authorization, conditions and part selection
+// under the publication lock. Keep the locked path for short and legacy parts.
+fn prepare_completion(req: http.Request, bucket: str, key: str, q: Map<str,str>, mut transfer: Transfer)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let dir="${root()}/$bucket"
+    let folder="$dir/upload-${q.get("uploadId") ?? ""}"
+    if !std.sys.Fs.exists("$folder/info")? || std.sys.Fs.exists("${root()}/.fenced")? { return }
+    let info=metadata("$folder/info")?
+    if info.key!=key { return }
+    if req.header("if-match").is_some() || req.header("if-none-match").is_some() {
+        let path=object_path(dir,key)
+        if std.sys.Fs.exists(path)? {
+            let current=metadata(path)?
+            if completion_condition(req,!current.deleted,current.etag).is_some() { return }
+        } else if completion_condition(req,false,"").is_some() { return }
+    }
+    let plan=CompletionParts {}
+    if select_parts(req,folder,info,mut plan)?.status!=200 || plan.total<4194304 { return }
+    for part in plan.parts { if !valid_seed(part.sha256) { return } }
+    let prepared=assemble_parts(transfer.stage,folder,plan)?
+    let fd=std.sys.Fs.open(transfer.stage,.ReadWriteNoFollow)?
+    defer close_file(move fd)
+    std.sys.Fs.sync(fd,.Stable)?
+    if std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1") { transfer.tail=prepare_tail(fd)? }
+    transfer.prepared=.Some(move prepared)
+}
+
+fn complete(req: http.Request, dir: str, folder: str, info: Metadata, bucket: str, mut transfer: Transfer, q: Map<str,str>) -> http.Response
+    needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Stdio, Native, std.sys.Random, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let plan=CompletionParts {}
+    let checked=select_parts(req,folder,info,mut plan)?
+    if checked.status!=200 { return checked }
+    let assembled=if transfer.prepared is .Some(saved) {
+        if saved.selection!=selection_id(folder,plan) { return error_response(400,"InvalidPart") }
+        saved.clone()
+    } else { assemble_parts(transfer.stage,folder,plan)? }
+    let composite = info.sum_type=="COMPOSITE"
+    let last=if plan.parts.is_empty() { 0u64 } else { plan.parts[plan.parts.len()-1].number }
+    let meta = Metadata { key: info.key.clone(), size: plan.total, etag: plan.etag.clone(), media: info.media.clone(),
         public_read:info.public_read, completion: std.enc.hex_32(std.crypto.sha256("${leaf(folder)}:${transfer.sha256}")),
         // Strictly increasing numbers ending at the count are consecutive.
         // Keep the cleanup identity even for sparse uploads. GetPart only
         // matches a bare ID because its index requires consecutive numbers.
-        upload_id:if last==numbers.len() { q.get("uploadId") ?? "" } else { leaf(folder) },
-        index_size:index.len(), index_sha256:std.enc.hex_32(std.crypto.sha256(index)),
+        upload_id:if last==plan.parts.len() { q.get("uploadId") ?? "" } else { leaf(folder) },
+        index_size:plan.index.len(), index_sha256:std.enc.hex_32(std.crypto.sha256(plan.index)),
         modified: std.time.format_rfc3339(std.sys.Clock.wall()), headers: info.headers.clone(),
         tags: info.tags.clone(), legal: info.legal, until: info.until.clone(), retention:info.retention.clone(),
-        sum_algorithm:algorithm.clone(), sum_value:sum.clone(), sum_type:if composite { "COMPOSITE" } else { "FULL_OBJECT" },
-        sha256: hash.clone() }
+        sum_algorithm:plan.algorithm.clone(), sum_value:if composite { plan.composite_sum.clone() } else { assembled.checksum.clone() },
+        sum_type:if composite { "COMPOSITE" } else { "FULL_OBJECT" }, sha256: assembled.hash.clone() }
     if !valid_completion(req,q,meta) { return error_response(400,"BadDigest") }
     let result = publish(transfer.stage, object_path(dir, info.key), meta,transfer.event_id,"CompleteMultipartUpload")?
     if result.status != 200 { return result }
-    if reuse { transfer.assembly="${meta.index_sha256}\n$recipe" }
+    if cluster_member() && plan.total>=4194304 && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1") {
+        transfer.assembly="${meta.index_sha256}\n$bucket/${leaf(folder)}${plan.recipe}"
+        if transfer.prepared.is_some() { transfer.tail.path=object_path(dir,info.key) }
+    }
     created_notice(mut transfer,"CompleteMultipartUpload",meta,result)
     std.sys.Fs.remove_tree(folder)?
     changed(folder)?
@@ -461,13 +553,7 @@ fn multipart(req: http.Request, dir: str, bucket: str, key: str, q: Map<str, str
             }
             return error_response(404,"NoSuchUpload")
         }
-        if req.header("if-match") is .Some(expected) {
-            if !live { return error_response(404,"NoSuchKey") }
-            if !etag_matches(expected,etag) { return error_response(412, "PreconditionFailed") }
-        }
-        if req.header("if-none-match") is .Some(excluded) {
-            if live && etag_matches(excluded,etag) { return error_response(412, "PreconditionFailed") }
-        }
+        if move completion_condition(req,live,etag) is .Some(rejected) { return move rejected }
     }
     if req.method()!=.Post && !std.sys.Fs.exists("$folder/info")? { return error_response(404, "NoSuchUpload") }
     let info = metadata("$folder/info")?

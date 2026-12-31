@@ -41,6 +41,14 @@ identifies the completed upload. Use its `VersionId` to read those bytes.
 A plain GET still selects the latest version. Retrying leaves live usage
 unchanged and emits no second completion event.
 
+On `main`, both HA transfer modes can assemble an object of at least
+4 MiB before publication. Allow space on the leader for one private
+assembly alongside the uploaded parts. Other completions can queue on
+`.staging/assembly-lock`. A concurrent abort can return `NoSuchUpload`
+to the completing client. If a part changed and completion returns
+`InvalidPart`, use `ListParts` to check the current ETags and checksums
+before submitting a new selection.
+
 After an unversioned overwrite or permanent removal of the completed
 version, expect `404 NoSuchUpload`. With `KOOLER_WRITE_QUORUM` above one,
 Kooler can only confirm the current version against external mirrors.

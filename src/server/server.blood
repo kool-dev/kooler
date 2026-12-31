@@ -543,6 +543,24 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     // for each request so a paused former leader cannot pin a client's pool.
     keep = head.keep_alive && !last && Native.stopping() == 0 && !ha
     if keep && conn.rx.len() > conn.at { pending.push_bytes(conn.rx.view_range(conn.at, conn.rx.len())) }
+    // Bound scratch space to one assembled HA object. Never acquire this
+    // gate while holding the global lock. Receipt retries bypass it.
+    let upload=if ha && completion { params.get("uploadId") ?? "" } else { "" }
+    let prepare=ha && completion && object_request && !browser_post(req) &&
+        valid_upload_id(upload) && std.sys.Fs.exists("${root()}/$bucket/upload-$upload/info")? &&
+        allowed_request(transfer.access,req,params)
+    let gate: Option<std.os.Fd>=if prepare {
+        let fd=std.sys.Fs.open("${root()}/.staging/assembly-lock",.ReadWriteCreateNoFollow)?
+        errdefer close_file(move fd)
+        std.sys.Fs.lock(fd,.Exclusive)?
+        .Some(move fd)
+    } else { .None }
+    defer { match move gate { .Some(fd)=>close_file(move fd), .None=>() } }
+    if prepare {
+        let staged_body: Option<()>=try prepare_completion(req,bucket,target[bucket.len()+2..target.len()],params,mut transfer)
+        if staged_body.is_none() { discard(stage) }
+        if profile && transfer.prepared.is_some() { std.sys.Stdio.eprintln("ha_ms assembled ms=${millis()-flushed}") }
+    }
     let lock = std.sys.Fs.open("${root()}/.lock", .ReadWriteCreateNoFollow)?
     defer close_file(move lock)
     // Global, bucket, object in that order. Cross-bucket copies and namespace

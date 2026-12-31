@@ -1,5 +1,38 @@
 namespace kooler
 
+test "completion rechecks part content even when a replacement has the same ETag" {
+    provide { std.sys.Host, Native } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db=catalog_db(tmp.path())?
+        provide { CatalogDB(move db,0,.None), std.sys.Env.Empty, std.sys.MemFs } {
+            let id="m${std.text.repeat("a",48)}"
+            let folder="/photos/upload-$id"
+            std.sys.Fs.make_dir_all(folder)?
+            let q=Map.new<str,str>()
+            q.insert("uploadId",id.clone())
+            let info=Metadata { key:"key",size:0,media:"",etag:"",modified:"",headers:Map.new<str,str>() }
+            std.sys.write_text("$folder/info","${std.json.encode(info)}\n")?
+            let etag="900150983cd24fb0d6963f7d28e17f72"
+            let part=info.clone()
+            part.size=3
+            part.etag="\"$etag\""
+            part.sha256=std.enc.hex_32(std.crypto.sha256("abc"))
+            std.sys.write_text("$folder/1","${std.json.encode(part)}\nabc")?
+            let request=bucket_request("POST","uploadId=$id","<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>$etag</ETag></Part></CompleteMultipartUpload>")?
+            let plan=CompletionParts {}
+            assert select_parts(request,folder,info,mut plan)?.status==200
+            let transfer=Transfer { stage:"/stage",prepared:.Some(assemble_parts("/stage",folder,plan)?) }
+            part.sha256=std.enc.hex_32(std.crypto.sha256("xyz"))
+            std.sys.write_text("$folder/1","${std.json.encode(part)}\nxyz")?
+            assert multipart(request,"/photos","photos","key",q,mut transfer)?.status==400
+            assert std.sys.Fs.exists("$folder/1")? && !std.sys.Fs.exists(object_path("/photos","key"))?
+            std.sys.Fs.remove_tree(folder)?
+            assert multipart(request,"/photos","photos","key",q,mut transfer)?.status==404
+        }
+    }
+}
+
 test "prefixed upload IDs resolve hits and misses without opening unrelated history" {
     provide { std.sys.MemFs, std.sys.Env.Empty, Native } {
         let archive=history("/photos","item")
