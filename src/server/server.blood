@@ -614,11 +614,16 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     defer close_file(move key_lock)
     std.sys.Fs.lock(key_lock, if head.method == .Get || head_only { .Shared } else { .Exclusive })?
     let journal = "/data/.work/.changes"
+    // A journal left behind fences every later request. If any step from
+    // creating it to removing it fails, step down so a leader rebuilds.
+    let journaled = false
+    errdefer { if journaled { let _ = barrier("abort") } }
     if ha {
         if std.sys.Fs.exists(journal)? || !barrier("check") {
             return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
         }
         if cluster_write {
+            journaled = true
             begin_publication(journal)?
         }
     }
@@ -651,10 +656,12 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         // rejection. Returning 503 would prompt clients to retry it.
         let unsupported=reply.status==501 && transfer.notices.is_empty() && std.sys.Fs.stat(journal)?.len==0
         if !unsupported && (reply.status>=500 || (!replay && !publish_changes(transfer.assembly,transfer.tail))) {
+            journaled = false
             let _ = barrier("abort")
             return send_reply(peer,error_response(503,"ServiceUnavailable"),head_only)?
         }
         std.sys.Fs.remove(journal)?
+        journaled = false
         if profile && replay { std.sys.Stdio.eprintln("ha_us replay") }
     }
     audit_request(req, bucket, target, ctx.access, reply.status, transfer.size, transfer.length)

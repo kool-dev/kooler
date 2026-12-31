@@ -201,11 +201,9 @@ fn deliver_record(event: LogEvent, dest: LogDestination, line: str, stage: str, 
     let meta = Metadata { key, size:line.len(), media:media.clone(), headers:Map.new<str,str>(),
         modified:event.stamp.clone(), sha256:std.enc.hex_32(std.crypto.sha256(line)), etag:"\"${std.enc.hex_str(std.crypto.md5(line))}\"" }
     let journal = "/data/.work/.changes"
-    if cluster {
-        if std.sys.Fs.exists(journal)? { return false }
-        begin_publication(journal)?
-    }
+    if cluster && std.sys.Fs.exists(journal)? { return false }
     errdefer { if cluster { let _ = barrier("abort") } }
+    if cluster { begin_publication(journal)? }
     let result = publish(stage,path,meta)?
     if result.status==200 && !pending.is_empty() { acknowledge_event(pending)? }
     if cluster {

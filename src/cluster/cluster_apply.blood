@@ -58,6 +58,7 @@ test "restart requires a clean working tree bound to this committed log prefix" 
 
 // A writer holds the publication lock until the coordinator has saved
 // the new prefix. Make the dirty flag durable before the first mutation.
+// This can fail after creating the flag. Callers must arm an abort first.
 fn begin_publication(journal: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.write_text(journal,"")?
     sync_dir("/data/.work")?
@@ -124,10 +125,12 @@ fn catch_up(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio,
         let index=std.num.parse_u64(result) ?? 0
         if index==0 || index>voter.disk.commit || index<=voter.applied {
             voter.applied=0
+            voter.failed_builds+=1
             voter.retry_build=millis()+1000
             std.sys.Stdio.eprintln("Kooler: failed to apply committed files; rebuilding local index")
             return false
         }
+        voter.failed_builds=0
         voter.applied=index
     }
     if voter.applied==voter.disk.commit { return voter.applied>0 }

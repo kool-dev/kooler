@@ -19,7 +19,7 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { std.sys.Env, Nati
     if req.id != 3 { return accept_rpc(mut voter,req)? }
     let no = Answer { term:voter.disk.term }
     if req.term != voter.disk.term || voter.leader != voter.id || voter.backend<=0 { return no }
-    if req.op == "abort" { follow(mut voter,voter.disk.term,3)?; return no }
+    if req.op == "abort" { yield_leadership(mut voter)?; return no }
     let start = if voter.profile { millis() } else { 0u64 }
     let chunks=req.op=="publish-chunks"
     let publish=chunks || req.op=="publish"
@@ -46,12 +46,51 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { std.sys.Env, Nati
     Answer { term:voter.disk.term,ok:true,base:voter.disk.base,commit:voter.disk.commit }
 }
 
+// A demoted voter can still vote and receive entries. Give the other two
+// voters several election windows before trying to lead again.
+fn yield_leadership(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, std.sys.Clock }
+    fails { std.sys.IoError } {
+    follow(mut voter,voter.disk.term,3)?
+    voter.campaign_after=millis()+10000
+}
+
+// Check a real allocation, independently of client errors and quota limits.
+// Never block the coordinator on a lock held by a worker awaiting a quorum.
+fn check_publication() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let base="/data/.work"
+    if std.sys.Fs.exists("$base/.changes")? {
+        let gate=std.sys.Fs.open("$base/.lock",.ReadWriteCreateNoFollow)?
+        defer close_file(move gate)
+        if (try std.sys.Fs.lock(gate,.ExclusiveNonBlocking)).is_ok() && std.sys.Fs.exists("$base/.changes")? {
+            fail std.sys.io(.Invalid,"abandoned publication")
+        }
+    }
+}
+
+fn probe_storage() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    check_publication()?
+    let path="/data/.work/.staging/.leader-probe"
+    std.sys.write_text(path,"probe")?
+    std.sys.Fs.remove(path)?
+}
+
+fn heartbeat_pending(now: u64, heartbeat: u64, deadline: u64) -> bool {
+    now<heartbeat && now<deadline
+}
+
+test "failed client checks cannot postpone the quorum deadline" {
+    for now in 1000..2000 { assert heartbeat_pending(now,now+250,2000) }
+    assert !heartbeat_pending(2000,2250,2000)
+    assert !heartbeat_pending(2001,2251,2000)
+    assert !heartbeat_pending(1000,1000,2000)
+}
+
 fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ElectionTransport, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let now = millis()
     if voter.disk.learner { return }
     if voter.leader != voter.id {
-        if now >= voter.deadline { campaign(mut voter)? }
+        if now >= voter.deadline && now>=voter.campaign_after { campaign(mut voter)? }
         if voter.leader != voter.id && catch_up(mut voter)? { compact(mut voter.disk)? }
         return
     }
@@ -60,7 +99,16 @@ fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio
         reset_timer(mut voter)?
         return
     }
-    if now < voter.heartbeat { return }
+    if voter.backend>0 && now>=voter.next_probe {
+        voter.next_probe=now+1000
+        if (try probe_storage()).is_err() { voter.failed_probes+=1 }
+        else { voter.failed_probes=0 }
+        if voter.failed_probes>=3 {
+            std.sys.Stdio.eprintln("Kooler: stepping down after failed storage probes")
+            return yield_leadership(mut voter)?
+        }
+    }
+    if heartbeat_pending(now,voter.heartbeat,voter.deadline) { return }
     if !majority(mut voter)? {
         if voter.leader==voter.id && millis()>=voter.deadline {
             follow(mut voter,voter.disk.term,3)?
@@ -69,11 +117,18 @@ fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio
         return
     }
     if voter.backend == 0 {
-        if !catch_up(mut voter)? { return }
+        if !catch_up(mut voter)? {
+            if voter.failed_builds>=3 {
+                std.sys.Stdio.eprintln("Kooler: stepping down after failed catalog rebuilds")
+                yield_leadership(mut voter)?
+            }
+            return
+        }
         clear_transfer()?
         // A former writer must validate the on-disk prefix under the owner lock.
         voter.applied = 0
         voter.backend = cluster_child("member","/data/.work",voter.disk.term)
+        voter.next_probe=millis()+1000
         if voter.backend<=0 { fail std.sys.io(.Invalid,"storage process") }
         std.sys.write_text("/data/.raft/route","127.0.0.1")?
         std.sys.Stdio.eprintln("Kooler: leader ${voter.disk.member} term ${voter.disk.term} commit ${voter.disk.commit}")

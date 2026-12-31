@@ -411,6 +411,9 @@ On `main`, if neither caught-up follower returns a term during a parallel
 heartbeat round lasting at least 600 ms, the leader can send one fresh
 pair of heartbeats. It does so only when more than 600 ms remain before
 its election deadline. The leader still needs a current-term majority.
+On `main`, an expired election deadline forces a quorum check even when
+client traffic keeps rescheduling the next heartbeat. If the check fails,
+the leader steps down.
 This retry never resends an append, snapshot or client write. A sustained
 outage can take an extra peer timeout to surface as a `503`.
 
@@ -558,6 +561,14 @@ and catalog are clean, it replays only the missing commits. Before changing
 the files, a follower clears its saved position and a leader records a
 pending write. This lets Kooler detect a crash between installing a file
 and updating its SQLite row.
+
+On `main`, a leader steps down if it can't create, sync or remove that
+pending-write record. The request returns `503`, and the voters elect a
+leader that rebuilds or replays its working files before serving. If only
+the removal failed, the write may already have committed. If the abort
+message fails, the coordinator can detect a leftover journal by acquiring
+the publication lock without waiting. Three failed probes or three failed
+rebuilds trigger a ten-second pause in campaigning on the affected voter.
 
 An interrupted update, missing catalog, invalid position or gap in the log
 forces a rebuild from the committed checkpoint and log. Allow minutes for

@@ -15,6 +15,10 @@ struct Voter {
     builder: i32 = 0
     applied: u64 = 0
     retry_build: u64 = 0
+    failed_builds: u64 = 0
+    failed_probes: u64 = 0
+    next_probe: u64 = 0
+    campaign_after: u64 = 0
     next_replay: u64 = 0
     profile: bool = false
     offload: bool = false
@@ -498,6 +502,10 @@ fn campaign(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.S
         if reply.term > voter.disk.term { follow(mut voter,reply.term,3)?; return }
         if !reply.ok || reply.term!=voter.disk.term { continue }
         voter.leader = voter.id
+        voter.failed_probes=0
+        voter.failed_builds=0
+        voter.next_probe=millis()+1000
+        voter.heartbeat=0
         voter.retry = [0,0,0]
         voter.next = Vec.filled<u64>(3,voter.disk.last+1)
         // Commit a current-term entry before activating the S3 engine.

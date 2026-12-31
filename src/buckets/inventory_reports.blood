@@ -153,11 +153,9 @@ fn commit_inventory(scan: InventoryScan, stage: str)
     }
     let cluster=cluster_member()
     let journal="$base/.changes"
-    if cluster {
-        if std.sys.Fs.exists(journal)? || !barrier("check") { fail std.sys.io(.Invalid,"inventory quorum") }
-        begin_publication(journal)?
-    }
+    if cluster && (std.sys.Fs.exists(journal)? || !barrier("check")) { fail std.sys.io(.Invalid,"inventory quorum") }
     errdefer { if cluster { let _=barrier("abort") } }
+    if cluster { begin_publication(journal)? }
     for i in 0..scan.files.len() {
         let file=scan.files[i]
         if publish("$stage/$i",object_path(target,file.key),file)?.status!=200 { fail std.sys.io(.Invalid,"inventory delivery") }

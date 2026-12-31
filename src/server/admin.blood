@@ -159,7 +159,9 @@ fn admin(req: http.Request, path: str, stage: str) -> http.Response
         }
         let response = http.Response.ok("ready\n")
         if cluster_member() {
-            if !barrier("check") { return http.Response.text(503,"unavailable\n") }
+            if (try check_publication()).is_err() || !barrier("check") {
+                return http.Response.text(503,"unavailable\n")
+            }
             return response.with_header("X-Kooler-Leader",std.sys.Env.var("HOSTNAME") ?? "")
                 .with_header("X-Kooler-Term","${epoch()}")
         }

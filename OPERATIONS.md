@@ -1680,6 +1680,18 @@ free space, filesystem errors and the storage key on that voter. Kooler
 retries from the committed log. Never edit `.work` or `.raft` to advance
 the index manually.
 
+On `main`, a leader steps down after three consecutive failed catalog
+rebuilds or three failed storage probes. Probes attempt a small staging
+write about once a second. A voter that steps down for a storage fault
+waits ten seconds before it can campaign again. It can still accept
+replication and vote. A slow rebuild can run to completion.
+
+If the publication journal cannot be synced or removed, the writer asks
+the leader to step down immediately. Readiness rejects an abandoned
+journal. A failed response can follow a committed write, so check the
+version and checksum before repeating it. If several voters show storage
+errors, restore writable capacity on a majority before restarting pods.
+
 If a voter runs out of space during Raft replication or checkpointing,
 expand the volume or remove unrelated files. Leave Kooler's files intact.
 Restart any stopped voter on its original volume and check that its
