@@ -106,6 +106,14 @@ and sets `KOOLER_KMS_KEY_DIR`. Upgrade every voter and confirm the new
 files are mounted before using an ARN. Keep old entries for retained
 versions and backups. Supply both Secrets when restoring a cluster.
 
+## Check replay before maintenance (main)
+
+For an HA release named `storage`, run
+`kubectl exec storage-0 -- /kooler cluster-recovery`. Pause writes and
+confirm all three voters report `current` at the same commit before
+stopping another pod. If one is unavailable, keep both survivors online
+and [check recovery](https://kool-dev.github.io/kooler/operations/#check-ha-recovery-on-main).
+
 ## Optional cold volume per pod (main)
 
 For a fresh install with the chart and image from `main`, add these values

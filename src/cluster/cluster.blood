@@ -263,6 +263,12 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         if voter.profile && req.id==3 {
             std.sys.Stdio.eprintln("ha_us command setup=${(std.sys.Clock.now()-accepted)/1000}")
         }
+        if req.op=="recovery" {
+            if req.generation==voter.disk.generation {
+                let _=send_message(0,std.json.encode(recovery_sample(voter)))
+            }
+            continue
+        }
         let reply = serve_command(mut voter,req)?
         let _ = send_message(0,std.json.encode(reply))
     }

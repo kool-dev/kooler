@@ -1241,6 +1241,45 @@ writer. Enable `replication` (optional S3 mirror, independent of CSI) or
 `maintenance` to add the respective worker. Keep the service internal and
 terminate TLS upstream.
 
+## Check HA recovery on main
+
+Run `kooler cluster-recovery` inside a running voter. It samples all three
+coordinators over peer TLS and prints a JSON array. Each row gives the member,
+term, local Raft `commit`, validated catalog `prefix` and `status`. A successful
+exit means the command produced a report. Check each row:
+
+- `unavailable`: no matching response. Ignore the zero counters. Check the
+  pod, headless DNS, port 9001, peer certificates, generation and build.
+  Older builds lack this probe. Keep the two survivors running.
+- `learner`: finish the [replacement procedure](deploy/kooler/README.md#replace-one-lost-ha-volume).
+- `applying` or `catching-up`: sample again and compare commits and prefixes.
+  `prefix: 0` means the voter could not validate a restart cursor. This is
+  normal during replay. `no-valid-prefix` can also appear during publication
+  or between rebuild attempts. If it persists, check disk space, mount errors
+  and apply logs. Preserve the claim and let Kooler retry.
+- `current`: the prefix matches the highest commit sampled. Pause writes and
+  repeat until all three agree. Samples are sequential and cannot establish
+  quorum or prove object integrity. Check readiness and read known S3 data.
+
+For a disposable drill, use local Linux Docker with cgroup v2, a filesystem
+supporting file leases, OpenSSL and `uv`. From a `main` checkout:
+
+```sh
+make build
+python3 tools/rootfs.py
+docker build -t kooler:recovery-drill .
+uv run --with boto3 python tests/ha_recovery.py kooler:recovery-drill
+```
+
+The drill interrupts replay and a cold rebuild, writes with a voter down,
+then checks its catalog after restart. It verifies an encrypted backup before
+stopping the group. `restore_rto_s` starts immediately before killing the
+source containers and includes teardown, three fresh volumes, new credentials,
+bootstrap, election, listing, byte checks and a write/read probe. The
+acknowledged `post-cut` key must be absent. Compare this local duration to
+your recovery objective separately from Kubernetes provisioning and traffic
+cutover. For a real outage, follow [restore to a fresh HA release](deploy/kooler/README.md#restore-to-a-fresh-ha-release).
+
 ## Exposure and monitoring
 
 Keep the server on a private network. If terminating TLS at a trusted proxy,

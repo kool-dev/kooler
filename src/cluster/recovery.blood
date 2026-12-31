@@ -1,0 +1,54 @@
+namespace kooler
+
+@derive(std.Json)
+struct RecoverySample {
+    member: str
+    status: str
+    term: u64 = 0
+    commit: u64 = 0
+    prefix: u64 = 0
+}
+
+// A gateway can forward successful reads while its own catalog is rebuilding.
+// Use the restart cursor, never the apply child's exit receipt.
+fn recovery_sample(voter: Voter) -> RecoverySample needs { std.sys.Fs } {
+    let prefix=resume_index(voter.disk) ?? 0
+    let status=if voter.disk.learner { "learner" }
+        else if voter.builder>0 { "applying" }
+        else if prefix==0 { "no-valid-prefix" }
+        else if prefix<voter.disk.commit { "catching-up" }
+        else { "current" }
+    RecoverySample { member:voter.disk.member.clone(),status,term:voter.disk.term,commit:voter.disk.commit,prefix }
+}
+
+fn probe_recovery(host: str, request: str) -> RecoverySample
+    needs { Native, std.sys.Net, std.sys.Dns, std.sys.Clock }
+    fails { std.sys.IoError, std.json.Bad } {
+    let fd=open_channel(host,9001,1,1500)?
+    defer close_channel(move fd,1)
+    if !send_message(1,request) { fail std.sys.io(.Invalid,"recovery probe") }
+    std.json.decode<RecoverySample>(message(1))?
+}
+
+fn cluster_recovery() needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let disk=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
+    if group.is_empty() { fail std.sys.io(.Invalid,"missing KOOLER_GROUP") }
+    let request=std.json.encode(Rpc { op:"recovery",generation:disk.generation.clone(),term:0 })
+    let samples=Vec.new<RecoverySample>()
+    let high=0u64
+    for i in 0..3 {
+        let member="$group-$i"
+        let host=if member==disk.member { "127.0.0.1" } else { "$member.$group-headless" }
+        let missing=RecoverySample { member:member.clone(),status:"unavailable" }
+        let sample=probe_recovery(host,request) ?? missing.clone()
+        if sample.member!=member { samples.push(missing); continue }
+        high=std.num.max(high,sample.commit)
+        samples.push(sample)
+    }
+    for i in 0..samples.len() {
+        if samples[i].status=="current" && samples[i].commit<high { samples[i].status="catching-up" }
+    }
+    std.sys.Stdio.write_out("${std.json.encode(samples)}\n")?
+}

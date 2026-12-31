@@ -87,6 +87,8 @@ def deployment(
     restore_seconds=0,
     settings=None,
     cold=None,
+    bootstrap_empty=False,
+    restore=None,
 ):
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
@@ -131,6 +133,8 @@ def deployment(
                 options += ["-e", f"{key}={value}"]
             if restore_seconds:
                 options += ["-e", f"KOOLER_RESTORE_SECONDS={restore_seconds}"]
+            if volumes and (bootstrap_empty or restore) and any(volumes[i].iterdir()):
+                raise ValueError("Expected a fresh voter volume")
             if volumes and (volumes[i] / ".raft").is_dir():
                 volumes[i].joinpath(".raft/state").write_text(
                     json.dumps(
@@ -147,8 +151,10 @@ def deployment(
                     "KOOLER_SSE_KEY_FILE=/key",
                 ]
             if backup:
-                options += ["-v", f"{backup}:/backup"]
+                options += ["-v", f"{backup}:/backup" + (":ro" if restore else "")]
             if ha:
+                if restore:
+                    options += ["-e", f"KOOLER_RESTORE={restore}"]
                 if kms:
                     options += ["-v", f"{kms}:/kms:ro", "-e", "KOOLER_KMS_KEY_DIR=/kms"]
                 options += [

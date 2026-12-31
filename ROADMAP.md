@@ -661,6 +661,13 @@ claims and six HA claims.
 
 ## 4. HA and recovery
 
+- [x] On `main`, [the Docker drill](tests/ha_recovery.py) used
+  `cluster-recovery` to detect interrupted replay, a cold rebuild and an
+  unavailable voter. The voter caught up to commit 8 in 0.774 seconds from
+  restart. Restoring the verified encrypted backup on three empty volumes
+  took 4.721 seconds from shutdown through S3 checks and a write/read probe.
+  All three saved keys matched, including the overwrite. The deleted key and
+  one acknowledged write after the backup were absent. These are local timings.
 - [x] Batch HA checkpoint inserts on `main` and commit every 8,192 objects.
   The [million-key test](benchmarks/README.md#ha-recovery-with-one-million-keys)
   reached readiness in 305.37 seconds cold and 2.49 seconds after SIGKILL.

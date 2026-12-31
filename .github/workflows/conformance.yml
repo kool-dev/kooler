@@ -95,6 +95,8 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/usage_test.py --ha
       - name: Check local storage tiers and portable backups
         run: uv run --with boto3==1.45.9 python tests/cold_test.py
+      - name: Interrupt catalog recovery and restore an encrypted backup
+        run: uv run --with boto3==1.45.9 python tests/ha_recovery.py kooler:local
       - name: Check delete marker reads and copies after encrypted failover
         run: uv run --with boto3==1.45.9 python tests/delete_marker_test.py --ha
       - name: Retry overwritten multipart completions after encrypted failover

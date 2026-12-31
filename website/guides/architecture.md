@@ -563,6 +563,13 @@ An interrupted update, missing catalog, invalid position or gap in the log
 forces a rebuild from the committed checkpoint and log. Allow minutes for
 a full rebuild on a large store, even if a routine restart takes seconds.
 
+On `main`, [cluster-recovery](OPERATIONS.md#check-ha-recovery-on-main)
+asks each coordinator for its local commit and validated catalog position
+over the private peer connection. The gateway can forward requests to the
+leader while its own catalog rebuilds. A successful S3 read through that
+gateway therefore tells you little about the local rebuild. The samples
+are sequential and never advance the commit or change a vote.
+
 In v0.12.0, each voter [reads the list of committed files](src/cluster/replay_entry.blood)
 in 256 KiB pages. The reader splits the list between complete records and
 keeps the original file numbers across pages. The checkpoint format is
