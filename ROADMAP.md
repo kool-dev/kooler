@@ -28,7 +28,15 @@ and failure testing continues throughout.
 | S3 conditions | v0.17.0 | [Check signed validators](tests/headers_test.py) on reads, copies and multipart uploads. |
 | HA failover | main | [Journal fault tests](tests/publication_fault_test.py) recovered writes on all gateways in 2.2 s after a failed sync and 2.3 s after failed removal. The v0.17.0 baseline still returned 503 after 30 s on the sync fault. |
 | Leader health | main | [Three failure drills](tests/leader_fault_test.py) passed twice within 20 s per recovery. The baseline missed the deadline with lost replies, a full 64 MiB volume and persistent replay sync errors. |
+| Stored bytes | main | [Damaged leader](tests/verified_read_test.py): full and range GET returned 500, copy aborted, and the lagging voter rejected damaged bytes with current and legacy descriptors. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
+
+The integrity comparison used three alternating local Docker trials,
+four clients and 16 requests per size, operation and build. Across 384
+measured plaintext downloads, median standalone GET throughput fell from
+281.0 to 190.4 MiB/s at 1 MiB and from 1195.2 to 1035.3 MiB/s at 16 MiB
+against the v0.17.1 candidate. HA 16 MiB GET medians were 362.8 and
+576.1 MiB/s respectively. Host load varied too much to infer an HA gain.
 
 **Next:** measure the remaining
 time spent on follower assembly and Raft publication.

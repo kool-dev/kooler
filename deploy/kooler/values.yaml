@@ -32,6 +32,7 @@ maintenance: false
 restoreSeconds: 0
 # Opt in only after reviewing existing expiration rules. Zero disables HA scans.
 haExpirySeconds: 0
+haScrubSeconds: 0
 # Requires compatible voters and private TCP 9003 between them.
 haChunks: false
 resources:

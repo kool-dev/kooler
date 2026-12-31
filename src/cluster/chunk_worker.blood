@@ -138,6 +138,12 @@ fn take_staged(file: LogFile, target: str) -> bool
     if !valid_seed(file.chunks) { return false }
     let path="/data/.raft/staged/${file.chunks}"
     if !std.sys.Fs.exists(path)? || std.sys.Fs.stat(path)?.len!=file.size { return false }
+    let source=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer close_file(move source)
+    if chunk_manifest(source,file.name,file.size)?!=file.chunks {
+        std.sys.Fs.remove(path)?
+        return false
+    }
     std.sys.Fs.rename(path,target)?
     sync_dir("/data/.raft/staged")?
     true

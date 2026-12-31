@@ -198,6 +198,12 @@ Standalone volume formats are unchanged.
 
 The headless Service publishes peer DNS names before readiness. Allow pod
 traffic on TCP 9001 (Raft) and 9002 (forwarding) only between voters.
+On `main`, `haScrubSeconds: 86400` enables a daily integrity scan on
+each HA voter. The default is `0` (disabled). Choose an interval that
+leaves enough disk bandwidth for client requests. Check voter logs for
+failures. Stop the affected voter before attempting `cluster-repair`
+and keep the other two running.
+
 In v0.12.0, `haChunks: true` also requires private TCP 9003 between voters
 for [resumable transfers and multipart reuse](../../OPERATIONS.md#resumable-ha-transfers).
 Upgrade every voter before enabling it. The default is `false`.

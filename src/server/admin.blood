@@ -94,7 +94,30 @@ fn verify_payload(path: str, meta: Metadata, live: bool = true) needs { std.sys.
     if meta.deleted && meta.size == 0 { return }
     let fd = std.sys.Fs.open(if live { generation_path(path)? } else { path.clone() }, .ReadNonBlockNoFollow)?
     defer close_file(move fd)
-    let len = std.sys.Fs.size(fd)? - overhead(meta)
+    verify_open_payload(fd,path,meta)?
+}
+
+fn verify_download(fd: std.os.Fd, transfer: Transfer, meta: Metadata)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    if meta.encrypted && transfer.length<meta.size {
+        // read_payload authenticates each complete record that intersects the range.
+        let buf=std.bytes.Bytes.with_capacity(65536)
+        let at=0u64
+        while at<transfer.length {
+            buf.clear()
+            let n=read_payload(fd,transfer.offset+at,std.num.min(65536,transfer.length-at),mut buf)?
+            if n==0 { fail std.sys.io(.UnexpectedEof,transfer.download) }
+            at+=n
+        }
+        return
+    }
+    verify_open_payload(fd,transfer.download,meta)?
+}
+
+fn verify_open_payload(fd: std.os.Fd, path: str, meta: Metadata) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let physical=std.sys.Fs.size(fd)?
+    if physical<overhead(meta) { fail std.sys.io(.Invalid,path) }
+    let len = physical - overhead(meta)
     if len < meta.size { fail std.sys.io(.Invalid, path) }
     if meta.index_size>0 && (try index_bytes(fd,meta)).is_err() {
         std.sys.Stdio.eprintln("Failed integrity check: $path (multipart index)")

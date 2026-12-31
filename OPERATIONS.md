@@ -1660,6 +1660,47 @@ transactions and conflicting readable generations. Restore an independent
 backup for damaged history, deleted buckets, missing catalog records, legacy
 objects without SHA-256 or cases where every peer has different bytes.
 
+## Check and repair a voter
+
+On `main`, run `kooler cluster-scrub` with the voter volume mounted at
+`/data`. Supply the same encryption keys and cold volume as the voter.
+The scan reads the committed checkpoint and retained entries. It prints
+`checked`, `legacy`, `damaged` and `repaired` counts. A failed scan exits
+nonzero. If compaction moved the checkpoint during the scan, repeat it
+on the stopped voter before diagnosing media damage.
+
+Set `KOOLER_HA_SCRUB_SECONDS=86400` to scan at startup and wait one day
+between scans. The default is `0` (off), and the maximum is 31536000.
+The background worker logs failures and retries after the interval.
+Budget disk bandwidth for a full pass on every voter. Scans never repair
+data automatically.
+
+For a persistent mismatch, keep the healthy majority running. Stop only
+the affected voter, preserve its volume, and take a read-only snapshot
+of a healthy voter from the same group and membership generation. Mount
+the snapshot at `/donor`. For tiered storage, mount its paired cold
+snapshot at `/donor-cold` read-only too. For a single-volume deployment
+without encryption, with `TARGET`, `DONOR` and `KOOLER_IMAGE` set:
+
+```sh
+docker run --rm -v "$TARGET:/data" -v "$DONOR:/donor:ro" \
+  "$KOOLER_IMAGE" cluster-repair
+docker run --rm -v "$TARGET:/data" "$KOOLER_IMAGE" cluster-scrub
+```
+
+Run as the voter volume owner. Repair requires matching committed
+digests and enough hot space for each replacement, including cold
+generations. Each replacement is independent. A failed command can
+leave earlier repairs in place. After a clean scan, restart the voter
+and allow time for a catalog rebuild. Check `cluster-recovery` and
+verify the affected objects before servicing another voter.
+
+Legacy objects can be checked against their own payload checksums.
+Legacy control files have only length and readability checks. Repair
+refuses files without a committed digest or manifest. If no donor
+retains the matching generation, use voter replacement or a verified
+backup. Never edit the Raft entry or copy a donor's state file.
+
 ## Release gates
 
 On `main`, allow space on each HA volume for a local SQLite catalog and

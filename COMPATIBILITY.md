@@ -57,6 +57,12 @@ before switching to a newer build.
 
 ## Objects and multipart uploads
 
+On `main`, GET checks the stored payload before sending 200 or 206. If
+verification fails, the client receives 500 `InternalError`. Plaintext
+ranges require a full checksum pass. Encrypted ranges authenticate the
+records they touch. HEAD checks metadata only. A failed HA copy can
+return 503 when the leader aborts publication.
+
 On `main`, GET and HEAD return 404 when a delete marker is current. Request
 the marker by version ID and both return 405 with `Last-Modified`. Both
 cases include `x-amz-delete-marker: true` and `x-amz-version-id`. GET

@@ -1,0 +1,143 @@
+namespace kooler
+
+// HardState defaults pre-membership disks to "initial" for startup. Repair
+// needs positive evidence of the generation on both volumes.
+@derive(std.Json)
+struct ScrubGeneration { generation: str }
+
+fn scrub_disk(root_dir: str, strict: bool = false) -> HardState needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path="$root_dir/.raft/state"
+    if std.sys.Fs.resolve(path)?!=path { fail std.sys.io(.Invalid,path) }
+    let text=std.sys.Fs.read_text(path)?
+    let disk=std.json.decode<HardState>(text)?
+    if strict && std.json.decode<ScrubGeneration>(text)?.generation!=disk.generation {
+        fail std.sys.io(.Invalid,path)
+    }
+    if disk.base>disk.commit || disk.commit>disk.last || disk.commit==std.u64.MAX {
+        fail std.sys.io(.Invalid,path)
+    }
+    disk
+}
+
+// A checkpoint is a single potentially large entry. Only its first page
+// carries the real epoch. Numeric file positions continue across pages.
+fn scrub_page(fd: std.os.Fd, mut reader: ReplayReader, dir: str, term: u64) -> LogEntry
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let first=reader.offset==0
+    let page=replay_page(fd,mut reader)?
+    if first && (page.epoch==0 || page.epoch>term || std.sys.Fs.read_text("$dir/term")?!="${page.epoch}") {
+        fail std.sys.io(.Invalid,"scrub epoch mismatch: $dir")
+    }
+    for file in page.files {
+        if !safe_file(file.name) || (!file.digest.is_empty() && !valid_seed(file.digest)) ||
+            (!file.chunks.is_empty() && !valid_seed(file.chunks)) ||
+            (file.removed && (file.size!=0 || !file.digest.is_empty() || !file.chunks.is_empty())) {
+            fail std.sys.io(.Invalid,"scrub invalid file record: $dir")
+        }
+    }
+    move page
+}
+
+fn scrub_object(name: str) -> bool { name.ends_with(".obj") || name.ends_with(".ver") }
+
+fn scrub_bytes(path: str, file: LogFile) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if std.sys.Fs.resolve(path)?!=path { fail std.sys.io(.Invalid,path) }
+    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer close_file(move fd)
+    if std.sys.Fs.size(fd)?!=file.size ||
+        (!file.digest.is_empty() && extent_digest(fd,0,file.size)?!=file.digest) ||
+        (!file.chunks.is_empty() && chunk_manifest(fd,file.name,file.size)?!=file.chunks) {
+        fail std.sys.io(.Invalid,path)
+    }
+    if file.digest.is_empty() && file.chunks.is_empty() {
+        if scrub_object(file.name) {
+            let meta=metadata_fd(fd,path)?
+            let bucket=file.name.split("/")[0].clone()
+            if file.name!=object_path(bucket,meta.key) && file.name!="${history(bucket,meta.key)}/${meta.version}.ver" {
+                fail std.sys.io(.Invalid,path)
+            }
+            verify_payload(path,meta,false)?
+        } else {
+            // Legacy control records have only length and readability evidence.
+            let _=extent_digest(fd,0,file.size)?
+        }
+    }
+}
+
+fn scrub_local(path: str, file: LogFile) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if std.sys.Fs.resolve(path)?!=path { fail std.sys.io(.Invalid,path) }
+    let source=log_source(path,file.name)?
+    scrub_bytes(source,file)?
+    if source!=path && stored_hash(source)?!=leaf(source) { fail std.sys.io(.Invalid,source) }
+}
+
+fn scrub_scan(disk: HardState, donor: Option<HardState>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let checked=0u64
+    let damaged=0u64
+    let repaired=0u64
+    let legacy=0u64
+    for index in std.num.max(1,disk.base)..disk.commit+1 {
+        let dir=log_dir(disk,index)
+        if std.sys.Fs.resolve(dir)?!=dir { fail std.sys.io(.Invalid,dir) }
+        let fd=std.sys.Fs.open("$dir/entry",.ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        let reader=ReplayReader {}
+        let position=0u64
+        while !reader.done {
+            let page=scrub_page(fd,mut reader,dir,disk.term)?
+            for file in page.files {
+                let path="$dir/$position"
+                position+=1
+                if file.removed { continue }
+                checked+=1
+                if file.digest.is_empty() && file.chunks.is_empty() { legacy+=1 }
+                let valid: Option<()>=try scrub_local(path,file)
+                if valid.is_some() { continue }
+                damaged+=1
+                std.sys.Stdio.eprintln("Kooler: scrub failed for $path (${file.name}); check for concurrent compaction")
+                if donor is .Some(peer) {
+                    scrub_replace(peer,dir,path,file)?
+                    repaired+=1
+                }
+            }
+        }
+    }
+    let latest=scrub_disk("/data")?
+    if latest.base!=disk.base || latest.commit<disk.commit || latest.member!=disk.member || latest.generation!=disk.generation {
+        fail std.sys.io(.Invalid,"scrub range changed; retry")
+    }
+    std.sys.Stdio.write_out("scrub member=${disk.member} base=${disk.base} commit=${disk.commit} checked=$checked legacy=$legacy damaged=$damaged repaired=$repaired\n")?
+    if damaged!=repaired { fail std.sys.io(.Invalid,"scrub found damaged committed files") }
+}
+
+fn scrub_voter(repair: bool) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if root()!="/data" { fail std.sys.io(.Invalid,"mount voter at /data") }
+    check_volumes()?
+    // Legacy encrypted objects need the key. Do not trust the working
+    // tree's marker: it may itself be a damaged link under repair.
+    let id: [u8;32]=[0;32]
+    if load_store_key(mut id)<0 { fail std.sys.io(.Invalid,"KOOLER_SSE_KEY_FILE") }
+    if repair { return scrub_offline()? }
+    scrub_scan(scrub_disk("/data")?,.None)?
+}
+
+fn scrub_loop() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, Native }
+    fails { std.sys.IoError } {
+    let seconds=std.num.parse_u64(std.sys.Env.var("KOOLER_HA_SCRUB_SECONDS") ?? "0") ?? 0
+    if seconds==0 { fail std.sys.io(.Invalid,"KOOLER_HA_SCRUB_SECONDS") }
+    while Native.stopping()==0 {
+        let result: Option<()>=try scrub_voter(false)
+        if result.is_none() {
+            std.sys.Stdio.eprintln("Kooler: committed log scrub failed; retrying after $seconds seconds")
+        }
+        for i in 0..seconds {
+            if Native.stopping()!=0 { return }
+            std.sys.Clock.sleep(std.time.seconds(1))
+        }
+    }
+}

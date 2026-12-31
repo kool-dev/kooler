@@ -1,0 +1,114 @@
+namespace kooler
+
+fn scrub_readonly(root_dir: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let mounted=false
+    for line in std.sys.Fs.read_text("/proc/self/mountinfo")?.lines() {
+        let fields=line.split(" ")
+        if fields.len()<6 { continue }
+        if fields[4].starts_with("$root_dir/") { fail std.sys.io(.Invalid,"nested donor mount") }
+        if fields[4]==root_dir {
+            if mounted || !fields[5].starts_with("ro,") { fail std.sys.io(.Invalid,"mount $root_dir read-only") }
+            mounted=true
+        }
+    }
+    if !mounted { fail std.sys.io(.Invalid,"mount $root_dir read-only") }
+}
+
+fn scrub_members(disk: HardState, donor: HardState, configured: str) -> bool {
+    let member=disk.member
+    if member.len()<3 || !valid_seed(disk.peer) || disk.peer!=donor.peer || disk.learner || donor.learner ||
+        member==donor.member || disk.generation!=donor.generation || disk.commit==0 || donor.commit==0 { return false }
+    let generation=disk.generation
+    if generation!="initial" && !valid_generation(generation) &&
+        !(generation.starts_with("restore-") && valid_seed(generation[8..generation.len()])) { return false }
+    if !member.ends_with("-0") && !member.ends_with("-1") && !member.ends_with("-2") { return false }
+    let group=member[0..member.len()-2].clone()
+    if !configured.is_empty() && configured!=group { return false }
+    donor.member=="$group-0" || donor.member=="$group-1" || donor.member=="$group-2"
+}
+
+// Never resolve a donor descriptor through the target's KOOLER_COLD_DIR.
+fn scrub_donor_source(path: str, file: LogFile) -> str needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.resolve(path)?!=path { fail std.sys.io(.Invalid,path) }
+    if !scrub_object(file.name) || std.sys.Fs.stat(path)?.len!=77 { return path.clone() }
+    let descriptor=std.sys.Fs.read_text(path)?
+    if !descriptor.starts_with("KOOLER-COLD1:") { return path.clone() }
+    scrub_readonly("/donor-cold")?
+    let pair=std.sys.Fs.read_text("/donor/.kooler-tier")?
+    let digest=descriptor[13..77].clone()
+    if !valid_seed(pair) || pair!=std.sys.Fs.read_text("/donor-cold/.kooler-tier")? || !valid_seed(digest) {
+        fail std.sys.io(.Invalid,"wrong donor cold volume")
+    }
+    let blob="/donor-cold/generations/$digest"
+    if std.sys.Fs.resolve(blob)?!=blob || stored_hash(blob)?!=digest { fail std.sys.io(.Invalid,blob) }
+    blob
+}
+
+// Checkpoints can use different slot numbers and indexes on each voter.
+// Search retained committed records by logical name and trusted content.
+fn scrub_find(donor: HardState, file: LogFile) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    for index in std.num.max(1,donor.base)..donor.commit+1 {
+        let dir=if index==donor.base { "/donor/.raft/s$index" } else { "/donor/.raft/e$index" }
+        if std.sys.Fs.resolve(dir)?!=dir { fail std.sys.io(.Invalid,dir) }
+        let fd=std.sys.Fs.open("$dir/entry",.ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        let reader=ReplayReader {}
+        let position=0u64
+        while !reader.done {
+            let page=scrub_page(fd,mut reader,dir,donor.term)?
+            for candidate in page.files {
+                let path="$dir/$position"
+                position+=1
+                if candidate.removed || candidate.name!=file.name || candidate.size!=file.size ||
+                    candidate.digest!=file.digest || candidate.chunks!=file.chunks { continue }
+                let source=scrub_donor_source(path,file)?
+                scrub_bytes(source,file)?
+                return move source
+            }
+        }
+    }
+    fail std.sys.io(.Invalid,"no matching committed donor bytes: ${file.name}")
+}
+
+fn scrub_replace(donor: HardState, dir: str, path: str, file: LogFile)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if file.digest.is_empty() && file.chunks.is_empty() {
+        fail std.sys.io(.Invalid,"cannot repair without committed digest: $path")
+    }
+    let source=scrub_find(donor,file)?
+    // Restore as hot bytes even when a descriptor or cold blob was lost.
+    // Never overwrite shared blobs or truncate a possibly hardlinked inode.
+    let stage="$dir/.repair.partial"
+    discard(stage)
+    defer discard(stage)
+    let hash=if file.digest.is_empty() { stored_hash(source)? } else { file.digest.clone() }
+    verified_copy(source,stage,hash)?
+    scrub_bytes(stage,file)?
+    let cursor="/data/.work/.resume"
+    if std.sys.Fs.exists(cursor)? { std.sys.Fs.remove(cursor)? }
+    sync_dir("/data/.work")?
+    std.sys.Fs.rename(stage,path)?
+    sync_dir(dir)?
+    std.sys.Stdio.eprintln("Kooler: repaired $path from ${donor.member}")
+}
+
+fn scrub_offline() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let owner=std.sys.Fs.open("/data/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move owner)
+    std.sys.Fs.lock(owner,.ExclusiveNonBlocking)?
+    scrub_readonly("/donor")?
+    let disk=scrub_disk("/data",true)?
+    let donor=scrub_disk("/donor",true)?
+    if !scrub_members(disk,donor,std.sys.Env.var("KOOLER_GROUP") ?? "") {
+        fail std.sys.io(.Invalid,"repair requires a different voter from the same group, generation and peer identity")
+    }
+    std.sys.Fs.make_dir_all("/data/.work")?
+    if std.sys.Fs.resolve("/data/.work")?!="/data/.work" { fail std.sys.io(.Invalid,"unsafe work directory") }
+    let work=std.sys.Fs.open("/data/.work/.owner",.ReadWriteCreateNoFollow)?
+    defer close_file(move work)
+    std.sys.Fs.lock(work,.ExclusiveNonBlocking)?
+    scrub_scan(disk,.Some(move donor))?
+}

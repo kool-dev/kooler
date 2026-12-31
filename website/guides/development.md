@@ -170,6 +170,8 @@ KOOLER_PARTITION_ROUNDS=3 make ha-test  # repeat the 30-second partition three t
 make power-test    # power loss and full disks in a disposable Linux guest
 uv run --with boto3 python tests/publication_fault_test.py  # failed journal calls; needs make image
 uv run --with boto3 python tests/leader_fault_test.py       # lost replies, full disk and replay failures
+uv run --with boto3 python tests/verified_read_test.py      # damaged leader and lagging follower
+python tests/cluster_scrub_test.py                           # donor validation and offline repair
 python3 tests/docker_test.py
 uv run --with boto3 python tests/load.py --objects 10000
 uv run --with boto3 python tests/large_test.py  # requires 10 GiB free

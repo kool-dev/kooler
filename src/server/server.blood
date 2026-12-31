@@ -714,6 +714,13 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     std.sys.Fs.lock(key_lock, .Unlock)?
     std.sys.Fs.lock(bucket_lock, .Unlock)?
     std.sys.Fs.lock(lock, .Unlock)?
+    // Verify the pinned generation before sending even a partial success.
+    let .Some(download)=(try metadata_fd(file,transfer.download)).ok() else {
+        return send_reply(peer,error_response(500,"InternalError"),false,false,id)?
+    }
+    if (try verify_download(file,transfer,download)).is_err() {
+        return send_reply(peer,error_response(500,"InternalError"),false,false,id)?
+    }
     if transfer.accessed is .Some(meta) {
         std.sys.Fs.lock(lock,.Exclusive)?
         let recorded: Option<()> = try record_download("${root()}/$bucket",meta,stage)

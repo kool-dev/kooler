@@ -17,6 +17,7 @@ struct LogFile {
     size: u64 = 0
     removed: bool = false
     chunks: str = ""
+    digest: str = ""
 }
 
 @derive(std.Json)
@@ -166,6 +167,8 @@ priv fn add_local(mut state: HardState, noop: bool, profile: bool = false, chunk
                 if chunks && file.size>=4194304 {
                     file.chunks=manifests.get(name) ?? ""
                     if file.chunks.len()!=64 { fail std.sys.io(.Invalid,"missing chunk manifest") }
+                } else {
+                    file.digest=extent_digest(fd,0,file.size)?
                 }
                 std.sys.Fs.sync(fd,.Stable)?
             }
@@ -228,6 +231,7 @@ fn committed_paths(state: HardState, mut manifests: Map<str,str>) -> Map<str,str
             } else {
                 let src="${log_dir(state,i)}/$j"
                 if !file.chunks.is_empty() { manifests.insert(src.clone(),file.chunks.clone()) }
+                if !file.digest.is_empty() { manifests.insert("$src.digest",file.digest.clone()) }
                 paths.insert(file.name.clone(),move src)
             }
         }
@@ -253,7 +257,7 @@ fn build_checkpoint(state: HardState) needs { std.sys.Env, Native, std.sys.Fs, s
         let src = paths.get(name) ?? ""
         let target = "/data/.raft/tmp/${entry.files.len()}"
         pin_file(src,target)?
-        entry.files.push(LogFile { name: name.clone(), size: std.sys.Fs.stat(log_source(src,name)?)?.len, chunks:manifests.get(src) ?? "" })
+        entry.files.push(LogFile { name: name.clone(), size: std.sys.Fs.stat(log_source(src,name)?)?.len, chunks:manifests.get(src) ?? "", digest:manifests.get("$src.digest") ?? "" })
     }
     seal_entry("/data/.raft/s${state.commit}",entry)?
 }

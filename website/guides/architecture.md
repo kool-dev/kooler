@@ -46,6 +46,30 @@ the file size to locate the payload. It reads the rest of the 16 KiB
 block for longer headers and for every encrypted object so it can
 authenticate the header. The on-disk format stays the same.
 
+Before sending a successful GET response, the worker verifies the open
+file after releasing the namespace locks. Plaintext ranges pay for a full
+checksum pass because the checksum covers the whole payload. Encrypted
+ranges can verify each affected 64 KiB record independently. A full GET
+checks the multipart index when present. The worker streams the response
+from the same descriptor. This adds a read pass and delays the first byte.
+
+On `main`, new whole-file Raft entries carry a SHA-256 digest of the
+stored bytes, including the header and any authentication tags. The
+receiver verifies it before acknowledging the entry. Compaction and
+backups preserve the original digest. Chunk transfers keep their manifest
+and recheck staged files before use. For older entries without either
+digest, upgraded receivers check object and part payloads against their
+headers. Legacy control files lack independent checksums. Upgrade all
+three voters before relying on these checks.
+
+An optional scrub worker walks the retained committed log in pages.
+It reports damage without changing files. Offline repair takes both
+owner locks and compares a read-only donor snapshot with the target's
+committed file identity. It verifies and syncs the replacement, removes
+the saved replay position durably, then renames the file and syncs its
+directory. Restart rebuilds working links from the log. See
+[voter repair](OPERATIONS.md#check-and-repair-a-voter).
+
 On `main`, standalone servers with multiple workers use a file lock on
 `.catalog-open` to queue writers for SQLite's single WAL writer slot.
 Each worker takes the lock for the quota reservation and again for the

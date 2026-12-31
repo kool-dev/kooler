@@ -11,6 +11,9 @@
 {{- if and (not $ha) .Values.haExpirySeconds }}
 {{- fail "haExpirySeconds requires mode ha" }}
 {{- end }}
+{{- if and (not $ha) .Values.haScrubSeconds }}
+{{- fail "haScrubSeconds requires mode ha" }}
+{{- end }}
 {{- if and .Values.backupClaim (not $ha) }}
 {{- fail "backupClaim requires mode ha" }}
 {{- end }}
@@ -179,6 +182,8 @@ spec:
             {{- if $ha }}
             - name: KOOLER_HA_EXPIRY_SECONDS
               value: {{ $.Values.haExpirySeconds | default 0 | quote }}
+            - name: KOOLER_HA_SCRUB_SECONDS
+              value: {{ $.Values.haScrubSeconds | default 0 | quote }}
             {{- if $.Values.haChunks }}
             - {name: KOOLER_HA_CHUNKS, value: "1"}
             {{- end }}

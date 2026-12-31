@@ -104,7 +104,7 @@ test "term links only reuse a matching append predecessor across checkpoint boun
     assert term_source(state,req).is_empty()
 }
 
-priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = false) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = false) -> bool needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError } {
     let tmp=if batch { "/data/.raft/assembling" } else { "/data/.raft/tmp" }
     begin_entry(tmp)?
@@ -143,6 +143,16 @@ priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = fals
             if chunked {
                 if !receive_chunks(fd,file,mut reused)? { return false }
             } else if !receive_log_file(fd,file.size) { return false }
+            // Older leaders and retained entries have only the object checksum.
+            if !chunked && file.digest.is_empty() && (file.name.ends_with(".obj") || file.name.ends_with(".ver") ||
+                (file.name.contains("/upload-") && !file.name.ends_with("/info"))) {
+                let .Some(meta)=(try metadata_fd(fd,path)).ok() else { return false }
+                if (try verify_open_payload(fd,path,meta)).is_err() { return false }
+            }
+            if !file.digest.is_empty() && extent_digest(fd,0,file.size)?!=file.digest {
+                std.sys.Stdio.eprintln("Kooler: rejecting damaged replicated file ${file.name}")
+                return false
+            }
             let received = if profile { millis() } else { 0u64 }
             std.sys.Fs.sync(fd,.Stable)?
             if chunked {

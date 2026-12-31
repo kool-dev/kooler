@@ -251,6 +251,8 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     // Linux carries this policy across fork and exec, including catch-up senders.
     Native.small_pages()
+    let key_id: [u8;32]=[0;32]
+    if load_store_key(mut key_id)<0 { fail std.sys.io(.Invalid,"storage key") }
     let group = std.sys.Env.var("KOOLER_GROUP") ?? ""
     let _ = site_endpoint()?
     let _=restore_delay()?
@@ -291,6 +293,14 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         pid
     } else { 0 }
     defer reap(chunks)
+    let interval=std.num.parse_u64(std.sys.Env.var("KOOLER_HA_SCRUB_SECONDS") ?? "0") ?? std.u64.MAX
+    if interval>31536000 { fail std.sys.io(.Invalid,"KOOLER_HA_SCRUB_SECONDS") }
+    let scrubber=if interval>0 {
+        let pid=cluster_child("scrub-worker","/data",0)
+        if pid<=0 { fail std.sys.io(.Invalid,"scrub worker") }
+        pid
+    } else { 0 }
+    defer reap(scrubber)
     let voter = Voter { id, hosts, disk, profile:std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1"),offload:chunks>0 }
     defer { stop_senders(mut voter) }
     reset_timer(mut voter)?
@@ -305,6 +315,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     while Native.stopping()==0 {
         if !child_alive(router) { fail std.sys.io(.Invalid,"gateway stopped") }
         if chunks>0 && !child_alive(chunks) { fail std.sys.io(.Invalid,"chunk worker stopped") }
+        if scrubber>0 && !child_alive(scrubber) { fail std.sys.io(.Invalid,"scrub worker stopped") }
         if std.sys.Env.var_bytes("KOOLER_COLD_DIR").is_some() { check_volumes()? }
         tick(mut voter)?
         if readable(listener.borrow().raw_fd(),40)<=0 { continue }

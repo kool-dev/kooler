@@ -153,6 +153,10 @@ render("--set", "restoreSeconds=86401", reject=True)
 _, _, enabled = render(*ha_args, "--set", "haExpirySeconds=900", ha=True)
 assert {"name": "KOOLER_HA_EXPIRY_SECONDS", "value": "900"} in enabled[0]["env"]
 render("--set", "haExpirySeconds=1", reject=True)
+_, _, scrub = render(*ha_args, "--set", "haScrubSeconds=86400", ha=True)
+assert {"name": "KOOLER_HA_SCRUB_SECONDS", "value": "86400"} in scrub[0]["env"]
+render("--set", "haScrubSeconds=1", reject=True)
+render(*ha_args, "--set", "haScrubSeconds=31536001", reject=True)
 render("--set", "haChunks=true", reject=True)
 _, _, staged = render(*ha_args, "--set", "haChunks=true", ha=True)
 assert {"name": "KOOLER_HA_CHUNKS", "value": "1"} in staged[0]["env"]

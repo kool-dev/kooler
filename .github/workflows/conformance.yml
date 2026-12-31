@@ -116,6 +116,10 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/publication_fault_test.py
       - name: Fail over under sustained traffic, disk exhaustion and failed replay
         run: uv run --with boto3==1.45.9 python tests/leader_fault_test.py
+      - name: Reject damaged reads, copies and follower catch-up
+        run: uv run --with boto3==1.45.9 python tests/verified_read_test.py
+      - name: Verify stopped-voter repair and donor checks
+        run: python tests/cluster_scrub_test.py
       - name: Verify inventory delivery across leader failures
         run: uv run --with boto3==1.45.9 python tests/inventory_test.py --ha
       - name: Verify encrypted analytics delivery across leader failures

@@ -225,6 +225,9 @@ fn copy_object(req: http.Request, base: str, dest: str, key: str, mut transfer: 
     meta.retention = "COMPLIANCE"
     let length = std.sys.Fs.stat(generation_path(src)?)?.len - overhead(meta)
     // CopyObject creates a new, single-part representation.
+    if (part || meta.index_size>0 || meta.sha256.is_empty()) && (try verify_payload(src,meta)).is_err() {
+        return error_response(500,"InternalError")
+    }
     meta.index_size = 0
     meta.index_sha256 = ""
     if length < meta.size { return error_response(500, "InternalError") }

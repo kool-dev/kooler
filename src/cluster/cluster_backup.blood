@@ -46,7 +46,7 @@ fn pin_checkpoint(dir: str) -> BackupPoint needs { std.sys.Env, Native, std.sys.
         if input != src {
             let _ = std.sys.Fs.copy_file_with(input,path,std.sys.CopyOptions {})?
         } else if (try pin_file(src,path)).is_err() { fail std.sys.io(.Invalid,"checkpoint pin; retry backup") }
-        point.files.push(LogFile { name:name.clone(),size:std.sys.Fs.stat(path)?.len,chunks:manifests.get(src) ?? "" })
+        point.files.push(LogFile { name:name.clone(),size:std.sys.Fs.stat(path)?.len,chunks:manifests.get(src) ?? "",digest:manifests.get("$src.digest") ?? "" })
     }
     raft_write(dir,".checkpoint",std.json.encode(point))?
     point
@@ -64,6 +64,11 @@ fn verify_point(dir: str, point: BackupPoint) needs { Native, std.sys.Fs, std.sy
         }
         let path = "$dir/${file.name}"
         if std.sys.Fs.stat(path)?.len != file.size { fail std.sys.io(.Invalid,path) }
+        if !file.digest.is_empty() {
+            let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+            defer close_file(move fd)
+            if extent_digest(fd,0,file.size)?!=file.digest { fail std.sys.io(.Invalid,path) }
+        }
         if !file.chunks.is_empty() {
             let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
             defer close_file(move fd)

@@ -1,0 +1,11 @@
+namespace kooler
+
+test "legacy log files have no stored digest and new descriptors survive encoding" {
+    let old=std.json.decode<LogFile>("{\"name\":\"photos/a.obj\",\"size\":12,\"removed\":false,\"chunks\":\"\"}")?
+    assert old.digest.is_empty()
+    let digest=std.enc.hex_32(std.crypto.sha256("stored bytes"))
+    let file=LogFile { name:old.name.clone(),size:12,digest }
+    let decoded=std.json.decode<LogFile>(std.json.encode(file))?
+    assert decoded.digest==file.digest
+    assert decoded.chunks.is_empty()
+}
