@@ -2,14 +2,9 @@ namespace kooler
 
 // Staging is a cache, never a vote. A failed push leaves normal Raft
 // replication responsible for obtaining and verifying the missing bytes.
-fn stage_peers(file: LogFile, assembly: str)
+fn stage_peers(file: LogFile, assembly: str, hashes: str)
     needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } {
-    let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
-    let member=std.sys.Env.var("HOSTNAME") ?? ""
-    let peers=Vec.new<str>()
-    for i in 0..3 {
-        if member!="$group-$i" { peers.push("$group-$i.$group-headless") }
-    }
+    let peers=stage_hosts()
     if peers.len()!=2 { return }
     let .Some(fd)=(try std.sys.Fs.open("/data/.work/${file.name}",.ReadNonBlockNoFollow)).ok() else { return }
     defer close_file(move fd)
@@ -23,7 +18,12 @@ fn stage_peers(file: LogFile, assembly: str)
     let b=right.is_some() && offer_stage(2,file,assembly,fd)
     let first=if a { message(1) } else { "" }
     let second=if b { message(2) } else { "" }
-    if first=="0" && second=="0" {
+    let saved_a=std.num.parse_u64(first) ?? std.u64.MAX
+    let saved_b=std.num.parse_u64(second) ?? std.u64.MAX
+    if !hashes.is_empty() && (saved_a>0 || saved_b>0) &&
+        (!a || saved_a<=file.size) && (!b || saved_b<=file.size) {
+        send_pair_tail(fd,file.size,hashes,saved_a,saved_b,mut a,mut b)
+    } else if first=="0" && second=="0" {
         let buf=std.bytes.Bytes.with_capacity(131072)
         let at=0u64
         while at<file.size && (a || b) {
@@ -40,6 +40,16 @@ fn stage_peers(file: LogFile, assembly: str)
     }
     if a { let _=message(1) }
     if b { let _=message(2) }
+}
+
+fn stage_hosts() -> Vec<str> needs { std.sys.Env } {
+    let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
+    let member=std.sys.Env.var("HOSTNAME") ?? ""
+    let peers=Vec.new<str>()
+    for i in 0..3 {
+        if member!="$group-$i" { peers.push("$group-$i.$group-headless") }
+    }
+    peers
 }
 
 fn offer_stage(slot: i32, file: LogFile, assembly: str, fd: std.os.Fd) -> bool
@@ -132,9 +142,8 @@ fn take_staged(file: LogFile, target: str) -> bool
     true
 }
 
-fn accept_stage(profile: bool) -> bool needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+fn accept_stage(descriptor: str, profile: bool) -> bool needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let descriptor=message(0)
     if descriptor=="batch" { return accept_batch(profile)? }
     let file=std.json.decode<LogFile>(descriptor)?
     if file.removed || !safe_file(file.name) || !valid_seed(file.chunks) || file.size<4194304 { return false }
@@ -190,7 +199,13 @@ fn chunk_worker() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.
         let raw=peer.borrow().raw_fd()
         if Native.timeout(raw,1500)!=1 || !peer_handshake(raw,0) { continue }
         defer Native.hangup(0)
-        if Native.timeout(raw,15000)==1 && (accept_stage(profile) ?? false) {
+        if Native.timeout(raw,15000)!=1 { continue }
+        let descriptor=message(0)
+        if descriptor=="stream" {
+            if Native.timeout(raw,600)==1 && (accept_stream(profile) ?? false) {
+                let _=send_message(0,"received")
+            }
+        } else if accept_stage(descriptor,profile) ?? false {
             let _=send_message(0,"verified")
         }
     }

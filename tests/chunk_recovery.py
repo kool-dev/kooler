@@ -1,6 +1,7 @@
 """Interrupt encrypted Raft transfers on isolated local Docker volumes."""
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from urllib.parse import urlsplit
 
 from benchmark import BUCKET, MIB, deployment, docker, ready
 from botocore.exceptions import ClientError
@@ -34,6 +36,14 @@ def manifest(path, name):
         while chunk := stream.read(4 * MIB):
             root.update(hashlib.sha256(chunk).hexdigest().encode())
     return root.hexdigest()
+
+
+def corrupt_chunk(path):
+    with path.open("r+b") as stream:
+        stream.seek(5 * MIB)
+        byte = stream.read(1)[0]
+        stream.seek(-1, 1)
+        stream.write(bytes([byte ^ 1]))
 
 
 def complete(client, followers):
@@ -116,24 +126,47 @@ def main(root):
         item = {"Bucket": BUCKET, "Key": "resume"}
         body = os.urandom(128 * MIB + 17)
         partial = raft[lag] / "incoming"
-        with ThreadPoolExecutor(1) as pool:
-            write = pool.submit(clients[leader].put_object, **item, Body=body)
-            wait_for(lambda: partial.exists() and partial.stat().st_size >= 12 * MIB)
+        client = clients[leader]
+        url = urlsplit(client.generate_presigned_url("put_object", Params=item))
+        conn = http.client.HTTPConnection(url.netloc, timeout=30)
+        try:
+            conn.putrequest("PUT", url.path + "?" + url.query)
+            conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders()
+            conn.send(body[: 24 * MIB])
+            # Leave the request incomplete. Neither the mutable header nor
+            # the remaining 104 MiB can have reached a follower yet.
+            for voter in (lag, other):
+                path = raft[voter] / "incoming"
+                wait_for(
+                    lambda path=path: path.exists() and path.stat().st_size >= 24 * MIB
+                )
+                stage = next((volumes[leader] / ".work/.staging").glob("*.partial"))
+                with path.open("rb") as f, stage.open("rb") as source:
+                    assert f.read(4 * MIB) == bytes(4 * MIB)
+                    source.seek(4 * MIB)
+                    for _ in range(20):
+                        assert f.read(MIB) == source.read(MIB)
+            assert client.list_objects_v2(Bucket=BUCKET)["KeyCount"] == 0
+            # Damage the surviving peer's early copy too. The final live
+            # transfer must repair it before it can form a majority.
+            corrupt_chunk(raft[other] / "incoming")
             docker("kill", nodes[lag])
-            write.result(timeout=30)
+            conn.send(body[24 * MIB :])
+            response = conn.getresponse()
+            assert response.status == 200, response.read()
+        finally:
+            conn.close()
         saved = partial.stat().st_size
-        assert 12 * MIB <= saved < len(body), saved
-        with partial.open("r+b") as stream:
-            stream.seek(5 * MIB)
-            byte = stream.read(1)[0]
-            stream.seek(-1, 1)
-            stream.write(bytes([byte ^ 1]))
+        assert saved == 24 * MIB, saved
+        corrupt_chunk(partial)
         index = json.loads((raft[leader] / "state").read_text())["commit"]
         docker("start", nodes[lag])
         wait_for(
             lambda: json.loads((raft[lag] / "state").read_text())["commit"] >= index
         )
-        reused = (saved // (4 * MIB) - 1) * 4 * MIB
+        # Replace the header hole and the deliberately damaged extent.
+        reused = (saved // (4 * MIB) - 2) * 4 * MIB
         assert f"ha_ms chunks reused={reused}\n" in log(nodes[lag])
         assert "ha_ms batch bytes=" in log(nodes[lag])
         assert not partial.exists()
@@ -154,6 +187,17 @@ def main(root):
             f"Commit {index}: saved {saved}, reused {reused}, repaired damaged chunk; three matching manifests"
         )
         clients, _ = connect()  # Docker may reassign the restarted voter's port.
+        try:
+            clients[leader].put_object(
+                **item, Body=body[: 32 * MIB], ContentMD5="AAAAAAAAAAAAAAAAAAAAAA=="
+            )
+        except ClientError as exc:
+            assert exc.response["Error"]["Code"] == "BadDigest"
+        else:
+            raise AssertionError("accepted invalid digest")
+        assert json.loads((raft[leader] / "state").read_text())["commit"] == index
+        assert clients[other].get_object(**item)["Body"].read() == body
+        print("Rejected overwrite left the committed generation intact")
         upload, blocks, parts, tag = complete(
             clients[leader], [nodes[lag], nodes[other]]
         )

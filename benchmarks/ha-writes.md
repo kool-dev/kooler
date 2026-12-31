@@ -5,6 +5,40 @@ from **551 to 504 ms** in four interleaved trials per build. Three of the
 four pairs improved. Throughput rose from 8.13 to 8.60 MiB/s. The global
 write lock remains the largest source of request delay.
 
+## Streaming during upload
+
+With `KOOLER_HA_CHUNKS=1`, `main` sent 124 MiB per follower before
+taking the publication lock in all six 128 MiB PUTs. The final transfer
+sent the first 4 MiB and a 16 KiB tail to each follower. Total file
+traffic stayed at 268,468,224 bytes. These counts exclude TLS and protocol
+overhead. The sender can continue during local checksum and sync work
+after the last client byte arrives.
+
+| Build | Operation | Total ms | After send ms | Lock held ms | HEAD p99 ms | Peak anon MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `a9a173b` | PUT | 1,134 | 714 | 348.5 | 365 | 30.54 |
+| `main` | PUT | 1,077 | 583 | 227 | 242 | 33.61 |
+| `a9a173b` | Complete | 983 | 981 | 968.5 | 986 | 31.86 |
+| `main` | Complete | 1,078 | 1,075 | 1,062 | 1,083 | 33.84 |
+
+The [24 measurements](stream-ha.jsonl) used the 128 MiB chunk-mode
+command below with `KOOLER_BENCH_IMAGE` set to `kooler:ha-a9a173b`,
+`kooler:local`, `kooler:local` and `kooler:ha-a9a173b` in that order.
+Each three-voter Docker cluster converged at commit 36. Values are
+medians of six trials per operation per build. The HEAD p99 is the
+slowest probe in each short trial. Local Docker shares one host across
+voters and the client. PUT lock times improved in every trial. Total
+times overlapped, and multipart completion was about 10% slower even
+though both builds sent only 34,116 bytes during completion. The timer
+for completion excludes the part uploads.
+
+The [encrypted recovery test](../tests/chunk_recovery.py) paused a
+request after 24 MiB. Both followers had 20 MiB matching the leader's
+private file, with a 4 MiB hole for the header. The object was absent
+from listings. After a follower died and one chunk on each follower
+was corrupted, the live peer repaired its copy during publication.
+The restarted peer reused 16 MiB. All three manifests matched.
+
 ## Resumable transfers
 
 On `main`, run these commands on a Linux host with local Docker:

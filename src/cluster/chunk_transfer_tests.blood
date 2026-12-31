@@ -1,5 +1,14 @@
 namespace kooler
 
+test "early transfer excludes the header and incomplete extents and caps a batch" {
+    let chunk=4194304u64
+    assert stream_batch(2*chunk-1,chunk)==0
+    assert stream_batch(2*chunk,chunk)==chunk
+    assert stream_batch(5*chunk+17,2*chunk)==3*chunk
+    assert stream_batch(5*chunk+17,5*chunk)==0
+    assert stream_batch(5497558138880,chunk)==4*chunk
+}
+
 test "a staged checkpoint is bound to the sender, membership, term and log entry" {
     let req=Rpc { op:"snapshot",term:4,epoch:3,id:1,index:129,commit:129,count:8 }
     let path=batch_path(req)

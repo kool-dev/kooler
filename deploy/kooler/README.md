@@ -155,6 +155,9 @@ traffic on TCP 9001 (Raft) and 9002 (forwarding) only between voters.
 On `main`, `haChunks: true` also requires private TCP 9003 between voters
 for [resumable transfers and multipart reuse](../../OPERATIONS.md#resumable-ha-transfers).
 Upgrade every voter before enabling it. The default is `false`.
+With this option, a temporary sender can copy complete chunks to peers
+while a PUT or part upload is still arriving. Allow room for one partial
+file on each voter and an extra sender process on the leader.
 All three ports use mutual TLS. Plan coordinated certificate replacement before expiry;
 live rotation is unsupported. Only expose port 9000 through a trusted TLS
 proxy. Every pod accepts S3 requests and forwards them to the elected leader,

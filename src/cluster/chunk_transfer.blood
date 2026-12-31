@@ -47,7 +47,8 @@ fn stage_manifests(assembly: str, tail: UploadTail) -> bool needs { std.sys.Fs, 
     }
     let file=LogFile { name:selected.clone(),size:std.sys.Fs.stat("$base/$selected")?.len,
         chunks:roots.get(selected) ?? "" }
-    stage_peers(file,assembly)
+    let cached=tail.path=="$base/$selected" && tail.size==file.size
+    stage_peers(file,assembly,if cached { tail.hashes.clone() } else { "" })
     true
 }
 

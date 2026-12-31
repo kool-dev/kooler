@@ -109,6 +109,7 @@ def run(size, trials):
                 assert "ha_ms batch bytes=" not in lines, lines[-4000:]
                 sizes = list(map(int, re.findall(r"ha_ms follower bytes=(\d+)", lines)))
                 stages = list(map(int, re.findall(r"ha_ms stage bytes=(\d+)", lines)))
+                early = sum(map(int, re.findall(r"ha_ms stream bytes=(\d+)", lines)))
                 gaps = list(map(int, re.findall(r"ha_ms contact gap=(\d+)", lines)))
                 phases = re.findall(
                     rf"ha_ms {op} .*?lock=(\d+) check=(\d+) apply=(\d+) publish=(\d+)",
@@ -137,7 +138,8 @@ def run(size, trials):
                             "mib": size,
                             "elapsed_ms": round(elapsed, 2),
                             "tail_ms": round(tail, 2),
-                            "peer_bytes": sum(sizes) + sum(stages),
+                            "peer_bytes": sum(sizes) + sum(stages) + early,
+                            "stream_bytes": early,
                             "raft_bytes": sum(sizes),
                             "stage_bytes": sum(stages),
                             "max_gap_ms": max(gaps),

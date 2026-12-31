@@ -418,7 +418,7 @@ The receiver reads until it has every byte declared in the frame or file
 descriptor. An early close fails the transfer, even if TLS shut down
 cleanly. The receiver syncs each file before accepting the entry.
 
-Replication starts after the upload finishes. On `main`, HA workers
+By default, replication starts after the upload finishes. On `main`, HA workers
 flush verified uploads of 4 MiB or more to their private staging files
 before taking the publication lock. This lets other writes commit during
 the flush. The worker still checks conditions under lock, writes the
@@ -442,7 +442,23 @@ and seals the entry before acknowledging it. The same majority must
 store every file in the entry. Checkpoints retain the manifests alongside
 the complete files. A retry can reuse one interrupted file per voter.
 
-On `main`, the S3 worker sends the current large file to two dedicated
+On `main`, with `KOOLER_HA_CHUNKS=1`, a [temporary sender](src/cluster/upload_stream.blood)
+can start after 8 MiB of a PUT or part upload. One sender per leader
+reads complete 4 MiB chunks from the growing private file in batches of
+up to 16 MiB. It skips the first chunk because publication changes the
+header. For encrypted objects it copies the stored ciphertext and tags.
+Each follower leaves a hole for the first chunk in `.raft/incoming`.
+These bytes can arrive before the request checksum is known. They are
+invisible to clients and cannot count toward a majority.
+
+The S3 worker stops the sender before taking the publication lock.
+If the sender fell behind, a peer disconnected or the slot was busy,
+the regular transfer supplies the missing data. The leader compares
+both followers' saved chunk digests with the final file, replacing the
+header hole and any mismatches. Each follower verifies the complete
+manifest and syncs its file before Raft can use it.
+
+The S3 worker sends the current large file to two dedicated
 [receiver processes](src/cluster/chunk_worker.blood) over mutual TLS on
 port 9003. When both start at byte zero, the worker reads each 128 KiB
 buffer once and writes it to both sockets. A slow peer can delay the
@@ -470,7 +486,7 @@ It can use recent committed log entries while local replay catches up.
 The result is a complete independent file, so deleting upload parts
 cannot invalidate a completed object. The publication lock still covers
 assembly and transfer. The [roadmap](ROADMAP.md#large-object-replication-proposal)
-tracks staging during upload.
+tracks the remaining work to shorten this lock.
 
 On `main`, a candidate asks the voter that granted its pre-vote for the
 first binding vote. This avoids a second wait on a paused leader while the

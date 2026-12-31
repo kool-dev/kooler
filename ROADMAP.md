@@ -24,7 +24,7 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** measure upload latency and cold recovery memory against the v0.12 targets.
+**Next:** reduce multipart assembly lock time and cold recovery memory against the v0.12 targets.
 Investigate the high GET p95 through Docker's published port.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
 when three independent persistent volumes are available.
@@ -717,7 +717,7 @@ Keep existing single-volume installs working without a values change.
 
 ### Large-object replication (proposal)
 
-On `main`, the leader finishes receiving the upload before it replicates
+By default, the leader finishes receiving the upload before it replicates
 the file. [Hard links](src/cluster/cluster_store.blood) avoid a second local payload
 copy, and [bounded buffers](src/cluster/peer_stream.blood) keep memory use independent
 of object size. Recovery can replay complete files from the log.
@@ -740,10 +740,14 @@ can stage a large file and reuse multipart data on each voter.
   [128 MiB comparison](benchmarks/ha-writes.md#transfer-workers) recorded
   zero file bytes on the coordinator for healthy PUTs and completions.
   Extra files and staging misses on new writes can still use the coordinator.
-- [ ] Stream immutable chunks
-  to followers during upload, with bounded queues and backpressure. After
-  a disconnect, verify saved chunks and resend only missing or damaged
-  chunks. Keep staged bytes private until the request passes all checks.
+- [x] On `main`, [stream complete chunks](src/cluster/upload_stream.blood)
+  during upload with `KOOLER_HA_CHUNKS=1`. Both followers held 20 MiB of
+  encrypted data during a paused PUT. The recovery test damaged a chunk
+  on each peer and killed one voter. All three manifests matched after
+  repair. A bad digest left the prior generation intact. All 114 Blood
+  tests passed in debug and release. In [six trials per build](benchmarks/ha-writes.md#streaming-during-upload),
+  median 128 MiB PUT lock time fell from 348.5 to 227 ms. Multipart
+  completion took longer and peak anonymous memory increased.
 - [x] Commit a compact per-file manifest through Raft. Require the same majority
   of voters to verify and durably store **every** referenced chunk before
   they acknowledge the entry. Bind chunk order, lengths, checksums and

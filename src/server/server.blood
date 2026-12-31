@@ -105,7 +105,7 @@ fn start_workers(count:i32, listener:std.os.Fd, grace:i32) -> i32
 }
 
 fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
-    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc } {
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc, std.sys.ProcSys } {
     let stage = "${root()}/.staging/$id.partial"
     let ha=cluster_member()
     let interval = if id==0 && ha {
@@ -283,7 +283,7 @@ fn fixed_chunk(mut conn: http.Conn, mut buf: std.bytes.Bytes, mut remaining: u64
 }
 
 fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end: u64,
-    params: Map<str, str>, mut transfer: Transfer, out: Option<std.os.Fd>, mut ctx: StreamAuth, reserve: u64) -> u16
+    params: Map<str, str>, mut transfer: Transfer, out: Option<std.os.Fd>, mut ctx: StreamAuth, reserve: u64, mut sender: i32) -> u16
     needs { std.sys.Env, std.sys.Net, std.sys.Fs, Native, std.os.Libc } fails { std.sys.IoError } {
     let config = http.Config { max_body: if out.is_some() { 4294967295 } else { 4194304 } }
     let fixed = out.is_some() && !req.head.chunked
@@ -348,6 +348,9 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
                         if free < reserve || free-reserve < buf.len() { return 507 }
                     }
                     write_payload(file,mut writer,buf.view_of())?
+                    if sender==0 && transfer.size>=8388608 {
+                        sender=cluster_child("stream-upload",transfer.stage,epoch())
+                    }
                 }
                 else { req.rx.push_bytes(buf.view_of()) }
                 if complete { break }
@@ -373,7 +376,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
 }
 
 priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut keep: bool, last: bool, reserve: u64, endpoint: SiteEndpoint, ha: bool)
-    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc }
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc, std.sys.ProcSys }
     fails { std.sys.IoError } {
     let conn = http.Conn.open(http.Config {}, 0)
     std.mem.swap(mut conn.rx, mut pending)
@@ -509,23 +512,27 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let completion=head.method==.Post && params.contains("uploadId")
     let profile = ha && (head.method==.Put || completion) && std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1")
     let started = millis()
+    let chunks=ha && stream && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1")
+    let sender=if chunks { 0i32 } else { -1i32 }
+    defer { if sender>0 { reap(sender) } }
     // A presigned URL may specify checksums for the subsequent PUT. They
     // do not describe the empty OPTIONS request.
     let status = if preflight || website || anonymous {
         conn.at = end
         200u16
-    } else { receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve) ?? 500 }
+    } else { receive_body(peer, mut conn, mut req, end, params, mut transfer, out, mut ctx, reserve,mut sender) ?? 500 }
     // Flush large private stages concurrently with other workers' Raft
     // commits. publish() still syncs the final header and file under lock.
     let staged = if profile { millis() } else { 0u64 }
     if status==200 && transfer.size>=4*1024*1024 && ha {
         if out is .Some(file) {
             if (try std.sys.Fs.sync(file,.Stable)).is_err() { status=500 }
-            if status==200 && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1") {
+            if status==200 && chunks {
                 transfer.tail=prepare_tail(file)?
             }
         }
     }
+    if sender>0 { reap(sender); sender=0 }
     let flushed = if profile { millis() } else { 0u64 }
     if status != 200 {
         audit_request(req, bucket, target, ctx.access, status, transfer.size, 0)

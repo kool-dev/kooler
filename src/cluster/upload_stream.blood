@@ -1,0 +1,120 @@
+namespace kooler
+
+// Only complete stored extents past the mutable header can travel early.
+// Limit each connection so another publication can use the chunk worker.
+priv const EXTENT: u64 = 4194304
+
+fn stream_batch(size: u64, at: u64) -> u64 {
+    let end=size/EXTENT*EXTENT
+    if end<=at { return 0 }
+    std.num.min(end-at,4*EXTENT)
+}
+
+// Once a peer runs out of saved bytes its receiver expects an unframed
+// suffix. Keep both receivers hashing in parallel for the saved prefix.
+fn need_extent(slot: i32, saved: u64, end: u64, digest: str, mut live: bool) -> bool needs { Native } {
+    if !live { return false }
+    if end>saved { return true }
+    let remote=message(slot)
+    let keep=remote==digest
+    live=remote.len()==64 && send_message(slot,if keep { "keep" } else { "send" })
+    live && !keep
+}
+
+priv fn send_pair_tail(fd: std.os.Fd, size: u64, hashes: str, left: u64, right: u64, mut a: bool, mut b: bool)
+    needs { Native, std.sys.Fs } {
+    let at=0u64
+    let buf=std.bytes.Bytes.with_capacity(131072)
+    while at<size && (a || b) {
+        let end=at+std.num.min(EXTENT,size-at)
+        let digest=""
+        if (a && left>=end) || (b && right>=end) {
+            let i=at/EXTENT*64
+            if i>0 && i<=hashes.len() { digest=hashes[i-64..i].clone() }
+            else { digest=extent_digest(fd,at,end-at) ?? { a=false; b=false; return } }
+        }
+        let send_a=need_extent(1,left,end,digest,mut a)
+        let send_b=need_extent(2,right,end,digest,mut b)
+        if !send_a && !send_b { at=end; continue }
+        while at<end {
+            buf.clear()
+            let n=std.sys.Fs.read_at(fd,at,std.num.min(131072,end-at),mut buf) ?? 0
+            if n==0 { a=false; b=false; return }
+            if send_a && a { a=channel_send(1,buf.view_of()) }
+            if send_b && b { b=channel_send(2,buf.view_of()) }
+            at+=n
+        }
+    }
+}
+
+fn accept_stream(profile: bool) -> bool needs { Native, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let at=std.num.parse_u64(message(0)) ?? 0
+    let size=std.num.parse_u64(message(0)) ?? 0
+    if at<EXTENT || at%EXTENT!=0 || at>5497558138880 || size==0 ||
+        size>4*EXTENT || size%EXTENT!=0 { return false }
+    let lock=std.sys.Fs.open("/data/.raft/transfer-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.ExclusiveNonBlocking)?
+    // A verified stage can be waiting for its matching Raft append.
+    if std.sys.Fs.exists("/data/.raft/staged")? && !std.sys.Fs.list("/data/.raft/staged")?.is_empty() { return false }
+    let fd=std.sys.Fs.open("/data/.raft/incoming",.ReadWriteCreateNoFollow)?
+    defer close_file(move fd)
+    let saved=std.sys.Fs.size(fd)?
+    if saved!=(if at==EXTENT { 0u64 } else { at }) || !send_message(0,"ready") { return false }
+    let buf: [u8;131072]=[0;131072]
+    let received=0u64
+    defer { if profile { std.sys.Stdio.eprintln("ha_ms stream bytes=$received") } }
+    while received<size {
+        if !channel_exact(0,mut buf) { return false }
+        if std.sys.Fs.write_at(fd,at+received,buf)?!=131072 { return false }
+        received+=131072
+    }
+    // No verified stage or log entry here. Normal receive_chunks checks
+    // every saved extent against the final manifest, including the hole.
+    true
+}
+
+fn offer_stream(slot: i32, at: u64, size: u64) -> bool needs { Native } {
+    send_message(slot,"stream") && send_message(slot,"$at") && send_message(slot,"$size") && message(slot)=="ready"
+}
+
+// A disposable child follows the worker's private file. Never wait for
+// the network in the upload loop. The parent stops us before publication.
+fn stream_upload() needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc }
+    fails { std.sys.IoError } {
+    let path=root()
+    if !path.starts_with("/data/.work/.staging/") || !path.ends_with(".partial") ||
+        path.contains("..") || path.split("/").len()!=5 || epoch()==0 { return }
+    let gate=std.sys.Fs.open("/data/.raft/stream-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move gate)
+    if (try std.sys.Fs.lock(gate,.ExclusiveNonBlocking)).is_err() { return }
+    let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer close_file(move fd)
+    let peers=stage_hosts()
+    if peers.len()!=2 { return }
+    let at=EXTENT
+    let a=true
+    let b=true
+    while a || b {
+        let size=stream_batch(std.sys.Fs.size(fd)?,at)
+        if size==0 { let _=readable(-1,3); continue }
+        let left: Option<std.os.Fd>=if a { (try stage_channel(peers[0],1)).ok() } else { .None }
+        defer { match move left { .Some(peer)=>close_channel(move peer,1), .None=>() } }
+        let right: Option<std.os.Fd>=if b { (try stage_channel(peers[1],2)).ok() } else { .None }
+        defer { match move right { .Some(peer)=>close_channel(move peer,2), .None=>() } }
+        a=left.is_some() && offer_stream(1,at,size)
+        b=right.is_some() && offer_stream(2,at,size)
+        let buf=std.bytes.Bytes.with_capacity(131072)
+        let end=at+size
+        while at<end && (a || b) {
+            buf.clear()
+            if std.sys.Fs.read_at(fd,at,131072,mut buf)?!=131072 { return }
+            a=a && channel_send(1,buf.view_of())
+            b=b && channel_send(2,buf.view_of())
+            at+=131072
+        }
+        a=a && message(1)=="received"
+        b=b && message(2)=="received"
+    }
+}

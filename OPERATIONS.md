@@ -1356,6 +1356,14 @@ for a partial file and a complete staging file per voter in addition to
 the log and working tree. The worker keeps at most one verified generation
 under `.raft/staged/`. A restart discards this slot.
 
+On `main`, one upload per leader can start transferring after 8 MiB
+of a PUT or part upload. The sender skips the first 4 MiB until the
+header is final. An interrupted or rejected upload can leave private
+bytes in `.raft/incoming`, including a hole at the start. The next
+transfer verifies saved chunks before reuse. Leave this file in place.
+If the sender is busy or unavailable, publication can still transfer
+the complete file. Budget for a temporary sender process on the leader.
+
 For a voter that falls behind compaction, allow room for an incoming
 checkpoint alongside its existing data. The worker builds it under
 `.raft/assembling/` and moves it to `.raft/received/` for Raft to install.
@@ -1367,9 +1375,8 @@ alone during recovery.
 
 On multipart completion each follower tries to assemble the object from
 its local parts. A missing or mismatched part triggers a full transfer.
-The leader still finishes receiving the upload before replication starts.
 The worker reduces network traffic on completion at the cost of extra
-local work and memory. Compare the [HA measurements](benchmarks/ha-writes.md#transfer-workers)
+local work and memory. Compare the [HA measurements](benchmarks/ha-writes.md#streaming-during-upload)
 with your own network and disk limits before enabling it.
 
 ## External copies from HA
