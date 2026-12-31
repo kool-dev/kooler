@@ -149,7 +149,9 @@ def storage():
 
 def standalone():
     bucket = "metrics-test"
-    settings = {"KOOLER_METRICS_TOKEN": "scrape", "KOOLER_WORKERS": "4"}
+    # Eight pooled HEAD connections can all stay open. Give the separate
+    # scrape connection a worker so it doesn't race their idle timeouts.
+    settings = {"KOOLER_METRICS_TOKEN": "scrape", "KOOLER_WORKERS": "9"}
     with tempfile.TemporaryDirectory() as root:
         with server(root, **settings) as (client, _):
             for call, kwargs in [

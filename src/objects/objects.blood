@@ -54,13 +54,26 @@ fn metadata(path: str) -> Metadata needs { std.sys.Env, std.sys.Fs, Native }
 
 fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Env, std.sys.Fs, Native }
     fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let (meta,_)=object_layout(fd,path)?
+    meta
+}
+
+fn object_layout(fd: std.os.Fd, path: str) -> (Metadata,u64) needs { std.sys.Env, std.sys.Fs, Native }
+    fails { std.sys.IoError, std.json.Bad, std.Malformed } {
     let buf = std.bytes.Bytes.new()
-    let n = std.sys.Fs.read_at(fd, 0, 16384, mut buf)?
+    // Most plain JSON headers fit in the first 2 KiB. Encrypted headers
+    // need the entire block to verify the salt and authentication tag.
+    let n = std.sys.Fs.read_at(fd, 0, 2048, mut buf)?
     let i = 0u64
     while i < n && buf.view_of()[i] != 10 { i += 1 }
-    if i == n { fail std.Malformed { at: i } }
+    if n==0 { fail std.Malformed { at: 0 } }
     let named=buf.view_of()[0]==35
     let encrypted = named || buf.view_of()[0] == 33
+    if n==2048 && (encrypted || i==n) {
+        n+=std.sys.Fs.read_at(fd,n,16384-n,mut buf)?
+        while i<n && buf.view_of()[i]!=10 { i+=1 }
+    }
+    if i == n { fail std.Malformed { at: i } }
     if named {
         if !valid_named_header(buf.view_of()) { fail std.sys.io(.Invalid,path) }
     } else if encrypted && !valid_header(buf.view_of()) { fail std.sys.io(.Invalid, path) }
@@ -76,12 +89,13 @@ fn metadata_fd(fd: std.os.Fd, path: str) -> Metadata needs { std.sys.Env, std.sy
     }
     if encrypted {
         if length != 16384 + meta.size + overhead(meta) { fail std.sys.io(.Invalid, path) }
-        return meta
+        return (meta,16384)
     }
     if length < meta.size || (length-meta.size != 16384+meta.index_size && length-meta.size != i+1) {
         fail std.sys.io(.Invalid, path)
     }
-    meta
+    let offset=length-meta.size-meta.index_size
+    (meta,offset)
 }
 
 fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, params: Map<str,str>, algorithm: str = "") -> http.Response
@@ -353,7 +367,9 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
     }
     if method != .Get && method != .Head { return error_response(405, "MethodNotAllowed") }
     if !exists { return error_response(404, "NoSuchKey") }
-    let meta = metadata(path)?
+    let file=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer { let _=try std.sys.Fs.close(move file) }
+    let (meta,offset)=object_layout(file,path)?
     if meta.deleted {
         let response = if params.contains("versionId") {
             let date = std.text.from_utf8_slice(http.date_header(std.time.parse_rfc3339(meta.modified)?))?
@@ -378,10 +394,8 @@ fn object(req: http.Request, base: str, dir: str, key: str, params: Map<str, str
         return http.Response.empty(304).with_header("ETag",meta.etag).with_header("Last-Modified",date[6..35].clone())
     }
     if condition == 412 { return error_response(412, "PreconditionFailed") }
-    let length = std.sys.Fs.stat(path)?.len - overhead(meta)
-    if meta.key != key || length < meta.size { return error_response(500, "InternalError") }
+    if meta.key != key { return error_response(500, "InternalError") }
     if params.contains("attributes") { return attributes(req,path,meta,date[6..35].clone())? }
-    let offset = length - meta.size
     let range = req.header("range")
     let part_count = 0u64
     let part_algorithm = ""

@@ -1,0 +1,27 @@
+namespace kooler
+
+test "plain object offsets cover short, long and legacy headers" {
+    provide { std.sys.Host, Native } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path="${tmp.path()}/photo.obj"
+        let meta=Metadata { key:"photo",size:3,etag:"etag",media:"text/plain",modified:"date",headers:Map.new<str,str>() }
+        for width in [1u64,3000u64] {
+            meta.headers.insert("x-amz-meta-note",std.text.repeat("a",width))
+            let header=std.json.encode(meta)
+            for offset in [header.len()+1,16384u64] {
+                std.sys.write_text(path,"$header\n${std.text.repeat(" ",offset-header.len()-1)}abc")?
+                let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+                defer close_file(move fd)
+                let (decoded,start)=object_layout(fd,path)?
+                assert start==offset && decoded.size==3 && decoded.headers==meta.headers
+            }
+        }
+        std.sys.write_text(path,std.text.repeat("a",2048))?
+        let missing: Option<Metadata>=try metadata(path)
+        assert missing.is_none()
+        std.sys.write_text(path,"${std.json.encode(meta)}\nab")?
+        let short: Option<Metadata>=try metadata(path)
+        assert short.is_none()
+    }
+}

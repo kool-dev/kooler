@@ -26,7 +26,7 @@ IMAGES = {
 
 
 @contextmanager
-def store(name, root):
+def store(name, root, *, direct=False):
     secret = secrets.token_hex(24)
     port = 9000
     env = dict(os.environ)
@@ -76,7 +76,16 @@ def store(name, root):
         env=env,
     )
     try:
-        url = "http://" + docker("port", node, f"{port}/tcp")
+        if direct:
+            address = docker(
+                "inspect",
+                "-f",
+                "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                node,
+            )
+            url = f"http://{address}:{port}"
+        else:
+            url = "http://" + docker("port", node, f"{port}/tcp")
         pid = docker("inspect", "-f", "{{.State.Pid}}", node)
         path = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::/")
         if node not in path:

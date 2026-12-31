@@ -155,6 +155,11 @@ To compare with an existing local Docker image, add `--compare IMAGE`
 and use an even number of trials. The driver switches the order each
 round. With two baseline images, use six trials to cover every ordering.
 
+For [1 MiB GET comparisons](benchmarks/README.md#standalone-1-mib-reads)
+on `main`, measure both the published port and the container's bridge
+address. On our Linux host the same Kooler build had a boto3 p95 of
+63 ms through the published port and 8.2 ms on the bridge.
+
 ```sh
 make test          # Blood tests, AWS CLI v2, boto3 and system tests; needs uv
 make js-test       # AWS SDK v3; needs Node 24+ and npm

@@ -320,7 +320,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
         req.header("x-amz-checksum-crc64nvme").is_some() || params.contains("x-amz-checksum-crc64nvme") || transfer.trailer == "x-amz-checksum-crc64nvme"
     let sha1 = std.crypto.Sha1.new()
     let crc64 = Crc64 {}
-    let buf = std.bytes.Bytes.with_capacity(131072)
+    let buf = if remaining==0 && !req.head.chunked { std.bytes.Bytes.new() } else { std.bytes.Bytes.with_capacity(131072) }
     while true {
         buf.clear()
         let chunk = if fixed { fixed_chunk(mut conn, mut buf, mut remaining) }
@@ -441,7 +441,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         audit_request(req,bucket,target,"",501,0,0)
         return send_reply(peer,error_response(501,"NotImplemented"),false)?
     }
-    if !website && !preflight && !anonymous && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, mut ctx) {
+    if !website && !preflight && !anonymous && !(browser_post(req) && params.len() == 0) && !authenticate(req, params, headers, mut ctx) {
         let presigned=params.contains("X-Amz-Signature")
         let code=match ctx.time_error {
             .Valid => "SignatureDoesNotMatch",

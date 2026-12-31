@@ -1,5 +1,49 @@
 # Streaming benchmarks
 
+## Standalone 1 MiB reads
+
+The network path made a bigger difference than the code changes on `main`.
+With four boto3 threads, Kooler read 690 MiB/s over Docker's bridge and
+492 MiB/s through a port published on loopback. Both other servers were
+faster through the published port. Kooler led on the bridge, including
+on the previous build. The test isolates the path difference but doesn't
+identify which network component caused it.
+
+| Client and path | Kooler `21fa42a` | Kooler `main` | RustFS 1.0.1 | SeaweedFS 3.96 |
+| --- | ---: | ---: | ---: | ---: |
+| boto3, published, MiB/s | 478 | 492 | 604 | 571 |
+| boto3, bridge, MiB/s | 699 | 690 | 612 | 542 |
+| Presigned, published, MiB/s | 1,019 | 1,094 | 1,373 | 1,344 |
+| Presigned, bridge, MiB/s | 2,620 | 2,524 | 1,458 | 1,476 |
+| boto3, published, p95 ms | 64.8 | 63.0 | 9.6 | 11.0 |
+| boto3, bridge, p95 ms | 8.5 | 8.2 | 9.8 | 10.9 |
+| boto3, published, peak anonymous MiB | 9.46 | 7.44 | 98.20 | 160.97 |
+
+On `main`, Kooler reuses parsed header names, skips a 128 KiB body
+buffer for empty requests and usually reads only 2 KiB of plain object
+metadata. It gets the payload offset from the same file size check.
+The throughput ranges overlap across builds. The clearest improvement
+was about 2 MiB less sampled anonymous memory in all four workloads.
+Published-port tail latency remains high.
+
+The [driver](../tests/compare_reads.py) rotated the four images over
+[four rounds](medium-reads.jsonl) and alternated which path ran first.
+Each fresh server stored 64 distinct 1 MiB objects. Four client threads
+ran 32 warmups then 1,024 timed downloads per client type. Boto3 signed
+each request. The second pass used Python HTTP connections and URLs
+signed before timing. Both verified SHA-256 and metadata on every GET.
+Values are medians of the four rounds. These warm-cache reads on the
+Linux host described below include client time. The two client types
+use different HTTP stacks, so their difference includes more than signing.
+
+Use a Linux host that can reach Docker bridge addresses, with the images
+from the [standalone comparison](#standalone-s3-comparison) and the old
+Kooler image tagged `kooler:get-21fa42a`:
+
+```sh
+uv run --with boto3==1.45.9 python tests/compare_reads.py kooler:get-21fa42a
+```
+
 ## Small standalone PUTs
 
 With four clients writing 4 KiB objects on `913c855`, the two catalog

@@ -41,6 +41,11 @@ descriptor still refers to the old photo after the rename. A new GET
 opens the replacement. Enable versioning if you also want to retrieve
 the old photo by version ID later.
 
+On `main`, Kooler reads the first 2 KiB of the object header and checks
+the file size to locate the payload. It reads the rest of the 16 KiB
+block for longer headers and for every encrypted object so it can
+authenticate the header. The on-disk format stays the same.
+
 On `main`, standalone servers with multiple workers use a file lock on
 `.catalog-open` to queue writers for SQLite's single WAL writer slot.
 Each worker takes the lock for the quota reservation and again for the

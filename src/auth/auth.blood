@@ -42,10 +42,10 @@ fn canonical_query(q: Map<str, str>) -> str {
 
 fn authorized(req: http.Request, q: Map<str, str>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let ctx = StreamAuth {}
-    authenticate(req, q, mut ctx) && ctx.access == access_key()
+    authenticate(req, q, header_names(req), mut ctx) && ctx.access == access_key()
 }
 
-fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+fn authenticate(req: http.Request, q: Map<str, str>, incoming: Vec<str>, mut ctx: StreamAuth) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
     let presigned = q.contains("X-Amz-Signature")
     let credential = ""
     let signed = ""
@@ -88,7 +88,6 @@ fn authenticate(req: http.Request, q: Map<str, str>, mut ctx: StreamAuth) -> boo
     if parts[3]!="s3" && parts[3]!="s3express" { return false }
     let names = signed.split(";")
     if !names.contains("host") || (!presigned && !names.contains("x-amz-date")) { return false }
-    let incoming = header_names(req)
     if incoming.is_empty() { return false }
     for name in incoming {
         if name.starts_with("x-amz-") && name != "x-amz-content-sha256" && !names.contains(name) { return false }

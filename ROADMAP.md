@@ -24,10 +24,17 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** profile 1 MiB reads against the [standalone comparison](benchmarks/README.md#standalone-s3-comparison)
-and measure upload latency and cold recovery memory against the v0.12 targets.
+**Next:** measure upload latency and cold recovery memory against the v0.12 targets.
+Investigate the high GET p95 through Docker's published port.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
 when three independent persistent volumes are available.
+
+On `main`, [1 MiB reads](benchmarks/README.md#standalone-1-mib-reads)
+used about 2 MiB less anonymous memory than `21fa42a`. Throughput varied
+by network path. Four rounds verified 65,536 downloads across both builds,
+RustFS and SeaweedFS. All 113 Blood tests passed in debug and release.
+The local S3 suite passed with a separate worker available for the metrics
+scrape while eight HEAD connections stayed open.
 
 On `main`, [shared catalog commits](benchmarks/README.md#small-standalone-puts)
 improved 4 KiB PUT throughput in all six pairs at four and eight clients.
