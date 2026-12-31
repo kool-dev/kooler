@@ -44,6 +44,11 @@ Investigate the high GET p95 through Docker's published port.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
 when three independent persistent volumes are available.
 
+On `main`, Clang analyzed all four native files and the storage encryption
+tests passed under ASan and UBSan on Linux amd64. The [HTTP checks](tests/http_security_test.py)
+verified rejection of ambiguous requests. The [storage checks](tests/storage_tamper_test.py)
+verified that reads failed after swapping, replacing or truncating encrypted blocks.
+
 On `main`, [1 MiB reads](benchmarks/README.md#standalone-1-mib-reads)
 used about 2 MiB less anonymous memory than `21fa42a`. Throughput varied
 by network path. Four rounds verified 65,536 downloads across both builds,

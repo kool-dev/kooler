@@ -186,6 +186,31 @@ concurrent writes, stale reads, a worker crash during overwrite, restart,
 corruption detection, a 136 MiB multipart transfer, replica downtime and
 client interoperability. The GitHub Actions workflow repeats these checks on Linux.
 
+### Security checks
+
+On `main`, `make s3-test` checks HTTP framing, private responses and
+reads from damaged encrypted objects. Run `make native-test` on Linux
+with Clang 16+, its sanitizer runtimes and OpenSSL headers. It analyzes
+the C sources and tests storage encryption under AddressSanitizer and
+UndefinedBehaviorSanitizer.
+
+To repeat the library scan on Ubuntu 24.04 with Docker:
+
+```sh
+make build
+python3 tools/rootfs.py --dpkg
+make security-scan
+```
+
+The scan fails on high or critical vulnerabilities with an available
+fix. The Linux release builds use `make image ROOTFS_FLAGS=--dpkg` to
+include package versions in the scratch image. Plain `make image`
+works without `dpkg` and omits the package records.
+
+On pull requests, pushes to `main` and Mondays, CI also scans Git
+history with Gitleaks, workflows with zizmor and the Helm chart with
+Trivy. Dependabot checks GitHub Actions weekly and npm packages monthly.
+
 ### Guest power loss
 
 On Linux amd64, `make power-test` builds a separate Debian test image
