@@ -188,9 +188,10 @@ key outside those disks and uses it on every boot. The disks and key
 survive guest resets and disappear when the test container exits.
 
 On `main`, run `KOOLER_POWER_STALL=1 make power-test` to pause both
-followers for 950 ms during each checkpoint setup. This exceeds the
-600 ms peer timeout. The test expects a 503 before the leader appends
-the setup PUT. It prints each voter's term, last index and commit index.
+followers twice for 950 ms during each checkpoint setup. This exceeds
+the 600 ms peer timeout. The leader can retry a missed heartbeat round
+while the original PUT waits. On every setup `503`, including a second
+failure, the driver prints each voter's term, last index and commit index.
 
 In either mode, the driver can retry one setup PUT per checkpoint after
 `ServiceUnavailable`. All voters must still be in the original term,

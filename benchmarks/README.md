@@ -1,5 +1,60 @@
 # Streaming benchmarks
 
+## Standalone S3 comparison
+
+On `main`, Kooler had the lowest sampled anonymous memory and the highest
+8 MiB read throughput in this test. SeaweedFS handled about three times
+as many 4 KiB writes. Both other servers read 1 MiB objects faster.
+
+| Workload | Kooler | RustFS 1.0.1 | SeaweedFS 3.96 |
+| --- | ---: | ---: | ---: |
+| 4 KiB PUT, requests/s | 222 | 230 | 682 |
+| 4 KiB GET, requests/s | 908 | 843 | 759 |
+| 1 MiB PUT, MiB/s | 153 | 97 | 227 |
+| 1 MiB GET, MiB/s | 408 | 528 | 528 |
+| 8 MiB PUT, MiB/s | 433 | 260 | 448 |
+| 8 MiB GET, MiB/s | 2,000 | 1,332 | 1,163 |
+| Peak anonymous memory, MiB | 9.2 | 157.6 | 416.4 |
+| Peak total cgroup memory, MiB | 323 | 464 | 713 |
+
+| Client p95 latency, ms | Kooler | RustFS | SeaweedFS |
+| --- | ---: | ---: | ---: |
+| 4 KiB PUT / GET | 22.5 / 8.1 | 25.0 / 8.6 | 8.8 / 9.6 |
+| 1 MiB PUT / GET | 31.8 / 11.5 | 47.2 / 10.7 | 28.2 / 12.4 |
+| 8 MiB PUT / GET | 85.8 / 21.9 | 152.6 / 30.6 | 93.7 / 39.1 |
+
+The [driver](../tests/compare_stores.py) ran one server at a time on
+an eight-vCPU AMD EPYC 9645 Linux host with Docker and Btrfs. Each run
+used a fresh directory on the same persistent filesystem. SeaweedFS ran
+its master, volume server, filer and S3 endpoint together. All servers
+used signed HTTP on loopback, without storage encryption or replication.
+Each kept its own write and sync defaults. This test did not establish
+equivalent crash durability across servers.
+
+Four boto3 threads shared a client with retries disabled. Each trial
+warmed up with four PUTs and GETs per size, then wrote and read 256
+4 KiB, 64 1 MiB and 24 8 MiB objects. Each object had different
+deterministic bytes. GET timings include SHA-256 and metadata checks.
+Reads followed writes and could use the page cache. These short runs
+include client overhead and do not measure sustained disk throughput.
+
+Values are medians of [three trials](standalone-stores.jsonl) with rotating
+server order. For example, SeaweedFS 8 MiB PUTs ranged from 391 to
+523 MiB/s and Kooler's from 408 to 454 MiB/s. Treat small differences
+with caution. Memory is the median of each trial's highest sampled
+server cgroup value across all six workloads. Samples about 20 ms apart
+can miss spikes. Total memory includes file cache.
+
+Run from the repository root on Linux with readable Docker cgroup v2
+counters and a writable checkout on the filesystem you want to test:
+
+```sh
+make image
+docker pull rustfs/rustfs:1.0.1
+docker pull chrislusf/seaweedfs:3.96
+uv run --with boto3==1.45.9 python tests/compare_stores.py > comparison.jsonl
+```
+
 ## Multipart completion retries
 
 Run the [driver](../tests/completion_bench.py) from the repository root

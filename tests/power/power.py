@@ -216,26 +216,27 @@ def prepare_checkpoint(vm, leader, before, current, prefix, body):
     expected = before["commit"]
     assert before["last"] == expected < target
     retried = False
+    paused = set()
     inject = os.getenv("KOOLER_POWER_STALL") == "1"
     while expected < target - 1:
         key = f"{prefix}/{expected + 1}"
-        stall = inject and expected == before["commit"] + 5 and not retried
+        stall = inject and expected - before["commit"] in (5, 10) and key not in paused
         if stall:
+            paused.add(key)
             command(vm, "stall", leader)
         try:
             current[key] = put(s3, key, body)
         except ClientError as exc:
-            if (
-                exc.response["Error"]["Code"] != "ServiceUnavailable"
-                or retried
-                or (inject and not stall)
-            ):
+            if exc.response["Error"]["Code"] != "ServiceUnavailable":
                 raise
             disks = [state(vm, i) for i in range(3)]
             positions = [(d["term"], d["last"], d["commit"]) for d in disks]
             print(
-                f"Setup 503 on {key}: leader {leader}, expected {expected}, (term,last,commit) {positions}"
+                f"Setup 503 on {key}: leader {leader}, expected {expected}, "
+                f"retry used={retried}, (term,last,commit) {positions}"
             )
+            if retried or (inject and not stall):
+                raise
             if any(d["term"] != before["term"] or d["last"] > expected for d in disks):
                 raise
             if ready(leader) != leader:
@@ -246,7 +247,8 @@ def prepare_checkpoint(vm, leader, before, current, prefix, body):
             print(f"Quorum restored without an append; retrying {key} once")
             retried = True
             continue
-        assert not stall, "follower pause missed the setup PUT"
+        if stall:
+            print(f"Follower pause on {key}: PUT acknowledged without client retry")
         expected += 1
     assert state(vm, leader) == dict(before, last=target - 1, commit=target - 1)
     return target

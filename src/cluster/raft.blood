@@ -255,10 +255,12 @@ fn accept_rpc(mut voter: Voter, req: Rpc) -> Answer needs { Native, std.sys.Fs, 
     yes
 }
 
+priv const PEER_TIMEOUT_MS: u64 = 600
+
 fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, slot: i32 = 1) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
     fails { std.sys.IoError } {
     let no = Answer { term: 0 }
-    let .Some(fd)=(try open_channel(host,9001,slot,600)).ok() else { return no }
+    let .Some(fd)=(try open_channel(host,9001,slot,PEER_TIMEOUT_MS.to_i32())).ok() else { return no }
     defer close_channel(move fd,slot)
     if !send_message(slot,std.json.encode(req)) { return no }
     let first = std.json.decode<Answer>(message(slot)) ?? no
@@ -385,6 +387,26 @@ test "either higher term fences a concurrent acknowledgement even if the other p
     assert pair_term(7,ack,Answer { term:0 })==7
 }
 
+// A shared scheduling or I/O stall can expire both heartbeat sockets.
+// Allow one fresh pair before backing off both peers. Never resend data,
+// discard a term-bearing reply, or start another round near the deadline.
+fn retry_heartbeat(op: str, left: Answer, right: Answer, start: u64, now: u64, deadline: u64) -> bool {
+    op=="beat" && left.term==0 && right.term==0 &&
+        now-start>=PEER_TIMEOUT_MS && now+PEER_TIMEOUT_MS<deadline
+}
+
+test "quorum retry only covers a timed out pair of heartbeats with election time remaining" {
+    let missed=Answer { term:0 }
+    assert retry_heartbeat("beat",missed,missed,100,700,1800)
+    assert !retry_heartbeat("beat",missed,missed,100,105,1800)
+    assert !retry_heartbeat("beat",missed,missed,100,1200,1800)
+    for op in ["append","snapshot"] { assert !retry_heartbeat(op,missed,missed,100,700,1800) }
+    for reply in [Answer { term:7,ok:true },Answer { term:8 },Answer { term:7,want:4 }] {
+        assert !retry_heartbeat("beat",reply,missed,100,700,1800)
+        assert !retry_heartbeat("beat",missed,reply,100,700,1800)
+    }
+}
+
 fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let votes = 1u64
@@ -398,7 +420,12 @@ fn majority(mut voter: Voter) -> bool needs { Native, std.sys.Fs, std.sys.Stdio,
         // Both tasks borrow the same immutable log generation. Only the
         // coordinator advances cursors, compacts or changes terms after join.
         let plan = prepare_replication(voter,at)?
-        let (left,right) = send_pair(voter.hosts[a],voter.hosts[b],plan)?
+        let first = send_pair(voter.hosts[a],voter.hosts[b],plan)?
+        let (left,right) = if first.0.term==0 && first.1.term==0 &&
+            retry_heartbeat(plan.req.op,first.0,first.1,now,millis(),voter.deadline) {
+            std.sys.Stdio.eprintln("Kooler: retrying quorum heartbeat term=${voter.disk.term} commit=${voter.disk.commit}")
+            send_pair(voter.hosts[a],voter.hosts[b],plan)?
+        } else { first }
         let term = pair_term(voter.disk.term,left,right)
         if term>voter.disk.term {
             follow(mut voter,term,3)?

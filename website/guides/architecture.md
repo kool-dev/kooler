@@ -377,6 +377,13 @@ voters over mutual TLS. A successful write requires a majority: the leader
 and at least one follower. Reads also require quorum confirmation, so an
 isolated former leader can't serve a stale copy of the photo.
 
+On `main`, if neither caught-up follower returns a term during a parallel
+heartbeat round lasting at least 600 ms, the leader can send one fresh
+pair of heartbeats. It does so only when more than 600 ms remain before
+its election deadline. The leader still needs a current-term majority.
+This retry never resends an append, snapshot or client write. A sustained
+outage can take an extra peer timeout to surface as a `503`.
+
 On `main`, an exact multipart completion retry can read the saved receipt
 under that same quorum guarantee. The worker holds the exclusive publication
 lock from the initial majority check through receipt validation. It skips

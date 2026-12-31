@@ -24,8 +24,8 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** investigate the intermittent checkpoint setup `503`, then
-measure upload latency and cold recovery memory against the v0.12 targets.
+**Next:** profile small writes against the [standalone comparison](benchmarks/README.md#standalone-s3-comparison)
+and measure upload latency and cold recovery memory against the v0.12 targets.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
 when three independent persistent volumes are available.
 
@@ -548,9 +548,19 @@ tag identifies a build; production readiness requires the checks below.
   [79e7ec1 guest run](https://github.com/kool-dev/kooler/actions/runs/52781736465/job/163372091677),
   all three voters were at term 4, last index 138. Commits were 137, 138
   and 138. Leader 2 reported ready before the single retry of `checkpoint/139`.
-- [ ] Diagnose the second 503 during checkpoint setup. Preserve the one-retry
-  limit and inspect the voter state at that failure. Separately, one lifecycle guest
-  reported an RCU stall before startup. An unchanged rerun passed.
+- [x] Reproduce a second setup `503` on `e59386d` by stalling both
+  followers twice. All three voters stayed in term 1 at last index 18,
+  with commits 17, 17 and 18. The second PUT never appended. The original
+  CI failure lacked a second state sample, so its exact cause remains unknown.
+  On `main`, a single fresh heartbeat round handled four 950 ms pauses
+  without a client retry. [QEMU](tests/power/power.py) recovered 250 versions
+  and a delete marker at commit 258. In both encrypted replication modes,
+  a longer isolation rejected PUT, GET and DELETE with `503`. All voters
+  converged after healing and returned the last acknowledged bytes.
+- [x] Compare standalone [Kooler, RustFS and SeaweedFS](benchmarks/README.md#standalone-s3-comparison).
+  Three rounds verified 3,096 downloads plus warmups. Kooler used 9.2 MiB
+  median peak anonymous memory. SeaweedFS handled 682 small PUTs/s to
+  Kooler's 222. All 110 Blood tests passed in debug and release.
 - [x] Upgrade `main` to Blood 0.0.28 and lock all seven dependencies.
   All 110 debug and release tests passed. Encrypted KinD verified 23
   acknowledged versions across a 30-second partition and restored commit

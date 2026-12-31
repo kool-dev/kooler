@@ -1,0 +1,191 @@
+"""Compare standalone S3 servers on one Linux Docker host."""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import random
+import secrets
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+import boto3
+from benchmark import BUCKET, MIB, docker, measure, sample
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+IMAGES = {
+    "kooler": "kooler:local",
+    "rustfs": "rustfs/rustfs:1.0.1",
+    "seaweedfs": "chrislusf/seaweedfs:3.96",
+}
+
+
+@contextmanager
+def store(name, root):
+    secret = secrets.token_hex(24)
+    port = 9000
+    env = dict(os.environ)
+    flags = []
+    args = []
+    data = root / "data"
+    data.mkdir()
+    if name == "seaweedfs":
+        port = 8333
+        config = root / "s3.json"
+        identity = {
+            "name": "bench",
+            "credentials": [{"accessKey": "bench", "secretKey": secret}],
+            "actions": ["Admin", "Read", "Write", "List", "Tagging"],
+        }
+        config.write_text(json.dumps({"identities": [identity]}))
+        flags = ["-v", f"{config}:/s3.json:ro", "--entrypoint", "/usr/bin/weed"]
+        args = [
+            "server",
+            "-dir=/data",
+            "-ip=127.0.0.1",
+            "-ip.bind=0.0.0.0",
+            "-master.volumeSizeLimitMB=1024",
+            "-volume.max=8",
+            "-s3",
+            "-s3.config=/s3.json",
+        ]
+    else:
+        prefix = name.upper()
+        env[f"{prefix}_SECRET_KEY"] = secret
+        flags = ["-e", f"{prefix}_ACCESS_KEY=bench", "-e", f"{prefix}_SECRET_KEY"]
+        if name == "rustfs":
+            flags += ["-e", "RUSTFS_OBS_LOG_DIRECTORY=/tmp"]
+    node = docker(
+        "run",
+        "-d",
+        "--no-healthcheck",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "-v",
+        f"{data}:/data",
+        "-p",
+        f"127.0.0.1::{port}",
+        *flags,
+        IMAGES[name],
+        *args,
+        env=env,
+    )
+    try:
+        url = "http://" + docker("port", node, f"{port}/tcp")
+        pid = docker("inspect", "-f", "{{.State.Pid}}", node)
+        path = Path(f"/proc/{pid}/cgroup").read_text().strip().removeprefix("0::/")
+        if node not in path:
+            raise RuntimeError("Expected per-container cgroup v2 counters")
+        group = Path("/sys/fs/cgroup") / path
+        with closing(
+            boto3.client(
+                "s3",
+                endpoint_url=url,
+                region_name="us-east-1",
+                aws_access_key_id="bench",
+                aws_secret_access_key=secret,
+                config=Config(
+                    signature_version="s3v4",
+                    s3={"addressing_style": "path"},
+                    retries={"max_attempts": 0},
+                    proxies={},
+                    connect_timeout=2,
+                    read_timeout=30,
+                    request_checksum_calculation="when_required",
+                    response_checksum_validation="when_required",
+                ),
+            )
+        ) as client:
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    client.list_buckets()
+                    break
+                except (BotoCoreError, ClientError):
+                    if (
+                        time.monotonic() >= deadline
+                        or docker("inspect", "-f", "{{.State.Running}}", node) != "true"
+                    ):
+                        raise
+                    time.sleep(0.25)
+            client.create_bucket(Bucket=BUCKET)
+            yield client, group
+    except Exception:
+        docker("logs", "--tail", "12", node)
+        raise
+    finally:
+        docker("rm", "-fv", node)
+
+
+def workload(client, group, pool, info, size, count):
+    # Negative indices select the four extra warmup objects.
+    rng = random.Random(size)
+    payloads = [rng.randbytes(size) for _ in range(count + 4)]
+    digests = [hashlib.sha256(payload).digest() for payload in payloads]
+
+    def transfer(i, op):
+        key = f"{size}/{i}"
+        start = time.perf_counter()
+        if op == "PUT":
+            client.put_object(
+                Bucket=BUCKET, Key=key, Body=payloads[i], Metadata={"id": key}
+            )
+        else:
+            result = client.get_object(Bucket=BUCKET, Key=key)
+            received = hashlib.sha256()
+            with result["Body"] as body:
+                while block := body.read(256 * 1024):
+                    received.update(block)
+            if received.digest() != digests[i] or result["Metadata"]["id"] != key:
+                raise ValueError(f"Incorrect data or metadata for {key}")
+        return (time.perf_counter() - start) * 1000
+
+    for op in ("PUT", "GET"):
+        list(pool.map(transfer, range(-4, 0), [op] * 4))
+    for op in ("PUT", "GET"):
+
+        def work(op=op):
+            return list(pool.map(transfer, range(count), [op] * count))
+
+        timings, metrics = measure([group], work)
+        timings.sort()
+        row = dict(info, op=op, bytes=size, count=count, **metrics)
+        row["ops_s"] = count / metrics["seconds"]
+        row["mib_s"] = size * row["ops_s"] / MIB
+        for p in (50, 95, 99):
+            row[f"p{p}_ms"] = timings[math.ceil(count * p / 100) - 1]
+        print(json.dumps(row), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--smoke", action="store_true")
+    args = parser.parse_args()
+    names = list(IMAGES)
+    for trial in range(1 if args.smoke else 3):
+        for name in names[trial:] + names[:trial]:
+            with (
+                tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp,
+                store(name, Path(tmp)) as (client, group),
+                ThreadPoolExecutor(4) as pool,
+            ):
+                info = {
+                    "store": name,
+                    "trial": trial + 1,
+                    "concurrency": 4,
+                    "image": docker("image", "inspect", "-f", "{{.Id}}", IMAGES[name]),
+                    "idle_anon_mib": sample([group])[2],
+                }
+                for size, count in [(4096, 256), (MIB, 64), (8 * MIB, 24)]:
+                    workload(
+                        client, group, pool, info, size, 4 if args.smoke else count
+                    )
+
+
+if __name__ == "__main__":
+    main()
