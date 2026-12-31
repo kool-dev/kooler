@@ -58,6 +58,7 @@ test "restart requires a clean working tree bound to this committed log prefix" 
 
 // A writer holds the publication lock until the coordinator has saved
 // the new prefix. Make the dirty flag durable before the first mutation.
+// This can fail after creating the flag. Callers must arm an abort first.
 fn begin_publication(journal: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.write_text(journal,"")?
     sync_dir("/data/.work")?

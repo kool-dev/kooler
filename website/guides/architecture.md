@@ -559,6 +559,11 @@ the files, a follower clears its saved position and a leader records a
 pending write. This lets Kooler detect a crash between installing a file
 and updating its SQLite row.
 
+On `main`, a leader steps down if it can't create, sync or remove that
+pending-write record. The request returns `503`, and the voters elect a
+leader that rebuilds or replays its working files before serving. If only
+the removal failed, the write has already committed.
+
 An interrupted update, missing catalog, invalid position or gap in the log
 forces a rebuild from the committed checkpoint and log. Allow minutes for
 a full rebuild on a large store, even if a routine restart takes seconds.

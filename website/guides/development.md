@@ -168,6 +168,7 @@ make image
 make ha-test       # same image, disposable four-node kind cluster
 KOOLER_PARTITION_ROUNDS=3 make ha-test  # repeat the 30-second partition three times
 make power-test    # power loss and full disks in a disposable Linux guest
+uv run --with boto3 python tests/publication_fault_test.py  # failed journal calls; needs make image
 python3 tests/docker_test.py
 uv run --with boto3 python tests/load.py --objects 10000
 uv run --with boto3 python tests/large_test.py  # requires 10 GiB free

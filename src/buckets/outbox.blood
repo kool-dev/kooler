@@ -172,11 +172,9 @@ fn send_event(path: str, reserve: u64) -> bool
         // A deleted destination can never regain its creation identity.
         let ha=cluster_member()
         let journal="${root()}/.changes"
-        if ha {
-            if std.sys.Fs.exists(journal)? { return false }
-            begin_publication(journal)?
-        }
+        if ha && std.sys.Fs.exists(journal)? { return false }
         errdefer { if ha { let _=barrier("abort") } }
+        if ha { begin_publication(journal)? }
         acknowledge_event(path)?
         if ha {
             if !publish_changes() { fail std.sys.io(.Invalid,journal) }
