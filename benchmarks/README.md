@@ -449,12 +449,15 @@ Each had its own Raft state, working tree and SQLite database.
 | C, `542ce9f` | Cold recovery | 322.54 s | 455.2 MiB | 3272.7 MiB |
 | Blood, `96bc4af` | Cold recovery | 383.09 s | 514.0 MiB | 4975.1 MiB |
 | Blood, batched | Cold recovery | 305.37 s | 514.6 MiB | 5364.2 MiB |
+| Blood, paged replay | Cold recovery | 305.20 s | 69.0 MiB | 1898.7 MiB |
 | C, `542ce9f` | Leader paused | 3.15 s | 7.0 MiB | 467.1 MiB |
 | Blood, `96bc4af` | Leader paused | 4.67 s | 6.9 MiB | 2039.9 MiB |
 | Blood, batched | Leader paused | 5.06 s | 6.7 MiB | 707.8 MiB |
+| Blood, paged replay | Leader paused | 4.76 s | 5.1 MiB | 90.8 MiB |
 | C, `542ce9f` | Restart after SIGKILL | 3.30 s | 14.2 MiB | 20.7 MiB |
 | Blood, `96bc4af` | Restart after SIGKILL | 2.50 s | 17.6 MiB | 23.8 MiB |
 | Blood, batched | Restart after SIGKILL | 2.49 s | 13.7 MiB | 19.1 MiB |
+| Blood, paged replay | Restart after SIGKILL | 3.56 s | 14.0 MiB | 19.7 MiB |
 
 The cold timer starts after container setup, so it excludes some startup
 work. The driver sampled aggregate cgroup memory roughly every 100 ms
@@ -462,7 +465,16 @@ across three voters, or two while the leader was paused. Total memory
 includes kernel charges and file cache. Each result comes from one run.
 Election timing varies between runs.
 
-On `main`, batching cut cold recovery by 77.72 seconds compared with
+The [paged reader](../src/cluster/replay_entry.blood) cut peak anonymous
+memory by 445.6 MiB (86.6%) compared with the batched run. Cold readiness
+changed by less than a second. Restart took 1.07 seconds longer, including
+3.14 seconds to commit the new leader's entry. The largest sampled WAL
+was 8.11 MiB. This run used the recovery code in `49f8a39` before the
+version bump, image `sha256:f4e3c5f328d9f93eee649b3362cd83090a188a1bd2c6798b31ee6699f400c0b9`.
+The reader limits the file list it decodes at once. Directory tracking,
+SQLite and the filesystem cache still depend on the workload.
+
+Batching cut cold recovery by 77.72 seconds compared with
 the first Blood run. Peak anonymous memory remained 59.4 MiB above the
 C baseline. During failover, the new leader committed its election entry
 at 4.74 seconds and reached readiness 0.32 seconds later.
@@ -488,7 +500,7 @@ For a smaller test that also kills a follower between file installation
 and SQLite update and interrupts a leader with a pending write, run:
 
 ```sh
-uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
+uv run --with boto3 python tests/recovery_bench.py 5000 --interrupt
 ```
 
 ## First baseline

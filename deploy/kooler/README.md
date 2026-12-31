@@ -29,7 +29,7 @@ for the SQLite WAL.
 ## Install
 
 The [Helm repository](https://kool-dev.github.io/kooler/) publishes each chart
-with its matching image. Version 0.11.0 supports Linux amd64 and arm64.
+with its matching image. Version 0.12.0 supports Linux amd64 and arm64.
 To use the profiles and commands below
 without cloning the repository, download the chart into an empty directory:
 
@@ -38,22 +38,22 @@ helm repo add kooler https://kool-dev.github.io/kooler/
 helm repo update kooler
 helm search repo kooler/kooler --versions
 mkdir -p deploy
-helm pull kooler/kooler --version 0.11.0 --untar --untardir deploy
+helm pull kooler/kooler --version 0.12.0 --untar --untardir deploy
 ```
 
-For a standalone install you can also use `kooler/kooler --version 0.11.0`
+For a standalone install you can also use `kooler/kooler --version 0.12.0`
 directly in place of `deploy/kooler`. The repository package defaults to
 the versioned GHCR image. The source checkout defaults to `kooler:local`
 for kind development.
 
-Use the public `ghcr.io/kool-dev/kooler:0.11.0` image.
+Use the public `ghcr.io/kool-dev/kooler:0.12.0` image.
 To run a local build, run `make image` and publish `kooler:local` to a
 registry the cluster can reach. Create the namespace and provision a Secret named
 `kooler-credentials` with `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` using
 your secret manager. Keep credentials out of Helm values. For a private
 registry, supply `imagePullSecrets` as a list of `{name: ...}` entries.
 
-For example, set `IMAGE=ghcr.io/kool-dev/kooler:0.11.0`
+For example, set `IMAGE=ghcr.io/kool-dev/kooler:0.12.0`
 or pin the digest returned by the registry. For private images, create a
 `ghcr` image pull Secret in `storage` with a read-only package token and add
 `--set-string 'imagePullSecrets[0].name=ghcr'` to the installation command.
@@ -152,7 +152,7 @@ Standalone volume formats are unchanged.
 
 The headless Service publishes peer DNS names before readiness. Allow pod
 traffic on TCP 9001 (Raft) and 9002 (forwarding) only between voters.
-On `main`, `haChunks: true` also requires private TCP 9003 between voters
+In v0.12.0, `haChunks: true` also requires private TCP 9003 between voters
 for [resumable transfers and multipart reuse](../../OPERATIONS.md#resumable-ha-transfers).
 Upgrade every voter before enabling it. The default is `false`.
 With this option, a temporary sender can copy complete chunks to peers
@@ -238,7 +238,7 @@ for the Grafana dashboard, quota query and accounting limits.
 
 ### Background archive restores
 
-On `main`, set `restoreSeconds: 10` for standalone or HA to schedule new
+In v0.12.0, set `restoreSeconds: 10` for standalone or HA to schedule new
 [archive restores](../../OPERATIONS.md#restore-an-archived-object) after
 10 seconds for Standard, 20 for Bulk or 5 for Expedited. Clients can
 [upgrade pending jobs](../../OPERATIONS.md#speed-up-a-pending-restore).

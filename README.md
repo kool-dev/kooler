@@ -22,7 +22,9 @@ run the same image on a [three-node cluster](https://kool-dev.github.io/kooler/a
 
 ## Run locally
 
-See the [v0.11.0 release notes, binaries and checksums](https://github.com/kool-dev/kooler/releases/tag/v0.11.0).
+See the [v0.12.0 release notes, binaries and checksums](https://github.com/kool-dev/kooler/releases/tag/v0.12.0).
+Before upgrading, review the [retired S3 operations](OPERATIONS.md#retired-s3-operations)
+and [S3 Select migration](OPERATIONS.md#upgrading-from-a-build-with-s3-select).
 Choose [Linux amd64 or arm64](website/guides/development.md#linux-release-archives)
 or [standalone on Apple Silicon](website/guides/development.md#macos-on-apple-silicon)
 with Homebrew OpenSSL.
@@ -30,7 +32,7 @@ with Homebrew OpenSSL.
 To run the Linux amd64 or arm64 image with a persistent Docker volume:
 
 ```sh
-export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.11.0
+export KOOLER_IMAGE=ghcr.io/kool-dev/kooler:0.12.0
 export KOOLER_ACCESS_KEY=local
 export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
 

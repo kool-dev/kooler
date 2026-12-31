@@ -41,7 +41,7 @@ identifies the completed upload. Use its `VersionId` to read those bytes.
 A plain GET still selects the latest version. Retrying leaves live usage
 unchanged and emits no second completion event.
 
-On `main`, both HA transfer modes can assemble an object of at least
+In v0.12.0, both HA transfer modes can assemble an object of at least
 4 MiB before publication. Allow space on the leader for one private
 assembly alongside the uploaded parts. Other completions can queue on
 `.staging/assembly-lock`. A concurrent abort can return `NoSuchUpload`
@@ -98,7 +98,7 @@ Restart after an interrupted catalog update to trigger recovery. Run
 `kooler reindex` with the server stopped to rebuild from object files.
 Preserve the database and WAL for the replication queue.
 
-On `main`, multi-worker standalone servers with no bucket quota can
+In v0.12.0, multi-worker standalone servers with no bucket quota can
 share catalog commits for PUTs up to 64 KiB. Keep `.staging/commits`
 private and leave its files alone while Kooler runs. They contain keys
 and catalog metadata. Kooler removes them on startup.
@@ -337,7 +337,7 @@ Upgrade all voters and recovery tools before creating a directory bucket.
 
 ### Retired S3 operations
 
-On `main`, the BitTorrent, Object Lambda, Transfer Acceleration and
+In v0.12.0, the BitTorrent, Object Lambda, Transfer Acceleration and
 Requester Pays APIs return `501 NotImplemented`. Disable acceleration in
 your client and use `GetObject` for downloads. Finish any pending local
 Object Lambda requests before upgrading. Older response files are no
@@ -1083,7 +1083,7 @@ rounds up to the next midnight UTC. `Standard` and `Bulk` work for both
 classes. `GLACIER` and Intelligent-Tiering `ARCHIVE_ACCESS` also accept
 `Expedited`. Both deep archive tiers reject it with `400 InvalidRequest`.
 
-On `main`, use `KOOLER_RESTORE_SECONDS=0` (default) for immediate access
+In v0.12.0, use `KOOLER_RESTORE_SECONDS=0` (default) for immediate access
 or `1`–`86400` for background jobs. This sets the Standard delay in seconds.
 For example, `KOOLER_RESTORE_SECONDS=10` schedules Bulk after 20 seconds,
 Standard after 10 and Expedited after 5. The bytes stay on the same volume.
@@ -1142,7 +1142,7 @@ and returns 200.
 
 ##### Upgrading from a build with S3 Select
 
-On `main`, `SelectObjectContent` and `RestoreObject` with `Type=SELECT`
+In v0.12.0, `SelectObjectContent` and `RestoreObject` with `Type=SELECT`
 return `501 NotImplemented`. To query archived data, restore the object,
 then read it with `GetObject` in your query tool.
 
@@ -1367,7 +1367,7 @@ for a partial file and a complete staging file per voter in addition to
 the log and working tree. The worker keeps at most one verified generation
 under `.raft/staged/`. A restart discards this slot.
 
-On `main`, one upload per leader can start transferring after 8 MiB
+In v0.12.0, one upload per leader can start transferring after 8 MiB
 of a PUT or part upload. The sender skips the first 4 MiB until the
 header is final. An interrupted or rejected upload can leave private
 bytes in `.raft/incoming`, including a hole at the start. The next

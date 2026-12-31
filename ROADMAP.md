@@ -5,7 +5,7 @@ written in Blood. Run one server on Linux or Apple Silicon, or a highly availabl
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Current release:** [v0.11.0](https://github.com/kool-dev/kooler/releases/tag/v0.11.0)
+**Current release:** [v0.12.0](https://github.com/kool-dev/kooler/releases/tag/v0.12.0)
 for Linux amd64 and arm64 and standalone macOS arm64.
 Both deployment modes still need production qualification.
 
@@ -18,14 +18,14 @@ and failure testing continues throughout.
 | Priority | Target | Evidence needed |
 | --- | --- | --- |
 | 1. Practical S3 compatibility | v0.11.0 released | Signed clients verified versioned reads, copies and multipart retries after standalone restart and encrypted HA failover. See the [release notes](releases/v0.11.0.md). |
-| 2. Storage and replication efficiency | v0.12.0 | Start chunk transfer before upload completion. Compare lock time, p95 latency and transferred bytes with the [baseline](benchmarks/README.md). Beat the 514.6 MiB cold recovery peak across three voters on the same million-key workload. |
+| 2. Storage and replication efficiency | v0.12.0 released | [Streaming PUTs and multipart assembly](benchmarks/ha-writes.md) reduced median lock time by 35% and 68% respectively. [Million-key recovery](benchmarks/README.md#ha-recovery-with-one-million-keys) peaked at 69.0 MiB of anonymous memory across three voters. |
 | 2. [Physical storage tiering](#physical-storage-tiering) | Future, unscheduled | Move inactive versions from SSD to HDD and restore them safely. Qualify local tiers and [separate Helm PVCs](#helm-deployment-for-local-tiers) in standalone and HA before adding a remote S3 archive. |
 | 3. Move remaining application logic into Blood | Each release | Review the four native files (378 lines at the macOS port) against each Blood upgrade. Require process crash, shutdown, TLS and encrypted recovery tests for replacements. Keep maintained cryptographic libraries. |
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** reduce cold recovery memory and measure the remaining time spent
-on follower assembly and Raft publication against the v0.12 targets.
+**Next:** reconcile usage after failover and restore. Measure the remaining
+time spent on follower assembly and Raft publication.
 Investigate the high GET p95 through Docker's published port.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
 when three independent persistent volumes are available.
@@ -79,6 +79,14 @@ measurement or review is recorded here or linked from the change. A release
 tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
+
+- [x] Release [v0.12.0](https://github.com/kool-dev/kooler/releases/tag/v0.12.0)
+  at `49f8a39`. [Conformance](https://github.com/kool-dev/kooler/actions/runs/52882728505)
+  and [macOS standalone](https://github.com/kool-dev/kooler/actions/runs/52882728506)
+  passed. Verified the annotated tag on origin, three native archive checksums
+  and anonymous pulls for both Linux platforms after [publication](https://github.com/kool-dev/kooler/actions/runs/52884070387).
+  The version and `latest` shared digest
+  `sha256:38b28e8ab9c1c48b5d82d6d3d0b64fe2cf01e64ac71f64f90c24c29b572c5589`.
 
 - [x] Release v0.11.0 at `4fb7945`. [Parallel conformance](https://github.com/kool-dev/kooler/actions/runs/52789247041)
   took 9m12s, down from [20m20s](https://github.com/kool-dev/kooler/actions/runs/52786958483)
@@ -648,8 +656,12 @@ Keep existing single-volume installs working without a values change.
   reached readiness in 305.37 seconds cold and 2.49 seconds after SIGKILL.
   Both followers had one million rows and six bytes of usage before failover.
   A 100,000-key run also recovered interrupted replay and publication.
-- [ ] Reduce peak anonymous memory during cold reconstruction. The batched
-  Blood run used 514.6 MiB across three voters, up from 455.2 MiB with C.
+- [x] Read committed file lists in 256 KiB pages. Peak anonymous memory
+  across three voters fell from 514.6 to 69.0 MiB in the
+  [million-key run](benchmarks/README.md#ha-recovery-with-one-million-keys).
+  Cold readiness took 305.20 seconds, failover 4.76 seconds and restart
+  3.56 seconds. All three catalogs reached commit 8. A separate 5,000-key
+  run recovered interrupted follower replay and an interrupted leader write.
 - [x] Cut guest power during checkpoint creation and immediately after
   an acknowledged overwrite on `main`. [The QEMU test](tests/power/power.py)
   recovered two standalone versions and all 125 HA versions plus a delete
