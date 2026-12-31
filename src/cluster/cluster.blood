@@ -227,6 +227,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     std.sys.Fs.remove_tree("/data/.raft/staged")?
     std.sys.Fs.remove_tree("/data/.raft/received")?
     std.sys.Fs.remove_tree("/data/.raft/assembling")?
+    std.sys.Fs.remove_tree("/data/.raft/prefill")?
     let chunks=if std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1") {
         let pid=cluster_child("chunks","/data",0)
         if pid<=0 { fail std.sys.io(.Invalid,"chunk worker") }

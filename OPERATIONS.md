@@ -1410,6 +1410,10 @@ alone during recovery.
 
 On multipart completion each follower tries to assemble the object from
 its local parts. A missing or mismatched part triggers a full transfer.
+On `main`, budget up to 512 MiB per voter for a private unencrypted
+assembly in `.raft/prefill`. A failed or aborted request can leave this
+file behind until another assembly or a restart. The follower verifies
+the complete generation before it can count toward a write.
 The worker reduces network traffic on completion at the cost of extra
 local work and memory. Compare the [HA measurements](benchmarks/ha-writes.md#streaming-during-upload)
 with your own network and disk limits before enabling it.

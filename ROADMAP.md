@@ -491,8 +491,9 @@ tag identifies a build; production readiness requires the checks below.
   p95 at 510 ms serial and 247 ms concurrent. Test higher-term precedence
   in Blood and interrupt both transfers during a 128 MiB encrypted overwrite
   in Kubernetes. Verify minority refusal, leader change and recovery.
-- [ ] Set regression limits from the baseline. Verify memory stays bounded
-  as object sizes grow and measure listings with a million keys.
+- [x] Set [HA regression limits](benchmarks/performance-checks.md) for
+  16 and 128 MiB requests. A signed listing checked a million keys in
+  68.33 seconds. Larger payloads still need qualification.
 - [x] Move CRC64/NVME from C into Blood. Check the standard vector across
   chunks and compare multipart results with AWS Common Runtime.
 - [x] Move the SQLite catalog to Blood's `bsqlite` on `main`. The standalone
@@ -793,7 +794,11 @@ can stage a large file and reuse multipart data on each voter.
   destination conditions and retries in both transfer modes. All 115 Blood
   tests passed in debug and release, along with local S3 conformance and
   encrypted checkpoint recovery.
-- [ ] Reduce follower assembly time and total write latency. Move remaining
+- [x] On `main`, overlap unencrypted follower assembly with the leader.
+  Both followers prepared all six measured completions. A damaged copy
+  was discarded. Median 128 MiB lock time fell from 305 to 285 ms but
+  completion took longer. [Results](benchmarks/performance-checks.md#parallel-follower-assembly).
+- [ ] Reduce total write latency. Move remaining
   staging misses, new multi-file writes and election-time transfers off Raft.
 - [ ] Keep referenced chunks through compaction, backup, restore and voter
   replacement. Reclaim abandoned uploads without deleting bytes needed by

@@ -101,6 +101,11 @@ jobs:
         run: uv run --with boto3 python tests/recovery_bench.py 5000 --interrupt
       - name: Resume encrypted chunks and verify multipart reuse across leader failures
         run: uv run --with boto3==1.45.9 python tests/chunk_recovery.py
+      - name: Check damaged follower assembly and benchmark regression rules
+        run: |
+          uv run --with boto3==1.45.9 python tests/prefill_test.py
+          python tests/perf_check_test.py
+          python tests/perf_check.py --check benchmarks/perf-ha.jsonl
       - name: Verify inventory delivery across leader failures
         run: uv run --with boto3==1.45.9 python tests/inventory_test.py --ha
       - name: Verify encrypted analytics delivery across leader failures

@@ -1,7 +1,10 @@
-.PHONY: build package-linux package-macos test blood-test s3-test image console-test js-test chart-test kubernetes-test ha-test benchmark power-test
+.PHONY: build package-linux package-macos test blood-test s3-test image console-test js-test chart-test kubernetes-test ha-test benchmark power-test perf-check
 
 build:
 	blood build --release -o kooler
+
+perf-check: image
+	uv run --with boto3==1.45.9 python tests/perf_check.py
 
 package-linux package-macos: build
 	bash tools/package-native.sh $(@:package-%=%)

@@ -492,6 +492,16 @@ digests with the prepared selection before publishing. A replaced part
 cannot silently substitute different bytes. If preparation failed, the
 normal locked path checks the current state and can rebuild the file.
 
+On `main`, the leader can also send both followers the part list before
+starting its own assembly. This applies to unencrypted chunk transfers
+with at least 16 MiB of payload and at most 512 MiB including headers and
+the index. A follower may have synced the last part before learning of
+its commit. It can use those bytes in a private copy. No client can read
+that copy. The follower writes the final header, checks the entire file
+against the leader's manifest and syncs it before staging. A mismatch
+discards the copy and retries from committed parts. Encrypted assembly
+still waits for the authenticated header.
+
 For [multipart completion with chunk transfers](src/cluster/part_reuse.blood), the leader sends
 the stored header, upload directory, ordered part numbers and SHA-256
 digests. Each follower opens its own immutable parts, regenerates the

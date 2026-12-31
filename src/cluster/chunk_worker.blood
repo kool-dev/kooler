@@ -164,10 +164,12 @@ fn accept_stage(descriptor: str, profile: bool) -> bool needs { std.sys.Env, Nat
         if !channel_exact(0,mut recipe.slice_mut(0,length)) || !channel_exact(0,mut header) { return false }
         extra=16384+length
         let text=std.text.from_utf8_slice(recipe.view_of())?
-        let built=compose_stage("$dir/build",file,text,header) ?? false
+        let cached=finish_prefill("$dir/build",file,text,header) ?? false
+        if !cached { std.sys.Fs.remove_tree("/data/.raft/prefill")? }
+        let built=cached || (compose_stage("$dir/build",file,text,header) ?? false)
         if built {
             std.sys.Fs.rename("$dir/build","$dir/${file.chunks}")?
-            if profile { std.sys.Stdio.eprintln("ha_ms stage bytes=$extra reused=${file.size}") }
+            if profile { std.sys.Stdio.eprintln("ha_ms stage bytes=$extra reused=${file.size} prefilled=$cached") }
             return send_message(0,"staged")
         }
         if std.sys.Fs.exists("$dir/build")? { std.sys.Fs.remove("$dir/build")? }
@@ -201,7 +203,12 @@ fn chunk_worker() needs { Native, std.sys.Net, std.sys.Env, std.sys.Fs, std.sys.
         defer Native.hangup(0)
         if Native.timeout(raw,15000)!=1 { continue }
         let descriptor=message(0)
-        if descriptor=="stream" {
+        if descriptor=="prefill" {
+            if Native.timeout(raw,600)==1 {
+                let result: Option<()>=try accept_prefill(profile)
+                if profile && result.is_none() { std.sys.Stdio.eprintln("Kooler: skipped multipart prefill") }
+            }
+        } else if descriptor=="stream" {
             if Native.timeout(raw,600)==1 && (accept_stream(profile) ?? false) {
                 let _=send_message(0,"received")
             }

@@ -109,6 +109,7 @@ def run(size, trials):
                 assert "ha_ms batch bytes=" not in lines, lines[-4000:]
                 sizes = list(map(int, re.findall(r"ha_ms follower bytes=(\d+)", lines)))
                 stages = list(map(int, re.findall(r"ha_ms stage bytes=(\d+)", lines)))
+                prefill = sum(map(int, re.findall(r"ha_ms prefill bytes=(\d+)", lines)))
                 early = sum(map(int, re.findall(r"ha_ms stream bytes=(\d+)", lines)))
                 assembled = re.findall(r"ha_ms assembled ms=(\d+)", lines)
                 gaps = list(map(int, re.findall(r"ha_ms contact gap=(\d+)", lines)))
@@ -142,7 +143,9 @@ def run(size, trials):
                             "mib": size,
                             "elapsed_ms": round(elapsed, 2),
                             "tail_ms": round(tail, 2),
-                            "peer_bytes": sum(sizes) + sum(stages) + early,
+                            "peer_bytes": sum(sizes) + sum(stages) + early + prefill,
+                            "prefill_bytes": prefill,
+                            "prefilled_peers": lines.count("prefilled=true"),
                             "stream_bytes": early,
                             "raft_bytes": sum(sizes),
                             "stage_bytes": sum(stages),

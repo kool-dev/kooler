@@ -348,7 +348,7 @@ fn completion_condition(req: http.Request, live: bool, etag: str) -> Option<http
 // the S3 result: dispatch repeats authorization, conditions and part selection
 // under the publication lock. Keep the locked path for short and legacy parts.
 fn prepare_completion(req: http.Request, bucket: str, key: str, q: Map<str,str>, mut transfer: Transfer)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let dir="${root()}/$bucket"
     let folder="$dir/upload-${q.get("uploadId") ?? ""}"
@@ -365,6 +365,10 @@ fn prepare_completion(req: http.Request, bucket: str, key: str, q: Map<str,str>,
     let plan=CompletionParts {}
     if select_parts(req,folder,info,mut plan)?.status!=200 || plan.total<4194304 { return }
     for part in plan.parts { if !valid_seed(part.sha256) { return } }
+    if plan.total>=16777216 && Native.encrypted()==0 && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1") {
+        let recipe="${std.enc.hex_32(std.crypto.sha256(plan.index))}\n$bucket/${leaf(folder)}${plan.recipe}"
+        prefill_parts("$bucket/${leaf(object_path(dir,key))}",16384+plan.total+plan.index.len(),recipe)
+    }
     let prepared=assemble_parts(transfer.stage,folder,plan)?
     let fd=std.sys.Fs.open(transfer.stage,.ReadWriteNoFollow)?
     defer close_file(move fd)
