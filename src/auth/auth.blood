@@ -94,7 +94,7 @@ fn authenticate(req: http.Request, q: Map<str, str>, incoming: Vec<str>, mut ctx
     }
     let headers = ""
     for name in names {
-        let .Some(value) = req.header(name) else { return false }
+        let .Some(value) = condition_header(req,name) else { return false }
         headers.push("$name:${signed_value(value)}\n")
     }
     let path = std.text.from_utf8_slice(req.path()) ?? ""
@@ -153,10 +153,36 @@ fn expected_owner(req: http.Request, params: Map<str,str>) -> bool needs { std.s
     true
 }
 
-fn header_names(req: http.Request) -> Vec<str> {
+fn header_text(req: http.Request) -> str {
     let span = req.head.headers
     let start = span.off.to_u64()
-    let text = std.text.from_utf8_slice(req.rx.view_range(start, start + span.len.to_u64())) ?? ""
+    std.text.from_utf8_slice(req.rx.view_range(start, start + span.len.to_u64())) ?? ""
+}
+
+// SigV4 and conditional reads must see the same comma-joined field values.
+// Keep ordinary write preconditions on their existing single-value path.
+fn condition_header(req: http.Request, name: str) -> Option<str> {
+    let first = req.header(name)
+    if first.is_none() { return first }
+    let combine = if req.method()==.Get || req.method()==.Head {
+        name.eq_ignore_ascii_case("if-match") || name.eq_ignore_ascii_case("if-none-match")
+    } else {
+        req.method()==.Put && (name.eq_ignore_ascii_case("x-amz-copy-source-if-match") ||
+            name.eq_ignore_ascii_case("x-amz-copy-source-if-none-match"))
+    }
+    if !combine { return first }
+    let values = Vec.new<str>()
+    for line in header_text(req).lines() {
+        if (try line.find(":")).ok() is .Some(i) && line[0..i].clone().eq_ignore_ascii_case(name) {
+            values.push(line[i+1..line.len()].clone().trim())
+        }
+    }
+    if values.len()<2 { return first }
+    .Some(std.text.join(values,","))
+}
+
+fn header_names(req: http.Request) -> Vec<str> {
+    let text = header_text(req)
     let names = Vec.new<str>()
     for line in text.lines() {
         if (try line.find(":")).ok() is .Some(i) {

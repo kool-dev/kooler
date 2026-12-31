@@ -5,7 +5,7 @@ written in Blood. Run one server on Linux or Apple Silicon, or a highly availabl
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Current release:** [v0.12.0](https://github.com/kool-dev/kooler/releases/tag/v0.12.0)
+**Current release:** [GitHub releases](https://github.com/kool-dev/kooler/releases/latest)
 for Linux amd64 and arm64 and standalone macOS arm64.
 Both deployment modes still need production qualification.
 
@@ -21,7 +21,11 @@ and failure testing continues throughout.
 | 2. Storage and replication efficiency | v0.12.0 released | [Streaming PUTs and multipart assembly](benchmarks/ha-writes.md) reduced median lock time by 35% and 68% respectively. [Million-key recovery](benchmarks/README.md#ha-recovery-with-one-million-keys) peaked at 69.0 MiB of anonymous memory across three voters. |
 | 2. [Physical storage tiering](#physical-storage-tiering) | Local tiers on `main` | Qualify local tiers and [separate Helm PVCs](#helm-deployment-for-local-tiers) on independent disks before adding a remote S3 archive. |
 | 3. Move remaining application logic into Blood | Each release | Review the four native files (378 lines at the macOS port) against each Blood upgrade. Require process crash, shutdown, TLS and encrypted recovery tests for replacements. Keep maintained cryptographic libraries. |
-| 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement and low-space alerts. Document which counters survive restart. Kooler enforces bucket-scoped access keys. Kool Cloud maps buckets and keys to customers and manages pricing and billing history. |
+| 4. Managed storage | v0.13.0 released | [Usage audits](tests/usage_test.py) cover failover and backup restoration. Kooler enforces bucket quotas and scoped access keys. Kool Cloud maps buckets and keys to customers and manages pricing and billing history. |
+| Concurrent writes | v0.14.0 | [Measure publication time and memory](benchmarks/performance-checks.md) and verify fallback after a damaged multipart copy. |
+| Local volumes | v0.15.0 | [Verify encrypted versions](tests/cold_test.py) on separate mounts, including leader loss and backup. |
+| HA operations | v0.16.0 | [Interrupt replay and restore](tests/ha_recovery.py) into a fresh group. |
+| S3 conditions | v0.17.0 | [Check signed validators](tests/headers_test.py) on reads, copies and multipart uploads. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
 **Next:** measure the remaining
@@ -79,6 +83,11 @@ measurement or review is recorded here or linked from the change. A release
 tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
+
+- [x] Verified [v0.13.0](https://github.com/kool-dev/kooler/releases/tag/v0.13.0)
+  at `f3b6799`, three native archive checksums, anonymous Linux amd64
+  and arm64 pulls, `latest` and the public Helm package against the
+  release asset. Image digest: `sha256:ea204b301478f534d1ae389cc6a366fbb0b7ef1a13897ba67bea7b41e146a9b1`.
 
 - [x] On `main`, verify [usage and quota](tests/usage_test.py) through
   eight concurrent writers, multipart retry, standalone restart, two
@@ -139,6 +148,16 @@ tag identifies a build; production readiness requires the checks below.
 
 ## 2. S3 compatibility
 
+- [x] On `main`, [signed tests](tests/headers_test.py) sent repeated
+  source ETag headers to `CopyObject` and `UploadPartCopy`. Both accepted a
+  match in the second field, rejected a missing signed field with 403 and
+  preserved the previous object and part after a 412. Standalone and HA
+  forwarding passed, with all voters at commit 8. All 123 Blood tests
+  passed in debug and release.
+- [x] On `main`, [conditional read tests](src/objects/conditions_tests.blood)
+  verified 200, 304 and 412 for repeated GET and HEAD validators. Commas
+  inside quoted tags no longer cause false matches on reads or copy sources.
+  SigV4 rejected a changed or missing second `If-Match` field.
 - [x] On `main`, [multipart retries](tests/completion_retry_test.py) returned
   the retained version after overwrite and a delete marker. Standalone tests
   recreated leftover parts across two restarts with versioning on and off.

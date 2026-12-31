@@ -1,0 +1,60 @@
+namespace kooler
+
+fn conditional_request(method: str, headers: str) -> http.Request fails { http.Rejected } {
+    let rx = std.bytes.Bytes.new()
+    rx.push_str("$method /photos/key HTTP/1.1\r\nHost: localhost\r\n$headers\r\n\r\n")
+    let head = http.parse_head(rx.view_of(),rx.len())?
+    http.Request { head, rx, body_span:std.bytes.Span { off:0,len:0 } }
+}
+
+test "quoted commas cannot expose a bare ETag inside another validator" {
+    let etag = "\"abc\""
+    assert !read_etag("\"other,abc,tail\"",etag,false)
+    assert !read_etag("W/\"other,abc,tail\"",etag,true)
+    assert read_etag("\"other,abc,tail\", \"abc\"",etag,false)
+    assert read_etag("\"other,abc,tail\", W/\"abc\"",etag,true)
+    assert !read_etag("W/\"abc\"",etag,false)
+    assert read_etag("other, abc",etag,false)
+}
+
+test "conditional reads evaluate repeated ETag fields in wire order" {
+    let meta = Metadata { key:"key",size:3,media:"text/plain",etag:"\"abc\"",
+        modified:"2025-01-01T00:00:00Z",headers:Map.new<str,str>() }
+    for method in ["GET","HEAD"] {
+        let req = conditional_request(method,"If-Match: \"old\"\r\niF-mAtCh: \"abc\"\r\nIf-Unmodified-Since: Sun, 06 Nov 1994 08:49:37 GMT")?
+        assert condition_header(req,"if-match")==.Some("\"old\",\"abc\"")
+        assert read_condition(req,meta,"")? == 200
+        let cached = conditional_request(method,"If-None-Match: \"old\"\r\nIf-None-Match: W/\"abc\"")?
+        assert read_condition(cached,meta,"")? == 304
+        let stale = conditional_request(method,"If-Match: \"old,abc,end\"\r\nIf-Match: W/\"abc\"")?
+        assert read_condition(stale,meta,"")? == 412
+    }
+    let copy = conditional_request("PUT","x-amz-copy-source-if-match: \"old,abc,end\"")?
+    assert read_condition(copy,meta,"x-amz-copy-source-")? == 412
+}
+
+test "copy source validators combine independently of destination conditions" {
+    let meta = Metadata { key:"key",size:3,media:"text/plain",etag:"\"abc\"",
+        modified:"2025-01-01T00:00:00Z",headers:Map.new<str,str>() }
+    let source = "X-Amz-Copy-Source-If-Match: \"old,abc,end\"\r\nx-amz-copy-source-if-match: \"abc\""
+    let req = conditional_request("PUT","$source\r\nIf-Match: \"dest\"")?
+    assert read_condition(req,meta,"x-amz-copy-source-")? == 200
+    assert condition_header(req,"if-match")==.Some("\"dest\"")
+    let excluded = conditional_request("PUT","$source\r\nX-Amz-Copy-Source-If-None-Match: \"old\"\r\nX-Amz-Copy-Source-If-None-Match: W/\"abc\"")?
+    assert read_condition(excluded,meta,"x-amz-copy-source-")? == 304
+}
+
+test "SigV4 covers every repeated read validator" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.set("KOOLER_ACCESS_KEY","client")
+        std.sys.Env.Test.set("KOOLER_SECRET_KEY","secret")
+        // Independently computed for canonical field if-match:"old","abc".
+        let signature = "daf9fac22467674038e22b138fdf54b8391e07e30912403c31786d106f19f70e"
+        let auth = "AWS4-HMAC-SHA256 Credential=client/19700101/us-east-1/s3/aws4_request, SignedHeaders=host;if-match;x-amz-date, Signature=$signature"
+        let headers = "Authorization: $auth\r\nX-Amz-Date: 19700101T000000Z\r\nX-Amz-Content-Sha256: UNSIGNED-PAYLOAD\r\nIf-Match: \"old\""
+        let query = Map.new<str,str>()
+        assert authorized(conditional_request("GET","$headers\r\nIf-Match: \"abc\"")?,query)
+        assert !authorized(conditional_request("GET","$headers\r\nIf-Match: \"changed\"")?,query)
+        assert !authorized(conditional_request("GET",headers)?,query)
+    }
+}

@@ -2,14 +2,18 @@
 
 import base64
 import hashlib
+import sys
 import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
+from http.client import HTTPConnection
 from unittest.mock import patch
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
+from botocore.auth import S3SigV4Auth
+from botocore.awsrequest import AWSRequest
 from botocore.exceptions import ClientError
 from s3 import bucket, obj, server
 
@@ -22,6 +26,63 @@ def failure(status, call, **args):
         assert response["ResponseMetadata"]["HTTPStatusCode"] == status, response
         return response
     raise AssertionError(f"{call.__name__} should have returned {status}")
+
+
+def repeated(client, path, condition, tag, status, *, method="PUT", omit_second=False):
+    # Preserve separate field lines through signing and transmission.
+    req = AWSRequest(method, client.meta.endpoint_url + path, data=b"")
+    req.headers["Content-Length"] = "0"
+    name = f"if-{condition}"
+    if method == "PUT":
+        req.headers["x-amz-copy-source"] = f"/{bucket}/source"
+        name = f"x-amz-copy-source-{name}"
+    req.headers.add_header(name, '"old,other"')
+    req.headers.add_header(name, tag)
+    S3SigV4Auth(client._request_signer._credentials, "s3", "us-east-1").add_auth(req)
+    conn = HTTPConnection(urlsplit(req.url).netloc, timeout=5)
+    try:
+        conn.putrequest(method, path)
+        for field, value in req.headers.items():
+            if omit_second and field == name and value == tag:
+                continue
+            conn.putheader(field, value)
+        conn.endheaders()
+        response = conn.getresponse()
+        body = response.read()
+        assert response.status == status, (method, response.status, body)
+        if method == "GET" and status == 200:
+            assert body == b"original"
+        if status == 412 and method != "HEAD":
+            assert ET.fromstring(body).findtext("Code") == "PreconditionFailed"
+    finally:
+        conn.close()
+
+
+def copy_conditions(client):
+    source = {"Bucket": bucket, "Key": "source"}
+    tag = client.put_object(**source, Body=b"original")["ETag"]
+    for method in ("GET", "HEAD"):
+        path = f"/{bucket}/source"
+        repeated(client, path, "match", tag, 403, method=method, omit_second=True)
+        repeated(client, path, "match", tag, 200, method=method)
+        repeated(client, path, "match", f"W/{tag}", 412, method=method)
+        repeated(client, path, "none-match", f"W/{tag}", 304, method=method)
+    dest = {"Bucket": bucket, "Key": "conditional"}
+    upload = {"Bucket": bucket, "Key": "conditional-part"}
+    upload["UploadId"] = client.create_multipart_upload(**upload)["UploadId"]
+    query = urlencode({"partNumber": 1, "uploadId": upload["UploadId"]})
+    paths = [f"/{bucket}/conditional", f"/{bucket}/conditional-part?{query}"]
+    for path in paths:
+        repeated(client, path, "match", tag, 403, omit_second=True)
+        repeated(client, path, "match", tag, 200)
+    changed = client.put_object(**source, Body=b"replacement")["ETag"]
+    for path in paths:
+        repeated(client, path, "match", tag, 412)
+        repeated(client, path, "none-match", f"W/{changed}", 412)
+    assert client.get_object(**dest)["Body"].read() == b"original"
+    parts = client.list_parts(**upload)["Parts"]
+    assert len(parts) == 1 and parts[0]["ETag"] == tag
+    client.abort_multipart_upload(**upload)
 
 
 owner = "123456789012"
@@ -108,6 +169,7 @@ with (
         CopySourceIfUnmodifiedSince=past,
     )
     assert s3.get_object(Bucket=bucket, Key="copy")["Body"].read() == b"hello"
+    copy_conditions(s3)
 
     tags = [{"Key": "a", "Value": "1"}, {"Key": "b", "Value": "2"}]
     rule = {
@@ -129,3 +191,17 @@ with (
 print(
     "Signed owner checks, read and copy conditions, error headers and lifecycle rules passed"
 )
+
+if "--ha" in sys.argv:
+    from benchmark import deployment, ready
+
+    with deployment("kooler:local", True, 4, False) as (clients, _, _):
+        leader = int(ready(clients[0].meta.endpoint_url).split("-")[-1])
+        follower = clients[(leader + 1) % 3]
+        follower.create_bucket(Bucket=bucket)
+        copy_conditions(follower)
+        assert (
+            clients[leader].get_object(Bucket=bucket, Key="conditional")["Body"].read()
+            == b"original"
+        )
+        print("Repeated signed conditions survived HA forwarding")

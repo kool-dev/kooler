@@ -84,7 +84,7 @@ selected marker. To copy a previous version, supply its data version ID.
 | DeleteObjectAnnotation | Core | Idempotent by name on an existing version. Checks the parent ETag when supplied. |
 | CreateMultipartUpload | Partial | Negotiates checksum algorithm and type. Records the website redirect for completion. Local encryption only. |
 | UploadPart | Core | Replaceable parts, numbers 1–10,000. |
-| UploadPartCopy | Core | Local object or version, optional inclusive byte range. |
+| UploadPartCopy | Core | Local object or version, source conditions and optional inclusive byte range. |
 | ListParts | Core | Part-number marker, checksums and up to 1,000 parts per page. |
 | ListMultipartUploads | Partial | Prefix, delimiter and paired markers. Deleting an older random upload ID can invalidate its marker. |
 | CompleteMultipartUpload | Partial | Ordered parts, conditional writes and checksums. On `main`, [identical retries](OPERATIONS.md#retry-a-multipart-completion) can return a retained version after overwrite or deletion. New upload IDs support direct lookup. Older IDs can require a history scan. External write quorum above one requires the completed version to be current. |
@@ -185,7 +185,7 @@ malformed signing date or invalid lifetime returns
 
 | Area | Covered | Still missing or unverified |
 | --- | --- | --- |
-| Conditional reads | [GET, HEAD and copy precedence](tests/headers_test.py), ETag lists, weak validators, 304 metadata | Repeated validator headers and quoted commas |
+| Conditional reads | [GET, HEAD and copy precedence](tests/headers_test.py), weak validators, 304 metadata. On `main`, [quoted commas and repeated ETag fields](src/objects/conditions_tests.blood) for GET, HEAD, CopyObject and UploadPartCopy | Repeated date conditions |
 | Conditional writes | Quoted and bare ETags, `*`, absent keys, delete markers, multipart completion | Competing conditional completions during leader loss |
 | Conditional deletes | Current and explicit versions, size, time and ETag; [mixed quiet batches](tests/version_test.py) | Concurrent replacement during conditional batch deletes |
 | Headers | Metadata, response overrides, matching request IDs, [expiration and owner checks](tests/headers_test.py) | Duplicate override headers and presigned owner checks across SDKs |

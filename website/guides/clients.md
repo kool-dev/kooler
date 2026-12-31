@@ -25,6 +25,23 @@ Generate presigned URLs with the hostname the recipient will use. For
 example, a browser on your laptop usually can't resolve `kooler:9000`.
 See [presigned uploads and downloads](#presigned-uploads-and-downloads).
 
+## Conditional downloads
+
+On `main`, GET and HEAD accept `If-None-Match` as a comma-separated list
+or as repeated headers. If any ETag matches, Kooler returns `304` with no
+body. Use `If-Match` to download only a known revision. A weak tag such
+as `W/"abc"` can satisfy `If-None-Match` but cannot satisfy `If-Match`.
+If no strong tag matches `If-Match`, Kooler returns `412`.
+
+When signing repeated headers with SigV4, join their values in request
+order with a comma and no added space. Keep commas inside quoted ETags.
+
+On `main`, the same rules apply to `x-amz-copy-source-if-match` and
+`x-amz-copy-source-if-none-match` for `CopyObject` and `UploadPartCopy`.
+For example, pass the source ETag as `CopySourceIfMatch` on each part
+copy. If the source ETag changes, the copy returns `412` and leaves the
+existing destination object or part intact.
+
 ## Laravel
 
 On `main`, use Laravel's S3 disk with `league/flysystem-aws-s3-v3` v3.

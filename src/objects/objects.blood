@@ -284,8 +284,16 @@ fn etag_matches(value: str, etag: str) -> bool {
 // validators can satisfy If-None-Match, never If-Match.
 fn read_etag(value: str, etag: str, weak: bool) -> bool {
     if value.trim()=="*" { return true }
-    for item in value.split(",") {
-        let tag = item.trim()
+    // A comma is legal inside an opaque tag. Only split between tags.
+    let quoted = false
+    let start = 0u64
+    for i in 0..value.len()+1 {
+        if i<value.len() {
+            if value.byte(i)==34 { quoted = !quoted }
+            if quoted || value.byte(i)!=44 { continue }
+        }
+        let tag = value[start..i].clone().trim()
+        start = i+1
         if tag.starts_with("W/") {
             if weak && tag[2..tag.len()]==etag { return true }
         } else if tag!="*" && etag_matches(tag,etag) { return true }
@@ -297,14 +305,14 @@ fn read_etag(value: str, etag: str, weak: bool) -> bool {
 // only its corresponding date. Copy sources map either failure to 412.
 fn read_condition(req: http.Request, meta: Metadata, prefix: str) -> u16 fails { std.Malformed } {
     let seconds = std.time.parse_rfc3339(meta.modified)?.ns / 1000000000
-    if req.header("${prefix}if-match") is .Some(expected) {
+    if condition_header(req,"${prefix}if-match") is .Some(expected) {
         if !read_etag(expected,meta.etag,false) { return 412 }
     } else {
         if http.parse_date(req.header("${prefix}if-unmodified-since") ?? "") is .Some(date) {
             if seconds > date.ns / 1000000000 { return 412 }
         }
     }
-    if req.header("${prefix}if-none-match") is .Some(excluded) {
+    if condition_header(req,"${prefix}if-none-match") is .Some(excluded) {
         if read_etag(excluded,meta.etag,true) { return 304 }
     } else {
         if http.parse_date(req.header("${prefix}if-modified-since") ?? "") is .Some(date) {
