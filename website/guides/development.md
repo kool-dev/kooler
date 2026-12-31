@@ -34,13 +34,13 @@ with separate amd64 and arm64 runners. The release workflow checks the
 extracted version and runs the S3 image smoke test on both architectures.
 
 Download the matching `.tar.gz` and `.tar.gz.sha256` from the same
-[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.17.0).
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.18.1).
 For example, on Linux amd64 (use `arm64` on AArch64):
 
 ```sh
-sha256sum --check kooler-0.17.0-linux-amd64.tar.gz.sha256
-tar -xzf kooler-0.17.0-linux-amd64.tar.gz
-cd kooler-0.17.0-linux-amd64
+sha256sum --check kooler-0.18.1-linux-amd64.tar.gz.sha256
+tar -xzf kooler-0.18.1-linux-amd64.tar.gz
+cd kooler-0.18.1-linux-amd64
 ./kooler --version
 ```
 
@@ -55,7 +55,7 @@ require Linux.
 
 Install Homebrew OpenSSL in the standard `/opt/homebrew` prefix. Download
 the `macos-arm64` archive and its `.sha256` file from the
-[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.17.0)
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.18.1)
 into an empty directory, then run:
 
 ```sh
@@ -188,7 +188,7 @@ client interoperability. The GitHub Actions workflow repeats these checks on Lin
 
 ### Security checks
 
-On `main`, `make s3-test` checks HTTP framing, private responses and
+Since v0.18.1, `make s3-test` checks HTTP framing, private responses and
 reads from damaged encrypted objects. Run `make native-test` on Linux
 with Clang 16+, its sanitizer runtimes and OpenSSL headers. It analyzes
 the C sources and tests storage encryption under AddressSanitizer and
@@ -210,6 +210,33 @@ works without `dpkg` and omits the package records.
 On pull requests, pushes to `main` and Mondays, CI also scans Git
 history with Gitleaks, workflows with zizmor and the Helm chart with
 Trivy. Dependabot checks GitHub Actions weekly and npm packages monthly.
+
+### Recover a failed image upload
+
+On `main`, if GHCR rejects a push after both Linux builds and the macOS
+build succeeded, retry the failed job first. If the versioned image is
+still absent, use the numeric run ID of the failed tag workflow:
+
+```sh
+gh workflow run recover-image.yml --ref main -f run="$RUN_ID"
+```
+
+The workflow checks the annotated tag against the original commit,
+downloads the original image archives, and uses Skopeo to push each
+architecture. It refuses to replace an existing versioned image. It then
+publishes the Helm chart and attaches the native archives and checksums.
+If a later step fails, rerun only the failed jobs on that recovery run.
+Keep the original tag in place.
+
+After the recovery workflow succeeds, reconcile `latest` with the highest
+published stable release:
+
+```sh
+gh workflow run image.yml --ref main -f promote_latest=true
+```
+
+Check anonymous pulls for both architectures and compare the chart from
+the public Helm repository with the release asset.
 
 ### Guest power loss
 

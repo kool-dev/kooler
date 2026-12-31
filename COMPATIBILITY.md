@@ -57,7 +57,7 @@ before switching to a newer build.
 
 ## Objects and multipart uploads
 
-On `main`, GET checks the stored payload before sending 200 or 206. If
+Since v0.18.0, GET checks the stored payload before sending 200 or 206. If
 verification fails, the client receives 500 `InternalError`. Plaintext
 ranges require a full checksum pass. Encrypted ranges authenticate the
 records they touch. HEAD checks metadata only. A failed HA copy can

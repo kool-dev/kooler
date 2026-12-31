@@ -33,7 +33,7 @@ printf 'KOOLER_ACCESS_KEY=%s\nKOOLER_SECRET_KEY=%s\n' \
   "${KOOLER_ACCESS_KEY:?}" "${KOOLER_SECRET_KEY:?}" |
   kubectl -n storage create secret generic kooler-credentials --from-env-file=/dev/stdin
 helm upgrade --install storage kooler/kooler -n storage \
-  --version 0.17.0 --set storage=10Gi,workers=2 \
+  --version 0.18.1 --set storage=10Gi,workers=2 \
   --wait --timeout 10m
 kubectl -n storage port-forward svc/storage 9000:9000
 ```

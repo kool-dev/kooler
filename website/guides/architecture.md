@@ -53,7 +53,7 @@ ranges can verify each affected 64 KiB record independently. A full GET
 checks the multipart index when present. The worker streams the response
 from the same descriptor. This adds a read pass and delays the first byte.
 
-On `main`, new whole-file Raft entries carry a SHA-256 digest of the
+Since v0.18.0, new whole-file Raft entries carry a SHA-256 digest of the
 stored bytes, including the header and any authentication tags. The
 receiver verifies it before acknowledging the entry. Compaction and
 backups preserve the original digest. Chunk transfers keep their manifest
@@ -435,7 +435,7 @@ On `main`, if neither caught-up follower returns a term during a parallel
 heartbeat round lasting at least 600 ms, the leader can send one fresh
 pair of heartbeats. It does so only when more than 600 ms remain before
 its election deadline. The leader still needs a current-term majority.
-On `main`, an expired election deadline forces a quorum check even when
+Since v0.17.1, an expired election deadline forces a quorum check even when
 client traffic keeps rescheduling the next heartbeat. If the check fails,
 the leader steps down.
 This retry never resends an append, snapshot or client write. A sustained
@@ -586,7 +586,7 @@ the files, a follower clears its saved position and a leader records a
 pending write. This lets Kooler detect a crash between installing a file
 and updating its SQLite row.
 
-On `main`, a leader steps down if it can't create, sync or remove that
+Since v0.17.1, a leader steps down if it can't create, sync or remove that
 pending-write record. The request returns `503`, and the voters elect a
 leader that rebuilds or replays its working files before serving. If only
 the removal failed, the write may already have committed. If the abort

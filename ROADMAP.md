@@ -5,7 +5,7 @@ written in Blood. Run one server on Linux or Apple Silicon, or a highly availabl
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Current release:** [v0.17.0](https://github.com/kool-dev/kooler/releases/tag/v0.17.0)
+**Current release:** [v0.18.1](https://github.com/kool-dev/kooler/releases/tag/v0.18.1)
 for Linux amd64 and arm64 and standalone macOS arm64.
 Both deployment modes still need production qualification.
 
@@ -26,10 +26,10 @@ and failure testing continues throughout.
 | Local volumes | v0.15.0 | [Verify encrypted versions](tests/cold_test.py) on separate mounts, including leader loss and backup. |
 | HA operations | v0.16.0 | [Interrupt replay and restore](tests/ha_recovery.py) into a fresh group. |
 | S3 conditions | v0.17.0 | [Check signed validators](tests/headers_test.py) on reads, copies and multipart uploads. |
-| HA failover | main | [Journal fault tests](tests/publication_fault_test.py) recovered writes on all gateways in 2.2 s after a failed sync and 2.3 s after failed removal. The v0.17.0 baseline still returned 503 after 30 s on the sync fault. |
-| Leader health | main | [Three failure drills](tests/leader_fault_test.py) passed twice within 20 s per recovery. The baseline missed the deadline with lost replies, a full 64 MiB volume and persistent replay sync errors. |
-| Stored bytes | main | [Damaged leader](tests/verified_read_test.py): full and range GET returned 500, copy aborted, and the lagging voter rejected damaged bytes with current and legacy descriptors. |
-| Voter repair | main | A recurring scan found a damaged object. Offline repair from a healthy voter restored the working copy after restart. [Donor tests](tests/cluster_scrub_test.py) also covered a 4 MiB + 17 byte chunked file and a cold snapshot. |
+| HA failover | v0.17.1 | [Journal fault tests](tests/publication_fault_test.py) recovered writes on all gateways in 2.2 s after a failed sync and 2.3 s after failed removal. The v0.17.0 baseline still returned 503 after 30 s on the sync fault. |
+| Leader health | v0.17.1 | [Three failure drills](tests/leader_fault_test.py) passed twice within 20 s per recovery. The baseline missed the deadline with lost replies, a full 64 MiB volume and persistent replay sync errors. |
+| Stored bytes | v0.18.0 | [Damaged leader](tests/verified_read_test.py): full and range GET returned 500, copy aborted, and the lagging voter rejected damaged bytes with current and legacy descriptors. |
+| Voter repair | v0.18.0 | A recurring scan found a damaged object. Offline repair from a healthy voter restored the working copy after restart. [Donor tests](tests/cluster_scrub_test.py) also covered a 4 MiB + 17 byte chunked file and a cold snapshot. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
 The integrity comparison used three alternating local Docker trials,
@@ -45,10 +45,20 @@ Investigate the high GET p95 through Docker's published port.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
 when three independent persistent volumes are available.
 
-On `main`, Clang analyzed all four native files and the storage encryption
+For [v0.18.1](https://github.com/kool-dev/kooler/actions/runs/52998088157),
+Clang analyzed all four native files and the storage encryption
 tests passed under ASan and UBSan on Linux amd64. The [HTTP checks](tests/http_security_test.py)
 verified rejection of ambiguous requests. The [storage checks](tests/storage_tamper_test.py)
 verified that reads failed after swapping, replacing or truncating encrypted blocks.
+
+The [Actions update](https://github.com/kool-dev/kooler/pull/8) passed
+[conformance](https://github.com/kool-dev/kooler/actions/runs/53001401814)
+and the [security checks](https://github.com/kool-dev/kooler/actions/runs/53001401706).
+After GHCR rejected the v0.18.0 push, the
+[recovery workflow](https://github.com/kool-dev/kooler/actions/runs/53001413199)
+published the original image archives, chart and binaries without moving
+the tag. Both Linux architectures pulled anonymously, all three archive
+checksums matched and the public Helm chart matched the release asset.
 
 On `main`, [1 MiB reads](benchmarks/README.md#standalone-1-mib-reads)
 used about 2 MiB less anonymous memory than `21fa42a`. Throughput varied

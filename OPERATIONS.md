@@ -1662,7 +1662,7 @@ objects without SHA-256 or cases where every peer has different bytes.
 
 ## Check and repair a voter
 
-On `main`, run `kooler cluster-scrub` with the voter volume mounted at
+Since v0.18.0, run `kooler cluster-scrub` with the voter volume mounted at
 `/data`. Supply the same encryption keys and cold volume as the voter.
 The scan reads the committed checkpoint and retained entries. It prints
 `checked`, `legacy`, `damaged` and `repaired` counts. A failed scan exits
@@ -1721,7 +1721,7 @@ free space, filesystem errors and the storage key on that voter. Kooler
 retries from the committed log. Never edit `.work` or `.raft` to advance
 the index manually.
 
-On `main`, a leader steps down after three consecutive failed catalog
+Since v0.17.1, a leader steps down after three consecutive failed catalog
 rebuilds or three failed storage probes. Probes attempt a small staging
 write about once a second. A voter that steps down for a storage fault
 waits ten seconds before it can campaign again. It can still accept
