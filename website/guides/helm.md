@@ -16,6 +16,9 @@ amd64 or arm64 nodes. Choose a profile before creating the storage claims:
 | [Standalone](https://github.com/kool-dev/kooler/blob/main/deploy/kooler/values-small.yaml) (`kooler serve`, `mode: single`) | One PVC, 10 GiB in the small profile | Kubernetes restarts the server on the same storage. |
 | [Cluster](https://github.com/kool-dev/kooler/blob/main/deploy/kooler/values-ha.yaml) (`kooler cluster`, `mode: ha`) | Three independent 100 GiB PVCs | Two surviving nodes can elect a leader and continue serving requests. |
 
+These counts assume the default single-volume layout. For a separate
+HDD on each node, see [cold volumes](deploy/kooler/README.md#optional-cold-volume-per-pod-v0150-and-later).
+
 Cluster mode uses Raft automatically. Each node stores a full copy. Point
 clients at the same S3 Service regardless of which node leads. For one
 server on replicated storage, see the [standalone CSI option](deploy/kooler/README.md#install).
@@ -30,7 +33,7 @@ printf 'KOOLER_ACCESS_KEY=%s\nKOOLER_SECRET_KEY=%s\n' \
   "${KOOLER_ACCESS_KEY:?}" "${KOOLER_SECRET_KEY:?}" |
   kubectl -n storage create secret generic kooler-credentials --from-env-file=/dev/stdin
 helm upgrade --install storage kooler/kooler -n storage \
-  --version 0.12.0 --set storage=10Gi,workers=2 \
+  --version 0.17.0 --set storage=10Gi,workers=2 \
   --wait --timeout 10m
 kubectl -n storage port-forward svc/storage 9000:9000
 ```
