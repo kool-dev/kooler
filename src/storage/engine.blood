@@ -143,9 +143,11 @@ fn publish(stage: str, path: str, input: Metadata, event_id: str = "", kind: str
     write_header(file, header)?
     std.sys.Fs.sync(file, .Stable)?
     let bucket = leaf(folder)
+    let group=object_file && kind=="Put" && meta.size<=65536 && Catalog.grouped()
     let obsolete: Option<Metadata> = .None
     if object_file {
-        if !reserve(bucket,meta.key,meta.size)? { return error_response(403,"QuotaExceeded") }
+        if group { group_put(bucket,meta.key,meta.size,"")? }
+        else if !reserve(bucket,meta.key,meta.size)? { return error_response(403,"QuotaExceeded") }
         if std.sys.Fs.exists(path)? {
             let previous = metadata(path)?
             retire_upload(folder,previous)?
@@ -189,7 +191,8 @@ fn publish(stage: str, path: str, input: Metadata, event_id: str = "", kind: str
         }
     }
     if path.ends_with(".obj") {
-        record(bucket,meta.key,if meta.deleted { "" } else { header.clone() },meta.size,false)?
+        if group { group_put(bucket,meta.key,meta.size,header)? }
+        else { record(bucket,meta.key,if meta.deleted { "" } else { header.clone() },meta.size,false)? }
     }
     let response = http.Response.empty(200).with_header("ETag", meta.etag)
     if path.ends_with(".obj") { response = with_expiration(move response,folder,meta) }

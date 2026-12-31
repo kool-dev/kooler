@@ -4,6 +4,8 @@ namespace kooler
 // before forking and each worker owns its own layer until shutdown.
 service Catalog {
     fn limit() -> u64
+    fn grouped() -> bool
+    fn try_writer() -> Option<std.os.Fd> fails { std.sys.IoError }
     fn enter_writer() -> Option<std.os.Fd> fails { std.sys.IoError }
     fn leave_writer(move gate: Option<std.os.Fd>)
     fn batch(sql: str) fails { std.sys.IoError }
@@ -45,10 +47,21 @@ layer CatalogDB(move db: bsqlite.Database, quota: u64, writer: Option<str>): Cat
         std.sys.Fs.lock(fd,.Exclusive)?
         .Some(move fd)
     }
+    fn try_writer() -> Option<std.os.Fd> fails { std.sys.IoError } {
+        let .Some(path)=writer else { return .None }
+        let fd=std.sys.Fs.open(path,.ReadWriteCreateNoFollow)?
+        if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)) is .Err(e) {
+            close_file(move fd)
+            if e.kind==.WouldBlock { return .None }
+            fail e
+        }
+        .Some(move fd)
+    }
     fn leave_writer(move gate: Option<std.os.Fd>) {
         match move gate { .Some(fd)=>close_file(move fd), .None=>() }
     }
     fn limit() -> u64 { quota }
+    fn grouped() -> bool { writer.is_some() && quota==0 }
     fn batch(sql: str) fails { std.sys.IoError } {
         let result=std.sync.Mutex.with<bsqlite.Database,Result<bsqlite.Outcome,bsqlite.Error>>(store,|mut conn: bsqlite.Database| -> Result<bsqlite.Outcome,bsqlite.Error> {
             try conn.exec(sql)
@@ -168,14 +181,18 @@ fn snapshot_row(mut rows: SnapshotRows,bucket: str,key: str,body: str,size: u64)
     }
 }
 
+fn reserve_row(bucket: str,key: str,size: u64) needs { Catalog } fails { std.sys.IoError } {
+    let delta=size.to_i64()-(object_size(bucket,key)? ?? 0)
+    let _=Catalog.run("INSERT OR REPLACE INTO pending(bucket,key,growth) VALUES(?,?,?)",[value(bucket),value(key),.Int(if delta>0 { delta } else { 0 })])?
+}
+
 fn reserve(bucket: str,key: str,size: u64) -> bool needs { Catalog } fails { std.sys.IoError } {
     let gate=Catalog.enter_writer()?
     defer Catalog.leave_writer(move gate)
     Catalog.batch("BEGIN IMMEDIATE")?
     let done=false
     defer { if !done { let _=try Catalog.batch("ROLLBACK") } }
-    let delta=size.to_i64()-(object_size(bucket,key)? ?? 0)
-    let _=Catalog.run("INSERT OR REPLACE INTO pending(bucket,key,growth) VALUES(?,?,?)",[value(bucket),value(key),.Int(if delta>0 { delta } else { 0 })])?
+    reserve_row(bucket,key,size)?
     if Catalog.limit()>0 && size>0 {
         let used=number("SELECT coalesce(sum(bytes),0) FROM usage WHERE bucket=?",[value(bucket)])?+
             number("SELECT coalesce(sum(growth),0) FROM pending WHERE bucket=?",[value(bucket)])?
@@ -202,6 +219,11 @@ fn record(bucket: str,key: str,meta: str,size: u64,rebuilding: bool) needs { Cat
     defer Catalog.leave_writer(move gate)
     if !rebuilding { Catalog.batch("BEGIN IMMEDIATE")? }
     errdefer { if !rebuilding { let _=try Catalog.batch("ROLLBACK") } }
+    record_row(bucket,key,meta,size,rebuilding)?
+    if !rebuilding { Catalog.batch("COMMIT")? }
+}
+
+fn record_row(bucket: str,key: str,meta: str,size: u64,rebuilding: bool) needs { Catalog } fails { std.sys.IoError } {
     let previous=object_size(bucket,key)?
     let live=if meta.is_empty() { 0i64 } else { 1i64 }
     let old_live=if previous.is_some() { 1i64 } else { 0i64 }
@@ -213,7 +235,6 @@ fn record(bucket: str,key: str,meta: str,size: u64,rebuilding: bool) needs { Cat
     }
     if !rebuilding {
         if Catalog.run("DELETE FROM pending WHERE bucket=? AND key=?",[value(bucket),value(key)])?!=1 { fail std.sys.io(.Invalid,"missing intent") }
-        Catalog.batch("COMMIT")?
     }
 }
 

@@ -1,0 +1,91 @@
+namespace kooler
+
+// A ticket is only a hint to the next SQLite writer. The requester keeps
+// its bucket and key locks through both commits. Empty metadata means the
+// file is staged; a full header means rename and directory sync completed.
+@derive(std.Json)
+struct PutRow {
+    bucket: str
+    key: str
+    size: u64
+    meta: str
+}
+
+fn apply_put(row: PutRow) needs { Catalog } fails { std.sys.IoError } {
+    if row.meta.is_empty() { reserve_row(row.bucket,row.key,row.size)? }
+    else { record_row(row.bucket,row.key,row.meta,row.size,false)? }
+}
+
+fn put_committed(row: PutRow) -> bool needs { Catalog } fails { std.sys.IoError } {
+    let args: Vec<bsqlite.OwnedVal>=[value(row.bucket),value(row.key)]
+    if row.meta.is_empty() {
+        let delta=row.size.to_i64()-(object_size(row.bucket,row.key)? ?? 0)
+        return number("SELECT coalesce((SELECT growth FROM pending WHERE bucket=? AND key=?),-1)",args)?==
+            (if delta>0 { delta } else { 0 })
+    }
+    number("SELECT count(*) FROM pending WHERE bucket=? AND key=?",args)?==0 &&
+        number("SELECT count(*) FROM objects WHERE bucket=? AND key=? AND meta=? AND size=?",
+        [value(row.bucket),value(row.key),value(row.meta),.Int(row.size.to_i64())])?==1
+}
+
+fn commit_puts(dir: str, ticket: str, row: PutRow)
+    needs { Catalog, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let gate=Catalog.enter_writer()?
+    defer Catalog.leave_writer(move gate)
+    // Another worker may have claimed this ticket and then rolled back.
+    // Only a durable catalog result lets the requester skip its own commit.
+    if std.sys.Fs.exists(ticket)? { std.sys.Fs.remove(ticket)? }
+    else if put_committed(row)? { return }
+    Catalog.batch("BEGIN IMMEDIATE")?
+    errdefer { let _=try Catalog.batch("ROLLBACK") }
+    apply_put(row)?
+    let count=1u64
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind!=.File || !entry.name.ends_with(".ready") { continue }
+        let path="$dir/${entry.name}"
+        let fd=std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        // A dead requester can no longer protect its key. Ignore its hint.
+        let lock=try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)
+        if lock is .Err(e) {
+            if e.kind!=.WouldBlock { fail e }
+        } else {
+            std.sys.Fs.remove(path)?
+            continue
+        }
+        let text=std.sys.Fs.read_text(path) ?? fail std.sys.io(.Invalid,"catalog ticket")
+        if entry.name!="${std.enc.hex_32(std.crypto.sha256(text))}.ready" { fail std.sys.io(.Invalid,"catalog ticket checksum") }
+        let peer=std.json.decode<PutRow>(text) ?? fail std.sys.io(.Invalid,"catalog ticket")
+        std.sys.Fs.remove(path)?
+        apply_put(peer)?
+        count+=1
+        if count==16 { break }
+    }
+    Catalog.batch("COMMIT")?
+}
+
+fn group_put(bucket: str, key: str, size: u64, meta: str)
+    needs { Catalog, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError } {
+    let row=PutRow { bucket:bucket.clone(),key:key.clone(),size,meta:meta.clone() }
+    // Do not create a ticket or scan the queue without competing writers.
+    if move Catalog.try_writer()? is .Some(fd) {
+        defer close_file(move fd)
+        Catalog.batch("BEGIN IMMEDIATE")?
+        errdefer { let _=try Catalog.batch("ROLLBACK") }
+        apply_put(row)?
+        Catalog.batch("COMMIT")?
+        return
+    }
+    let dir="${root()}/.staging/commits"
+    let tmp="$dir/${random_id()?}"
+    let text=std.json.encode(row)
+    let ticket="$dir/${std.enc.hex_32(std.crypto.sha256(text))}.ready"
+    let fd=std.sys.Fs.open(tmp,.ReadWriteCreateNew)?
+    defer close_file(move fd)
+    errdefer { discard(tmp) }
+    std.sys.Fs.lock(fd,.Exclusive)?
+    std.sys.Fs.write_all(fd,text)?
+    std.sys.Fs.rename(tmp,ticket)?
+    errdefer { discard(ticket) }
+    commit_puts(dir,ticket,row)?
+}

@@ -1,0 +1,58 @@
+namespace kooler
+
+test "a shared commit reserves and indexes both keys exactly once" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir=tmp.path()
+        let db=catalog_db(dir)?
+        provide { CatalogDB(move db,0,.Some("$dir/.catalog-open")) } {
+            let _=setup_catalog(false)?
+            assert Catalog.grouped()
+            for meta in ["","header"] {
+                let own=PutRow { bucket:"one",key:"a",size:4,meta:meta.clone() }
+                let peer=PutRow { bucket:"one",key:"b",size:7,meta:meta.clone() }
+                let text=std.json.encode(peer)
+                let path="$dir/${std.enc.hex_32(std.crypto.sha256(text))}.ready"
+                let fd=std.sys.Fs.open(path,.ReadWriteCreateNew)?
+                defer close_file(move fd)
+                std.sys.Fs.lock(fd,.Exclusive)?
+                std.sys.Fs.write_all(fd,text)?
+                std.sys.write_text("$dir/own","")?
+                commit_puts(dir,"$dir/own",own)?
+                assert !std.sys.Fs.exists(path)?
+                assert put_committed(own)? && put_committed(peer)?
+                commit_puts(dir,path,peer)?
+            }
+            assert number("SELECT bytes FROM usage")?==11
+            assert number("SELECT live FROM usage")?==2
+            assert number("SELECT count(*) FROM pending")?==0
+        }
+    }
+}
+
+test "unlocked tickets are discarded and a claimed row survives rollback by retry" {
+    provide { std.sys.Host } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir=tmp.path()
+        let db=catalog_db(dir)?
+        provide { CatalogDB(move db,0,.Some("$dir/.catalog-open")) } {
+            let _=setup_catalog(false)?
+            let own=PutRow { bucket:"one",key:"a",size:4,meta:"header" }
+            let peer=PutRow { bucket:"one",key:"b",size:7,meta:"" }
+            let text=std.json.encode(peer)
+            let path="$dir/${std.enc.hex_32(std.crypto.sha256(text))}.ready"
+            std.sys.write_text(path,text)?
+            assert reserve("one","a",4)?
+            commit_puts(dir,"$dir/missing",own)?
+            assert !std.sys.Fs.exists(path)? && !put_committed(peer)?
+            Catalog.batch("BEGIN IMMEDIATE")?
+            apply_put(peer)?
+            Catalog.batch("ROLLBACK")?
+            commit_puts(dir,path,peer)?
+            assert put_committed(peer)?
+            assert number("SELECT bytes FROM usage")?==4
+        }
+    }
+}

@@ -1,5 +1,40 @@
 # Streaming benchmarks
 
+## Small standalone PUTs
+
+With four clients writing 4 KiB objects on `913c855`, the two catalog
+transactions averaged 12.9 ms combined, including lock waits. Syncing
+the file and publishing it took another 3.2 ms. Temporary timers measured
+300 PUTs. On `main`, competing workers can share each catalog commit.
+
+Six rounds alternated release images on the same Btrfs host as the
+comparison below. Each run used a fresh store with eight workers and
+no quota. Values are medians. Memory is sampled peak anonymous memory
+during PUT. Each cell shows `913c855` followed by `main`.
+
+| Clients | Objects per run | PUT/s | PUT p95, ms | Memory, MiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 128 | 109 → 90 | 13.6 → 15.2 | 5.0 → 4.9 |
+| 1 | 512 | 79 → 78 | 16.4 → 16.8 | 7.9 → 7.3 |
+| 4 | 384 | 116 → 234 | 45.4 → 26.5 | 7.2 → 7.4 |
+| 8 | 384 | 145 → 267 | 74.9 → 43.1 | 9.8 → 10.9 |
+
+Throughput improved in every [concurrent pair](small-put.jsonl).
+The four-client baseline ranged from 82 to 204 PUT/s, so the size of
+the gain depends on storage conditions. The short single-client runs
+slowed down. A [longer repeat](small-put-serial.jsonl) showed a 1%
+drop. The driver verified all 16,896 measured downloads across both
+sets. The earlier three-server results below used a different run of
+`913c855`; compare the two builds within each pair.
+
+To repeat, tag the baseline image `kooler:put-913c855`, build the new
+`kooler:local` image and run from the checkout root:
+
+```sh
+uv run --with boto3==1.45.9 python tests/compare_stores.py --small-put kooler:put-913c855
+uv run --with boto3==1.45.9 python tests/compare_stores.py --serial-put kooler:put-913c855
+```
+
 ## Standalone S3 comparison
 
 On `main`, Kooler had the lowest sampled anonymous memory and the highest

@@ -24,10 +24,17 @@ and failure testing continues throughout.
 | 4. Managed storage | v0.13.0 | Reconcile usage against stored objects after failover and restore. Verify quota enforcement, tenant isolation and low-space alerts. Document which counters survive restart. Kool Cloud owns tenant mapping, pricing and billing history. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-**Next:** profile small writes against the [standalone comparison](benchmarks/README.md#standalone-s3-comparison)
+**Next:** profile 1 MiB reads against the [standalone comparison](benchmarks/README.md#standalone-s3-comparison)
 and measure upload latency and cold recovery memory against the v0.12 targets.
 Repeat the [HA retry profile](benchmarks/README.md#gateway-and-coordinator-time-on-slow-retries)
 when three independent persistent volumes are available.
+
+On `main`, [shared catalog commits](benchmarks/README.md#small-standalone-puts)
+improved 4 KiB PUT throughput in all six pairs at four and eight clients.
+All 112 Blood tests passed in debug and release. Killing the supervisor
+with eight waiting reservations left all 128 acknowledged encrypted
+objects readable after restart. SQLite integrity and usage checks passed
+with no pending reservations.
 
 ## Partial operation audit
 

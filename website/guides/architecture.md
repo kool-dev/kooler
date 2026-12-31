@@ -50,6 +50,18 @@ sync. An interrupted publication still leaves a durable intent for
 restart recovery. HA already serializes publication under its global
 lock and skips this extra step.
 
+On `main`, when standalone workers compete for that lock and bucket
+quotas are off, a worker can commit up to 16 catalog changes together
+for ordinary PUTs of 64 KiB or less. Each requester keeps its bucket
+and key locks. It waits for a durable reservation before renaming the
+file and for a durable index update before returning success. Both
+transactions still use `synchronous=FULL`.
+
+Waiting workers leave a locked file with the key and catalog fields in
+`.staging/commits`. A worker that finds its file gone checks SQLite
+and retries the change if the transaction rolled back. Startup discards
+these files. Recovery still uses pending reservations and object files.
+
 On `main`, the [Blood encryption code](src/storage/encryption.blood) buffers up to
 64 KiB of plaintext per staged write. Multipart completion uses the same
 buffer across part boundaries and the part index. OpenSSL authenticates

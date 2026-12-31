@@ -90,6 +90,11 @@ Restart after an interrupted catalog update to trigger recovery. Run
 `kooler reindex` with the server stopped to rebuild from object files.
 Preserve the database and WAL for the replication queue.
 
+On `main`, multi-worker standalone servers with no bucket quota can
+share catalog commits for PUTs up to 64 KiB. Keep `.staging/commits`
+private and leave its files alone while Kooler runs. They contain keys
+and catalog metadata. Kooler removes them on startup.
+
 On `main`, Blood's `bsqlite` limits the active WAL to 262,144 frames
 (1 GiB of page data with 4 KiB pages). A long-running reader can delay
 checkpointing and cause writes to fail with `Error.ResourceLimit`. Close

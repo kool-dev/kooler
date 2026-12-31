@@ -162,10 +162,38 @@ def workload(client, group, pool, info, size, count):
         print(json.dumps(row), flush=True)
 
 
+def small_puts(baseline, serial):
+    for trial in range(6):
+        for threads in [1] if serial else [4, 8, 1]:
+            images = [baseline, "kooler:local"]
+            if trial % 2:
+                images.reverse()
+            for image in images:
+                IMAGES["kooler"] = image
+                with (
+                    tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp,
+                    store("kooler", Path(tmp)) as (client, group),
+                    ThreadPoolExecutor(threads) as pool,
+                ):
+                    info = {
+                        "store": image.removeprefix("kooler:"),
+                        "trial": trial + 1,
+                        "concurrency": threads,
+                        "image": docker("image", "inspect", "-f", "{{.Id}}", image),
+                    }
+                    count = 512 if serial else (128 if threads == 1 else 384)
+                    workload(client, group, pool, info, 4096, count)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--smoke", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--smoke", action="store_true")
+    mode.add_argument("--small-put", metavar="BASELINE_IMAGE")
+    mode.add_argument("--serial-put", metavar="BASELINE_IMAGE")
     args = parser.parse_args()
+    if args.small_put or args.serial_put:
+        return small_puts(args.small_put or args.serial_put, bool(args.serial_put))
     names = list(IMAGES)
     for trial in range(1 if args.smoke else 3):
         for name in names[trial:] + names[:trial]:
