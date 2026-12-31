@@ -223,16 +223,23 @@ fn replay_commits(state: HardState, applied: u64) needs { std.sys.Env, Catalog, 
     for index in first..state.commit+1 {
         let dirs=Map.new<str,bool>()
         let snapshot=index==state.base
-        let entry=log_entry(state,index)?
         let dir=log_dir(state,index)
+        let fd=std.sys.Fs.open("$dir/entry",.ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        let reader=ReplayReader {}
+        let i=0u64
         let start=millis()
         let catalog_ms=0u64
         let rows=SnapshotRows {}
-        for i in 0..entry.files.len() {
-            apply_file(entry.files[i],"$dir/$i",snapshot,mut rows,mut catalog_ms,mut batch)?
-            track_work(entry.files[i].name,entry.files[i].removed,mut dirs)?
-            if snapshot && (i+1)%100000==0 {
-                std.sys.Stdio.eprintln("Kooler: checkpoint $index indexed ${i+1} files in ${millis()-start} ms")
+        while !reader.done {
+            let page=replay_page(fd,mut reader)?
+            for file in page.files {
+                apply_file(file,"$dir/$i",snapshot,mut rows,mut catalog_ms,mut batch)?
+                track_work(file.name,file.removed,mut dirs)?
+                i+=1
+                if snapshot && i%100000==0 {
+                    std.sys.Stdio.eprintln("Kooler: checkpoint $index indexed $i files in ${millis()-start} ms")
+                }
             }
         }
         flush_work(dirs)?

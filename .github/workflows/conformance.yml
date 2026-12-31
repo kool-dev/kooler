@@ -91,7 +91,8 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/delete_marker_test.py --ha
       - name: Retry overwritten multipart completions after encrypted failover
         run: uv run --with boto3==1.45.9 python tests/completion_retry_test.py --ha
-      - run: uv run --with boto3 python tests/recovery_bench.py 1000 --interrupt
+      - name: Replay multiple checkpoint pages and interrupt catalog recovery
+        run: uv run --with boto3 python tests/recovery_bench.py 5000 --interrupt
       - name: Resume encrypted chunks and verify multipart reuse across leader failures
         run: uv run --with boto3==1.45.9 python tests/chunk_recovery.py
       - name: Verify inventory delivery across leader failures

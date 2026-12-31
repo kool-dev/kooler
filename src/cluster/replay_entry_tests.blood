@@ -1,0 +1,48 @@
+namespace kooler
+
+test "replay pages retain file order, escaped names, removals and manifest roots" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let entry=LogEntry { epoch:7 }
+        for i in 0..80 {
+            entry.files.push(LogFile { name:"bucket/$i-☃\\\"},],{",size:i,removed:i%3==0,
+                chunks:std.text.repeat("a",64) })
+        }
+        std.sys.write_text("/entry",std.json.encode(entry))?
+        let fd=std.sys.Fs.open("/entry",.ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        for limit in [300u64,511,1024,262144] {
+            let reader=ReplayReader {}
+            let count=0u64
+            while !reader.done {
+                let page=replay_page(fd,mut reader,limit)?
+                if count==0 { assert page.epoch==7 }
+                for file in page.files {
+                    assert std.json.encode(file)==std.json.encode(entry.files[count])
+                    count+=1
+                }
+            }
+            assert count==80
+        }
+    }
+}
+
+test "replay rejects broken final pages after valid records and accepts empty entries" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let prefix="{\"epoch\":1,\"files\":[{\"name\":\"bucket/one\"},"
+        for tail in ["]}","{\"name\":\"bucket/two\"}", "{\"name\":\"bucket/two\"}]}junk"] {
+            std.sys.write_text("/entry","$prefix$tail")?
+            let fd=std.sys.Fs.open("/entry",.ReadNonBlockNoFollow)?
+            defer close_file(move fd)
+            let reader=ReplayReader {}
+            assert replay_page(fd,mut reader,prefix.len())?.files.len()==1
+            assert !reader.done
+            let result: Option<LogEntry>=try replay_page(fd,mut reader,prefix.len())
+            assert result.is_none()
+        }
+        std.sys.write_text("/empty","{\"epoch\":1,\"files\":[]}")?
+        let fd=std.sys.Fs.open("/empty",.ReadNonBlockNoFollow)?
+        defer close_file(move fd)
+        let reader=ReplayReader {}
+        assert replay_page(fd,mut reader)?.files.is_empty() && reader.done
+    }
+}

@@ -535,7 +535,14 @@ An interrupted update, missing catalog, invalid position or gap in the log
 forces a rebuild from the committed checkpoint and log. Allow minutes for
 a full rebuild on a large store, even if a routine restart takes seconds.
 
-On `main`, a voter rebuilding from a Raft checkpoint inserts up to 32
+In v0.12.0, each voter [reads the list of committed files](src/cluster/replay_entry.blood)
+in 256 KiB pages. The reader splits the list between complete records and
+keeps the original file numbers across pages. The checkpoint format is
+unchanged. If a page fails validation, the voter leaves the replay position
+unset. The next attempt rebuilds from the committed files. Creating a new
+checkpoint still requires an in-memory map of paths.
+
+A voter rebuilding from a Raft checkpoint inserts up to 32
 objects per SQL statement. After every 8,192 objects it commits the rows
 and checkpoints the SQLite write-ahead log. The voter saves its replay
 position only after it has installed the whole checkpoint and applied the

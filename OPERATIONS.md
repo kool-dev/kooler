@@ -106,8 +106,11 @@ and catalog metadata. Kooler removes them on startup.
 On `main`, Blood's `bsqlite` limits the active WAL to 262,144 frames
 (1 GiB of page data with 4 KiB pages). A long-running reader can delay
 checkpointing and cause writes to fail with `Error.ResourceLimit`. Close
-external readers and restart Kooler. On `main`, HA checkpoint recovery
-splits the catalog rebuild into transactions of up to 8,192 objects.
+external readers and restart Kooler. In v0.12.0, HA recovery reads the
+checkpoint file list in 256 KiB pages and commits up to 8,192 objects per
+catalog transaction. An invalid page stops replay. If a voter repeatedly
+fails at the same checkpoint, preserve its volume and logs for diagnosis.
+Never edit the checkpoint or set `.work/.resume` by hand.
 Standalone `reindex` still uses one transaction. If that transaction
 exceeds the limit, restarting won't fix it. Keep the original data and
 catalog intact.
