@@ -26,6 +26,8 @@ and failure testing continues throughout.
 | Local volumes | v0.15.0 | [Verify encrypted versions](tests/cold_test.py) on separate mounts, including leader loss and backup. |
 | HA operations | v0.16.0 | [Interrupt replay and restore](tests/ha_recovery.py) into a fresh group. |
 | S3 conditions | v0.17.0 | [Check signed validators](tests/headers_test.py) on reads, copies and multipart uploads. |
+| HA failover | main | [Journal fault tests](tests/publication_fault_test.py) recovered writes on all gateways in 2.2 s after a failed sync and 2.3 s after failed removal. The v0.17.0 baseline still returned 503 after 30 s on the sync fault. |
+| Leader health | main | [Three failure drills](tests/leader_fault_test.py) passed twice within 20 s per recovery. The baseline missed the deadline with lost replies, a full 64 MiB volume and persistent replay sync errors. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
 **Next:** measure the remaining
