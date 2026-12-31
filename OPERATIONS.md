@@ -977,7 +977,7 @@ page. Grant `s3:GetIntelligentTieringConfiguration` to read or list and
 
 #### Local storage tiers
 
-On `main`, Linux installations can use a dedicated HDD mount for cold
+Since v0.15.0, Linux installations can use a dedicated HDD mount for cold
 objects. Leave `KOOLER_COLD_DIR` unset for single-volume storage. To opt
 in, mount an empty volume at `/cold` and set `KOOLER_COLD_DIR=/cold` on
 the server and every maintenance, replication and backup process. Start
@@ -1004,6 +1004,9 @@ Watch `kooler_cold_available_bytes`. To free obsolete cold copies, stop
 the server and sidecars and run `kooler tier-gc` or, for one stopped
 voter, `kooler cluster-tier-gc`. Keep a verified independent backup.
 If a move fails, restore the original mounts, check space and retry.
+The CLI can report only `std.sys.IoError` for a full or missing volume.
+Check both mount points and free space before restarting. An interrupted
+copy may leave `.tier.partial`; the next copy replaces it.
 If pairing fails during first startup, preserve both volumes and inspect
 the pending marker before retrying. If a volume is lost, recover from a
 verified backup on fresh volumes or replace that voter. Never downgrade
@@ -1243,7 +1246,8 @@ terminate TLS upstream.
 
 ## Check HA recovery on main
 
-Run `kooler cluster-recovery` inside a running voter. It samples all three
+In v0.16.0 and later, run `kooler cluster-recovery` inside a running voter.
+It samples all three
 coordinators over peer TLS and prints a JSON array. Each row gives the member,
 term, local Raft `commit`, validated catalog `prefix` and `status`. A successful
 exit means the command produced a report. Check each row:
@@ -1483,7 +1487,7 @@ alone during recovery.
 
 On multipart completion each follower tries to assemble the object from
 its local parts. A missing or mismatched part triggers a full transfer.
-On `main`, budget up to 512 MiB per voter for a private unencrypted
+Since v0.14.0, budget up to 512 MiB per voter for a private unencrypted
 assembly in `.raft/prefill`. A failed or aborted request can leave this
 file behind until another assembly or a restart. The follower verifies
 the complete generation before it can count toward a write.

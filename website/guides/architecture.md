@@ -191,7 +191,7 @@ lives in the bucket's `.storage-class` file. Raft commits changes to this
 file and includes it in backups. Changing the default leaves existing
 objects in place. New uploads start on the hot volume.
 
-On `main`, [local tiers](OPERATIONS.md#local-storage-tiers) pair two Linux
+Since v0.15.0, [local tiers](OPERATIONS.md#local-storage-tiers) pair two Linux
 mounts using a random identifier. The mover verifies the source, copies
 the complete stored file in 256 KiB blocks and checks its SHA-256 after
 sync. It syncs the destination directory before replacing the hot file
@@ -505,7 +505,7 @@ digests with the prepared selection before publishing. A replaced part
 cannot silently substitute different bytes. If preparation failed, the
 normal locked path checks the current state and can rebuild the file.
 
-On `main`, the leader can also send both followers the part list before
+Since v0.14.0, the leader can also send both followers the part list before
 starting its own assembly. This applies to unencrypted chunk transfers
 with at least 16 MiB of payload and at most 512 MiB including headers and
 the index. A follower may have synced the last part before learning of
@@ -540,7 +540,7 @@ the SQLite database stays local. A write can succeed before the followers
 finish indexing it. A new leader waits for its index to catch up before
 serving requests.
 
-On `main`, the offline [usage check](OPERATIONS.md#storage-usage) takes
+Since v0.13.0, the offline [usage check](OPERATIONS.md#storage-usage) takes
 the owner and publication locks. A stopped voter must have a valid local
 replay position at its committed index. The check compares current object
 headers, catalog rows and quota totals without changing the replay position.
@@ -563,7 +563,7 @@ An interrupted update, missing catalog, invalid position or gap in the log
 forces a rebuild from the committed checkpoint and log. Allow minutes for
 a full rebuild on a large store, even if a routine restart takes seconds.
 
-On `main`, [cluster-recovery](OPERATIONS.md#check-ha-recovery-on-main)
+Since v0.16.0, [cluster-recovery](OPERATIONS.md#check-ha-recovery-on-main)
 asks each coordinator for its local commit and validated catalog position
 over the private peer connection. The gateway can forward requests to the
 leader while its own catalog rebuilds. A successful S3 read through that

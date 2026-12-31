@@ -34,13 +34,13 @@ with separate amd64 and arm64 runners. The release workflow checks the
 extracted version and runs the S3 image smoke test on both architectures.
 
 Download the matching `.tar.gz` and `.tar.gz.sha256` from the same
-[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.13.0).
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.17.0).
 For example, on Linux amd64 (use `arm64` on AArch64):
 
 ```sh
-sha256sum --check kooler-0.13.0-linux-amd64.tar.gz.sha256
-tar -xzf kooler-0.13.0-linux-amd64.tar.gz
-cd kooler-0.13.0-linux-amd64
+sha256sum --check kooler-0.17.0-linux-amd64.tar.gz.sha256
+tar -xzf kooler-0.17.0-linux-amd64.tar.gz
+cd kooler-0.17.0-linux-amd64
 ./kooler --version
 ```
 
@@ -55,7 +55,7 @@ require Linux.
 
 Install Homebrew OpenSSL in the standard `/opt/homebrew` prefix. Download
 the `macos-arm64` archive and its `.sha256` file from the
-[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.13.0)
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.17.0)
 into an empty directory, then run:
 
 ```sh

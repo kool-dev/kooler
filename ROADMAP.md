@@ -5,7 +5,7 @@ written in Blood. Run one server on Linux or Apple Silicon, or a highly availabl
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Current release:** [GitHub releases](https://github.com/kool-dev/kooler/releases/latest)
+**Current release:** [v0.17.0](https://github.com/kool-dev/kooler/releases/tag/v0.17.0)
 for Linux amd64 and arm64 and standalone macOS arm64.
 Both deployment modes still need production qualification.
 
@@ -83,6 +83,27 @@ measurement or review is recorded here or linked from the change. A release
 tag identifies a build; production readiness requires the checks below.
 
 ## 1. Release verification
+
+- [x] Verified [v0.17.0](https://github.com/kool-dev/kooler/releases/tag/v0.17.0)
+  at `9dab214`, all three native checksums, anonymous Linux amd64 and
+  arm64 pulls and `latest`. The first public Helm request returned a
+  stale index despite a successful Pages deployment.
+  Image digest: `sha256:155a7a32515e8969462c48d2a21571fca5c4d48c99eb583c113cc7449652b3cd`.
+
+- [x] Verified [v0.16.0](https://github.com/kool-dev/kooler/releases/tag/v0.16.0)
+  at `bc64bf3`, all three native checksums, anonymous Linux amd64 and
+  arm64 pulls, `latest` and the public Helm package.
+  Image digest: `sha256:1ce162620988bf777430821ceef50b41c99490147917e79cbb77a64b0f1f89ef`.
+
+- [x] Verified [v0.15.0](https://github.com/kool-dev/kooler/releases/tag/v0.15.0)
+  at `4f11ee3`, all three native checksums, anonymous Linux amd64 and
+  arm64 pulls, `latest` and the public Helm package.
+  Image digest: `sha256:37f253ab3bd8c6d14682a9df343027c1369a823b949b3a911b6298d676e49b05`.
+
+- [x] Verified [v0.14.0](https://github.com/kool-dev/kooler/releases/tag/v0.14.0)
+  at `27519af`, all three native checksums, anonymous pulls on both
+  Linux architectures, `latest` and the public Helm package.
+  Image digest: `sha256:fa9773c5207e5401c34b95646b925f98d38a2dcb9af402b137b30efa2c97468e`.
 
 - [x] Verified [v0.13.0](https://github.com/kool-dev/kooler/releases/tag/v0.13.0)
   at `f3b6799`, three native archive checksums, anonymous Linux amd64
@@ -631,6 +652,20 @@ backups after leader loss, restore, mismatched mounts and offline cleanup.
 HA placement requires one stopped voter at a time. Independent physical
 disk and power-loss tests remain open.
 
+At `9dab214`, a 2 MiB move exhausted a 1 MiB tmpfs. The hot object
+retained its bytes and ETag. A smaller overwrite then moved successfully.
+A separate SIGKILL during a 64 MiB copy left a partial file and the
+complete hot generation. After restart, the original ETag and bytes
+matched, a retry finished the move and deletion succeeded. Starting
+without the paired cold mount failed.
+
+With chunk replication enabled, both stopped followers retained the
+encrypted multipart generation through `cluster-tier-gc`. Each usage
+audit reported one object and 5,287,880 bytes at commit 6. After leader
+loss, the new leader served the full object, part two and a range across
+the part boundary. The same checks passed after restoring its verified
+backup onto three fresh voters without cold mounts.
+
 **Local disks first.** A server with a 1 TB SSD and an 8 TB HDD should
 be able to keep recent uploads on the SSD, move inactive versions to the
 HDD automatically and restore them without changing the application's S3 keys.
@@ -656,6 +691,8 @@ HDD automatically and restore them without changing the application's S3 keys.
 The [chart](deploy/kooler/README.md) creates one data PVC per pod by
 default. KinD tests verified provisioning and retention with two standalone
 claims and six HA claims.
+The three-worker KinD run at `9dab214` replaced `storage-0`, read both
+versions through S3 and retained the same six claim UIDs after uninstall.
 
 - [x] Add opt-in hot and cold `volumeClaimTemplates` to the StatefulSet.
   Give each tier its own size and `storageClassName`. Document an example
