@@ -143,6 +143,11 @@ fn verify_open_payload(fd: std.os.Fd, path: str, meta: Metadata) needs { std.sys
 }
 
 fn probe(port: u16) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, Native, std.os.Libc } fails { std.sys.IoError } {
+    let _=ready_leader(port)?
+    std.sys.Stdio.write_out("ready\n")?
+}
+
+fn ready_leader(port: u16) -> str needs { std.sys.Env, std.sys.Net, Native, std.os.Libc } fails { std.sys.IoError } {
     let peer = std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port), .None)?
     defer { let _ = try std.sys.Net.close(move peer) }
     if Native.timeout(peer.borrow().raw_fd(),CLIENT_TIMEOUT_MS)!=1 { fail std.sys.io(.Invalid,"probe timeout") }
@@ -155,9 +160,19 @@ fn probe(port: u16) needs { std.sys.Env, std.sys.Net, std.sys.Stdio, Native, std
     }
     send_bytes(peer, "GET /.kooler/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
     let buf = std.bytes.Bytes.new()
-    while buf.len() < 12 && receive(peer, mut buf)? {}
-    if !(buf.to_str() ?? "").starts_with("HTTP/1.1 200") { fail std.sys.io(.Invalid, "readiness") }
-    std.sys.Stdio.write_out("ready\n")?
+    while buf.len()<16384 && receive(peer,mut buf)? {
+        let text=buf.to_str() ?? ""
+        if !text.contains("\r\n\r\n") { continue }
+        if !text.starts_with("HTTP/1.1 200 ") { break }
+        for line in text.split("\r\n") {
+            if line.is_empty() { break }
+            if std.text.ascii_lower_str(line).starts_with("x-kooler-leader:") {
+                return line[16..line.len()].trim().clone()
+            }
+        }
+        return ""
+    }
+    fail std.sys.io(.Invalid,"readiness")
 }
 
 fn metrics() -> http.Response needs { Catalog, Native, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Stdio, std.sys.Clock } {

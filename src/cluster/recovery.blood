@@ -32,6 +32,11 @@ fn probe_recovery(host: str, request: str) -> RecoverySample
 
 fn cluster_recovery() needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.sys.Stdio.write_out("${std.json.encode(recovery_samples()?)}\n")?
+}
+
+fn recovery_samples() -> Vec<RecoverySample> needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let disk=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
     let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
     if group.is_empty() { fail std.sys.io(.Invalid,"missing KOOLER_GROUP") }
@@ -50,5 +55,5 @@ fn cluster_recovery() needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, st
     for i in 0..samples.len() {
         if samples[i].status=="current" && samples[i].commit<high { samples[i].status="catching-up" }
     }
-    std.sys.Stdio.write_out("${std.json.encode(samples)}\n")?
+    samples
 }

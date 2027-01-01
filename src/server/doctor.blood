@@ -1,0 +1,60 @@
+namespace kooler
+
+@derive(std.Json)
+struct Diagnostics {
+    mode: str
+    ready: bool = false
+    leader: str = ""
+    hot_available_bytes: u64 = 0
+    cold_available_bytes: Option<u64> = .None
+    reserve_bytes: u64 = 0
+    voters: Vec<RecoverySample> = []
+    issues: Vec<str> = []
+}
+
+fn available_space(marker: str) -> u64 needs { std.sys.Fs, Native, std.sys.Stdio } {
+    let .Some(file)=(try std.sys.Fs.open(marker,.ReadNonBlockNoFollow)).ok() else { return 0 }
+    defer close_file(move file)
+    Native.free(file.borrow().raw_fd())
+}
+
+fn doctor(port: u16, strict: bool)
+    needs { std.sys.Env, std.sys.Fs, Native, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock, std.os.Libc }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let base=root()
+    let ha=std.sys.Fs.exists("$base/.raft")? || std.sys.Env.var("KOOLER_GROUP").is_some()
+    let report=Diagnostics { mode:if ha { "ha" } else { "standalone" } }
+    if (try ready_leader(port)) is .Ok(name) {
+        report.ready=true
+        report.leader=name.clone()
+    } else { report.issues.push("Readiness failed: check the listener, TLS and quorum") }
+    report.reserve_bytes=std.num.parse_u64(std.sys.Env.var("KOOLER_MIN_FREE_BYTES") ?? "0")?
+    report.hot_available_bytes=available_space("$base/.owner")
+    if report.hot_available_bytes<=report.reserve_bytes {
+        report.issues.push("Check the data mount and free space above the write reserve")
+    }
+    if (try check_volumes()).is_err() {
+        report.issues.push("Check the paired hot and cold mount identities")
+    } else if std.sys.Env.var("KOOLER_COLD_DIR") is .Some(cold) {
+        let free=available_space("$cold/.kooler-tier")
+        report.cold_available_bytes=.Some(free)
+        if free==0 { report.issues.push("Check cold volume access and free space") }
+    }
+    if ha {
+        report.voters=recovery_samples() ?? []
+        if report.voters.len()!=3 || report.leader.is_empty() {
+            report.issues.push("Check KOOLER_GROUP, peer certificates and voter connectivity")
+        }
+        for voter in report.voters {
+            if voter.status!="current" {
+                report.issues.push("${voter.member}: ${voter.status}; wait for cluster-recovery before maintenance")
+            }
+        }
+    } else {
+        if std.sys.Fs.exists("$base/.fenced")? { report.issues.push("Writes fenced: confirm ownership before unfencing") }
+        let checked: Option<()>=try check_store_key(base,false)
+        if checked.is_none() { report.issues.push("Check the storage encryption key") }
+    }
+    std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+    if strict && !report.issues.is_empty() { fail std.sys.io(.Invalid,"doctor found issues") }
+}

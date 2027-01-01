@@ -111,6 +111,8 @@ jobs:
       - run: chmod +x kooler
       - run: make -o build image
       - run: python3 tests/docker_test.py
+      - name: Check diagnostics on a healthy server and a degraded quorum
+        run: uv run --with boto3==1.45.9 python tests/doctor_test.py
       - name: Reconcile usage and quota after encrypted HA failover and restore
         run: uv run --with boto3==1.45.9 python tests/usage_test.py --ha
       - name: Check local storage tiers and portable backups

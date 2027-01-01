@@ -1,5 +1,27 @@
 # Operating Kooler
 
+## Check a running server
+
+On `main`, run `kooler status` in the server container with the same
+environment and mounts. It prints JSON with readiness, available bytes,
+the configured write reserve and any issues. On HA it also reports the
+leader and each voter's committed and applied positions. `kooler doctor`
+prints the same report and exits nonzero if it finds an issue. A cluster
+can serve requests with one voter offline. Wait for all three to report
+`current` before restarting another. Keep using `health` for readiness.
+
+Zero available bytes can mean the mount is inaccessible. Check the mount
+and permissions before deleting anything. To project time to the reserve,
+use `predict_linear(kooler_storage_available_bytes[6h], 86400) < kooler_storage_min_free_bytes`
+in Prometheus. It estimates whether the last six hours of growth would
+consume the available space in a day. Check each PVC separately.
+
+For an offline audit, `kooler usage` selects `check-usage` on standalone
+or `cluster-check-usage` on a stopped voter mounted at `/data`. These
+checks compare object totals against the local index. To check payloads
+use `verify` or `cluster-scrub`. Check backups separately with a test
+restore or `cluster-verify NAME SHA256` using the digest stored off site.
+
 ## Single node
 
 Use a dedicated local filesystem supporting `flock`, stable file and
