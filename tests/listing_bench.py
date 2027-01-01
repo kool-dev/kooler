@@ -57,6 +57,11 @@ def main(count):
                 )
             for volume in volumes:
                 wait_prefix(volume, 2)
+            # Check the synthetic headers through the verified read path too.
+            for index in (1, count):
+                obj = clients[leader].get_object(Bucket=BUCKET, Key=f"k{index:08}")
+                assert obj["ETag"] == '"d41d8cd98f00b204e9800998ecf8427e"'
+                assert obj["Body"].read() == b""
             times, usage = measure(groups, lambda: walk(clients[leader], count))
             for volume in volumes:
                 if json.loads((volume / ".raft/state").read_text())["commit"] != 2:

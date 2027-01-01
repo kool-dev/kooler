@@ -38,6 +38,21 @@ and failure testing continues throughout.
 | Scale and soak tests | v0.24.0 | The [encrypted workload](tests/soak.py) checked 2,321 standalone versions after a three-minute run and restart. [Fault injection](tests/leader_fault_test.py) delayed both followers’ syncs by 800 ms. The original PUT returned 503. The new probe confirmed the entry and reads passed after leader loss. Concurrent reads and a write during [live placement](tests/cold_test.py) passed. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
+The v0.24 HA candidate verified 837 versions after a three-minute
+encrypted run and a full cluster restart. Readiness and catch-up took
+3.46 seconds. Aggregate peak anonymous memory was 69.23 MiB. A separate
+standalone run with a shared HTTP pool verified 3,042 versions in four
+minutes of traffic followed by restart. Earlier shared-pool runs lost
+connections during GET and LIST. The successful run doesn't explain those
+failures.
+
+The [listing benchmark](tests/listing_bench.py) checked the first and last
+payloads, then verified 100,000 keys in 100 signed HA pages in 6.30 seconds.
+In a separate standalone test, `maintain --once` expired ten of 100,000
+empty objects and verified the rest in 2.63 seconds. A second pass took
+2.48 seconds and expired none. A signed listing matched all 99,990 survivors.
+These local tests used synthetic headers and one host filesystem.
+
 The integrity comparison used three alternating local Docker trials,
 four clients and 16 requests per size, operation and build. Across 384
 measured plaintext downloads, median standalone GET throughput fell from

@@ -39,7 +39,7 @@ def seed(root, count):
                 meta = {
                     "key": key,
                     "size": 0,
-                    "etag": "d41d8cd98f00b204e9800998ecf8427e",
+                    "etag": '"d41d8cd98f00b204e9800998ecf8427e"',
                     "media": "application/octet-stream",
                     "modified": stamp,
                     "headers": {},
