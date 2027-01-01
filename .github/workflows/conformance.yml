@@ -143,6 +143,8 @@ jobs:
           uv run --with boto3==1.45.9 python tests/durability.py --previous "$previous"
       - name: Reject damaged reads, copies and follower catch-up
         run: uv run --with boto3==1.45.9 python tests/verified_read_test.py
+      - name: Recheck plaintext range blocks after damage and overwrite
+        run: uv run --with boto3==1.45.9 python tests/range_integrity.py
       - name: Verify stopped-voter repair and donor checks
         run: python tests/cluster_scrub_test.py
       - name: Verify inventory delivery across leader failures

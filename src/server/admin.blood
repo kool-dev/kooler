@@ -97,7 +97,7 @@ fn verify_payload(path: str, meta: Metadata, live: bool = true) needs { std.sys.
     verify_open_payload(fd,path,meta)?
 }
 
-fn verify_download(fd: std.os.Fd, transfer: Transfer, meta: Metadata)
+fn verify_download(fd: std.os.Fd, transfer: Transfer, meta: Metadata, mut ranges: RangeProofs)
     needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native } fails { std.sys.IoError } {
     if meta.encrypted && transfer.length<meta.size {
         // read_payload authenticates each complete record that intersects the range.
@@ -109,6 +109,14 @@ fn verify_download(fd: std.os.Fd, transfer: Transfer, meta: Metadata)
             if n==0 { fail std.sys.io(.UnexpectedEof,transfer.download) }
             at+=n
         }
+        return
+    }
+    if !meta.encrypted && transfer.length>0 && transfer.length<meta.size &&
+        meta.size>262144 && meta.sha256.len()==64 {
+        if meta.index_size>0 { let _=index_bytes(fd,meta)? }
+        let size=std.sys.Fs.size(fd)?
+        if size<meta.size+meta.index_size { fail std.sys.io(.Invalid,transfer.download) }
+        verify_range(fd,size-meta.size-meta.index_size,transfer,meta,mut ranges)?
         return
     }
     verify_open_payload(fd,transfer.download,meta)?

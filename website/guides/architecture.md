@@ -47,8 +47,14 @@ block for longer headers and for every encrypted object so it can
 authenticate the header. The on-disk format stays the same.
 
 Before sending a successful GET response, the worker verifies the open
-file after releasing the namespace locks. Plaintext ranges pay for a full
-checksum pass because the checksum covers the whole payload. Encrypted
+file after releasing the namespace locks. On `main`, each worker keeps
+block digests for its last plaintext range request on a SHA-256 object
+larger than 256 KiB. A miss computes block and whole-object hashes from
+the same buffers. Only a successful whole-object check can populate the
+table. Blocks start at 256 KiB and double until at most 4,096 fit.
+The worker matches both size and SHA-256, rechecks the multipart index
+and rereads every block touched by a subsequent range. Full reads and
+older objects without SHA-256 still get a full pass. Encrypted
 ranges can verify each affected 64 KiB record independently. A full GET
 checks the multipart index when present. The worker streams the response
 from the same descriptor. This adds a read pass and delays the first byte.

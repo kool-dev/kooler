@@ -58,8 +58,10 @@ before switching to a newer build.
 ## Objects and multipart uploads
 
 Since v0.18.0, GET checks the stored payload before sending 200 or 206. If
-verification fails, the client receives 500 `InternalError`. Plaintext
-ranges require a full checksum pass. Encrypted ranges authenticate the
+verification fails, the client receives 500 `InternalError`. On `main`,
+repeated plaintext ranges can verify just the blocks they touch after a
+full checksum pass. A range can succeed despite damage elsewhere in the
+object. Use a full GET or `verify` to check all bytes. Encrypted ranges authenticate the
 records they touch. HEAD checks metadata only. A failed HA copy can
 return 503 when the leader aborts publication.
 

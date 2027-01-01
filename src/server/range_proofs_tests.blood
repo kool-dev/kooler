@@ -1,0 +1,8 @@
+namespace kooler
+
+test "range digest table stays bounded through the five TiB object limit" {
+    assert proof_span(262145)==262144
+    assert proof_span(1073741824)==262144
+    assert proof_span(1073741825)==524288
+    assert proof_span(5497558138880)*4096>=5497558138880
+}

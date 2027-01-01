@@ -125,6 +125,7 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
     let reports=millis()+1500
     let retries=Vec.new<str>()
     let retry_at=millis()+500
+    let ranges=RangeProofs {}
     while Native.stopping() == 0 {
         if id==0 { retry_due(mut retries,mut retry_at,reserve) }
         if id==0 && millis()>=reports {
@@ -164,7 +165,7 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
         let pending = std.bytes.Bytes.new()
         for i in 0..100 {
             let keep = false
-            let result = try exchange(peer, stage, mut pending, mut keep, i == 99, reserve, endpoint, ha)
+            let result = try exchange(peer, stage, mut pending, mut keep, i == 99, reserve, endpoint, ha, mut ranges)
             if std.sys.Fs.exists(stage) ?? true { discard(stage) }
             if result is .Err { error } {
                 let std.sys.IoError { kind, .. } = error
@@ -383,7 +384,7 @@ fn receive_body(peer: std.os.Fd, mut conn: http.Conn, mut req: http.Request, end
     if verified(req, params, transfer) { 200 } else { 400 }
 }
 
-priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut keep: bool, last: bool, reserve: u64, endpoint: SiteEndpoint, ha: bool)
+priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut keep: bool, last: bool, reserve: u64, endpoint: SiteEndpoint, ha: bool, mut ranges: RangeProofs)
     needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc, std.sys.ProcSys }
     fails { std.sys.IoError } {
     let conn = http.Conn.open(http.Config {}, 0)
@@ -725,7 +726,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let .Some(download)=(try metadata_fd(file,transfer.download)).ok() else {
         return send_reply(peer,error_response(500,"InternalError"),false,false,id)?
     }
-    if (try verify_download(file,transfer,download)).is_err() {
+    if (try verify_download(file,transfer,download,mut ranges)).is_err() {
         return send_reply(peer,error_response(500,"InternalError"),false,false,id)?
     }
     if transfer.accessed is .Some(meta) {

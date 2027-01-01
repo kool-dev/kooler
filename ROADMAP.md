@@ -31,7 +31,7 @@ and failure testing continues throughout.
 | Stored bytes | v0.18.0 | [Damaged leader](tests/verified_read_test.py): full and range GET returned 500, copy aborted, and the lagging voter rejected damaged bytes with current and legacy descriptors. |
 | Voter repair | v0.18.0 | A recurring scan found a damaged object. Offline repair from a healthy voter restored the working copy after restart. [Donor tests](tests/cluster_scrub_test.py) also covered a 4 MiB + 17 byte chunked file and a cold snapshot. |
 | Recovery | v0.19.0 | [Crash and rolling upgrade checks](tests/durability.py) verified 22 standalone and 51 HA encrypted versions locally, including rollback to v0.18.2. A single polling worker delayed notification recovery by 15.04 seconds on v0.18.2. The new build passed an eight-second deadline. Delayed disk sync and peer reads also passed. |
-| Integrity and performance | v0.20.0 | Bound range verification work and compare throughput under mixed requests. |
+| Integrity and performance | v0.20.0 | [One-worker range test](tests/range_integrity.py): 48 signed 64 KiB reads of a 16 MiB + 17 byte object took 1.60 ms median locally versus 15.49 ms on the v0.19 build. The first two-byte range crossing a block boundary took 31.94 ms versus 15.85 ms. Mixed workloads still need comparison. |
 | Operator diagnostics | v0.21.0 | Report unhealthy storage and voter lag with recovery instructions. |
 | Local tiers | v0.22.0 | Verify migration, disk replacement and recovery across both tiers. |
 | Client compatibility | v0.23.0 | Run real backup and filesystem clients against versioned storage. |

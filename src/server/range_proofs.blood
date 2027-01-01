@@ -1,0 +1,55 @@
+namespace kooler
+
+// One immutable payload per worker. Never reuse a successful read as evidence
+// that the bytes are still intact: hash every intersecting block again.
+struct RangeProofs {
+    digest: str = ""
+    size: u64 = 0
+    blocks: Vec<str> = []
+}
+
+fn proof_span(size: u64) -> u64 {
+    let span=262144u64
+    while span*4096<size { span*=2 }
+    span
+}
+
+fn verify_range(fd: std.os.Fd, base: u64, transfer: Transfer, meta: Metadata, mut cache: RangeProofs)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if transfer.offset<base || transfer.length==0 || transfer.length>meta.size ||
+        transfer.offset-base>meta.size-transfer.length { fail std.sys.io(.Invalid,transfer.download) }
+    let span=proof_span(meta.size)
+    let hit=cache.size==meta.size && cache.digest==meta.sha256
+    let first=if hit { (transfer.offset-base)/span } else { 0u64 }
+    let end=if hit { transfer.offset-base+transfer.length } else { meta.size }
+    let total=std.crypto.Sha256.new()
+    let blocks=Vec.new<str>()
+    let buf=std.bytes.Bytes.with_capacity(262144)
+    let at=first*span
+    while at<end {
+        let index=at/span
+        let stop=std.num.min(at+span,meta.size)
+        let hash=std.crypto.Sha256.new()
+        while at<stop {
+            buf.clear()
+            let n=std.sys.Fs.read_at(fd,base+at,std.num.min(stop-at,262144),mut buf)?
+            if n==0 { fail std.sys.io(.UnexpectedEof,transfer.download) }
+            hash.update(buf.view_of())
+            if !hit { total.update(buf.view_of()) }
+            at+=n
+        }
+        let digest=std.enc.hex_32(hash.finish())
+        if !hit { blocks.push(move digest) }
+        else if index>=cache.blocks.len() || cache.blocks[index]!=digest {
+            std.sys.Stdio.eprintln("Failed integrity check: ${transfer.download} block=$index")
+            fail std.sys.io(.Invalid,transfer.download)
+        }
+    }
+    if hit { return }
+    // Both hashes saw the same bytes. Publish only after the entire pass.
+    if std.enc.hex_32(total.finish())!=meta.sha256 {
+        std.sys.Stdio.eprintln("Failed integrity check: ${transfer.download}")
+        fail std.sys.io(.Invalid,transfer.download)
+    }
+    cache=RangeProofs { digest:meta.sha256.clone(),size:meta.size,blocks:move blocks }
+}
