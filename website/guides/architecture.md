@@ -450,8 +450,11 @@ and at least one follower. Reads also require quorum confirmation, so an
 isolated former leader can't serve a stale copy of the photo.
 
 On `main`, if neither caught-up follower returns a term during a parallel
-heartbeat round lasting at least 600 ms, the leader can send one fresh
-pair of heartbeats. It does so only when more than 600 ms remain before
+heartbeat or append round lasting at least 600 ms, the leader can send
+one fresh pair of heartbeats. After an append timeout it probes the
+last index and term without advancing the advertised commit. A follower
+missing that entry cannot confirm the write. The leader probes only
+when more than 600 ms remain before
 its election deadline. The leader still needs a current-term majority.
 Since v0.17.1, an expired election deadline forces a quorum check even when
 client traffic keeps rescheduling the next heartbeat. If the check fails,

@@ -1,9 +1,12 @@
 """Check local placement, encrypted histories and portable backups on Docker."""
 
+import fcntl
 import hashlib
 import os
 import subprocess
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from benchmark import MIB, deployment, docker, ready
@@ -11,6 +14,32 @@ from botocore.exceptions import ClientError
 from recovery_bench import wait_prefix
 
 IMAGE = os.environ.get("KOOLER_BENCH_IMAGE", "kooler:local")
+
+
+def live_move(node, hot, cold, client, item):
+    # Hold the first switch until the mover owns the working tree. The
+    # coordinator must still receive entries and the gateway must serve.
+    with ThreadPoolExecutor(1) as pool:
+        with (hot / ".work/.lock").open("a") as gate:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            moving = pool.submit(docker, "exec", node, "/kooler", "cluster-tier-live")
+            deadline = time.monotonic() + 15
+            with (cold / ".tier-lock").open("a") as marker:
+                while time.monotonic() < deadline:
+                    if moving.done():
+                        moving.result()
+                        raise AssertionError("mover skipped publication lock")
+                    try:
+                        fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        break
+                    fcntl.flock(marker, fcntl.LOCK_UN)
+                    time.sleep(0.02)
+                else:
+                    raise TimeoutError("placement never started")
+            client.put_object(Bucket=item["Bucket"], Key="during", Body=b"concurrent")
+            assert client.get_object(**item)["Body"].read() == b"new"
+        moving.result()
 
 
 def run(root, secondary, ha):
@@ -59,14 +88,20 @@ def run(root, secondary, ha):
                     continue
                 if i == (leader + 1) % 3:
                     pid = docker("inspect", "-f", "{{.State.Pid}}", nodes[i])
-                    docker("exec", nodes[i], "/kooler", "cluster-tier-live")
+                    live_move(nodes[i], hot[i], cold[i], clients[i], item)
+                    commit = json.loads((hot[leader] / ".raft/state").read_text())[
+                        "commit"
+                    ]
+                    for volume in hot:
+                        wait_prefix(volume, commit)
                     assert docker("inspect", "-f", "{{.State.Pid}}", nodes[i]) == pid
                     assert len(list((cold[i] / "generations").iterdir())) == 2
                     assert (
-                        next((hot[i] / ".work" / item["Bucket"]).glob("*.obj"))
-                        .stat()
-                        .st_size
-                        == 77
+                        sum(
+                            p.stat().st_size == 77
+                            for p in (hot[i] / ".work" / item["Bucket"]).glob("*.obj")
+                        )
+                        == 1
                     )
                     assert ready(clients[i].meta.endpoint_url) == who
                     continue
@@ -98,6 +133,10 @@ def run(root, secondary, ha):
                 ready(clients[(leader + 1) % 3].meta.endpoint_url).split("-")[-1]
             )
             c = clients[leader]
+            assert (
+                c.get_object(Bucket=item["Bucket"], Key="during")["Body"].read()
+                == b"concurrent"
+            )
         else:
             # Emulate an interrupted copy and a damaged pre-existing destination.
             staging = cold[0] / ".tier.partial"

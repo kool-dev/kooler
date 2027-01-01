@@ -56,6 +56,14 @@ int SSL_read(SSL *ssl, void *buf, int len) {
 
 int fsync(int fd) {
     int (*real_sync)(int) = dlsym(RTLD_NEXT, "fsync");
+    if (!access("/data/stall-append", F_OK)) {
+        char link[64], path[256] = {0};
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        if (readlink(link, path, sizeof(path)-1) > 0 &&
+            !strcmp(path, "/data/.raft/tmp/entry") &&
+            !rename("/data/stall-append", "/data/stalled"))
+            usleep(800000);
+    }
     if (!access("/data/slow-disk", F_OK)) {
         close(open("/data/delayed-disk", O_CREAT | O_WRONLY, 0600));
         usleep(20000);
@@ -142,6 +150,25 @@ def recover(clients, faulty, extra=None):
 
 
 class LeaderFaults(unittest.TestCase):
+    def test_late_append(self):
+        with injected() as (connect, nodes, volumes):
+            clients, leader = seed(connect)
+            followers = [v for i, v in enumerate(volumes) if i != leader]
+            for volume in followers:
+                (volume / "stall-append").touch()
+            item = {"Bucket": BUCKET, "Key": "late"}
+            body = os.urandom(65537)
+            clients[leader].put_object(**item, Body=body)
+            self.assertTrue(all((v / "stalled").exists() for v in followers))
+            logs = subprocess.check_output(
+                ["docker", "logs", nodes[leader]], stderr=subprocess.STDOUT
+            )
+            self.assertIn(b"probing timed out append", logs)
+            docker("kill", nodes[leader])
+            survivor = clients[(leader + 1) % 3]
+            ready(survivor.meta.endpoint_url)
+            self.assertEqual(survivor.get_object(**item)["Body"].read(), body)
+
     def test_delayed_io(self):
         with injected() as (connect, _, volumes):
             clients, leader = seed(connect)

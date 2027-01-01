@@ -197,6 +197,38 @@ and restic checks. Install AWS CLI v2, Composer, PHP, uv, unzip and bzip2
 first. The script verifies downloaded binaries against pinned SHA-256
 digests. It uses a temporary local S3 server with test credentials.
 
+### Exercise encrypted storage across restarts
+
+On `main`, run these from a Linux checkout with local Docker and readable
+cgroup v2 counters. Use a filesystem with room for every version and
+all three replicas. Each command creates and removes its own test stores.
+
+```sh
+make soak SOAK_ARGS="--seconds 180 --seed 240"
+make soak SOAK_ARGS="--seconds 180 --seed 240 --ha"
+```
+
+Four clients overwrite keys and check full reads, ranges, HEAD and listings.
+After the timed phase the test syncs the acknowledged version IDs and
+hashes outside the stores, kills every container and checks each version
+after restart. It prints a JSON summary. The time limit covers the load
+phase only. `--pause-ms` sets the delay between requests per client.
+The S3 conformance workflow runs a 20-second sample per mode. Select
+`soak` when dispatching it manually for 30 minutes with a 500 ms pause.
+Use `tests/durability.py` for crashes during writes. Neither test cuts
+power to the host.
+
+Each client has its own connection pool with SDK retries disabled. During
+development, a shared pool saw intermittent disconnects on standalone
+GET and LIST. Separate pools passed a three-minute run. The cause of
+the shared-pool disconnects remains open. Use `--shared-pool` to exercise
+that configuration.
+
+For the Kubernetes metadata restore test, install Velero CLI 1.19.0
+alongside KinD, Helm and kubectl, then run
+`uv run --with boto3 python tests/kubernetes_test.py --velero`.
+The disposable cluster needs access to the Velero and AWS plugin images.
+
 The suite uses temporary storage, credentials and local ports. It exercises
 concurrent writes, stale reads, a worker crash during overwrite, restart,
 corruption detection, a 136 MiB multipart transfer, replica downtime and

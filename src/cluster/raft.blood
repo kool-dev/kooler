@@ -416,18 +416,20 @@ test "either higher term fences a concurrent acknowledgement even if the other p
 // Allow one fresh pair before backing off both peers. Never resend data,
 // discard a term-bearing reply, or start another round near the deadline.
 fn retry_heartbeat(op: str, left: Answer, right: Answer, start: u64, now: u64, deadline: u64) -> bool {
-    op=="beat" && left.term==0 && right.term==0 &&
+    (op=="beat" || op=="append") && left.term==0 && right.term==0 &&
         now-start>=PEER_TIMEOUT_MS && now+PEER_TIMEOUT_MS<deadline
 }
 
-test "quorum retry only covers a timed out pair of heartbeats with election time remaining" {
+test "probe only a timed out pair with election time remaining" {
     let missed=Answer { term:0 }
     assert retry_heartbeat("beat",missed,missed,100,700,1800)
     assert !retry_heartbeat("beat",missed,missed,100,105,1800)
     assert !retry_heartbeat("beat",missed,missed,100,1200,1800)
-    for op in ["append","snapshot"] { assert !retry_heartbeat(op,missed,missed,100,700,1800) }
+    assert retry_heartbeat("append",missed,missed,100,700,1800)
+    assert !retry_heartbeat("snapshot",missed,missed,100,700,1800)
     for reply in [Answer { term:7,ok:true },Answer { term:8 },Answer { term:7,want:4 }] {
         assert !retry_heartbeat("beat",reply,missed,100,700,1800)
+        assert !retry_heartbeat("append",missed,reply,100,700,1800)
         assert !retry_heartbeat("beat",missed,reply,100,700,1800)
     }
 }
@@ -448,8 +450,16 @@ fn majority(mut voter: Voter) -> bool needs { std.sys.Env, Native, std.sys.Fs, s
         let first = send_pair(voter.hosts[a],voter.hosts[b],plan)?
         let (left,right) = if first.0.term==0 && first.1.term==0 &&
             retry_heartbeat(plan.req.op,first.0,first.1,now,millis(),voter.deadline) {
-            std.sys.Stdio.eprintln("Kooler: retrying quorum heartbeat term=${voter.disk.term} commit=${voter.disk.commit}")
-            send_pair(voter.hosts[a],voter.hosts[b],plan)?
+            // A follower may still be syncing the entry. Probe the exact
+            // last index and term with the old commit, never resend files.
+            // A missing entry fails the follower's prev-log check.
+            if plan.req.op=="append" {
+                std.sys.Stdio.eprintln("Kooler: probing timed out append term=${voter.disk.term} index=${plan.req.index}")
+            } else {
+                std.sys.Stdio.eprintln("Kooler: retrying quorum heartbeat term=${voter.disk.term} commit=${voter.disk.commit}")
+            }
+            let probe=prepare_replication(voter,voter.disk.last+1)?
+            send_pair(voter.hosts[a],voter.hosts[b],probe)?
         } else { first }
         let term = pair_term(voter.disk.term,left,right)
         if term>voter.disk.term {

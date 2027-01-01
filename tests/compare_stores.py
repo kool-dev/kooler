@@ -171,6 +171,44 @@ def workload(client, group, pool, info, size, count):
         print(json.dumps(row), flush=True)
 
 
+def mixed(client, group, pool, info):
+    # Disjoint key ranges keep each reader's expected generation unambiguous.
+    def worker(index):
+        rng = random.Random(index)
+        timings = []
+        values = {}
+        for i in range(144):
+            key = f"mixed/{index}/{i % 16}"
+            put = i < 16 or rng.randrange(4) == 0
+            if put:
+                values[key] = rng.randbytes(rng.choice((4096, 65536, MIB)))
+            start = time.perf_counter()
+            if put:
+                client.put_object(Bucket=BUCKET, Key=key, Body=values[key])
+            else:
+                with client.get_object(Bucket=BUCKET, Key=key)["Body"] as body:
+                    assert body.read() == values[key]
+            if i >= 16:
+                timings.append(
+                    ("PUT" if put else "GET", (time.perf_counter() - start) * 1000)
+                )
+        return timings
+
+    # Include initial writes in elapsed time and count, but separate their latency.
+    def work():
+        return [t for batch in pool.map(worker, range(4)) for t in batch]
+
+    times, metrics = measure([group], work)
+    row = dict(info, **metrics, ops_s=576 / metrics["seconds"], initial_puts=64)
+    for op in ("PUT", "GET"):
+        values = sorted(ms for name, ms in times if name == op)
+        row[op] = {
+            "count": len(values),
+            "p95_ms": values[math.ceil(len(values) * 0.95) - 1],
+        }
+    print(json.dumps(row), flush=True)
+
+
 def small_puts(baseline, serial):
     for trial in range(6):
         for threads in [1] if serial else [4, 8, 1]:
@@ -198,6 +236,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--smoke", action="store_true")
+    mode.add_argument("--mixed", action="store_true")
     mode.add_argument("--small-put", metavar="BASELINE_IMAGE")
     mode.add_argument("--serial-put", metavar="BASELINE_IMAGE")
     args = parser.parse_args()
@@ -218,6 +257,9 @@ def main():
                     "image": docker("image", "inspect", "-f", "{{.Id}}", IMAGES[name]),
                     "idle_anon_mib": sample([group])[2],
                 }
+                if args.mixed:
+                    mixed(client, group, pool, info)
+                    continue
                 for size, count in [(4096, 256), (MIB, 64), (8 * MIB, 24)]:
                     workload(
                         client, group, pool, info, size, 4 if args.smoke else count

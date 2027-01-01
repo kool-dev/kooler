@@ -57,11 +57,83 @@ def claims():
     return {item["metadata"]["name"]: item["metadata"]["uid"] for item in items}
 
 
+def velero_restore():
+    # Velero derives a container name from the part before @ (AWS v1.15.0).
+    plugin = "velero/velero-plugin-for-aws@sha256:cb8fdbefc54e2d99b124f6611bc8cad31a1e546689dfb2a32c9307339c492750"
+    server = "velero/velero:v1.19.0@sha256:da94e0de154f837db0ada37ea0c168428943dab2c872efc10481189925de395f"
+    credentials = Path(tmp, "credentials")
+    credentials.write_text(
+        f"[default]\naws_access_key_id=test\naws_secret_access_key={secret}\n"
+    )
+    with endpoint() as s3:
+        s3.create_bucket(Bucket="velero-test")
+    run(
+        "velero",
+        "install",
+        "--provider",
+        "aws",
+        "--plugins",
+        plugin,
+        "--image",
+        server,
+        "--bucket",
+        "velero-test",
+        "--secret-file",
+        credentials,
+        "--use-volume-snapshots=false",
+        "--backup-location-config",
+        "region=us-east-1,s3ForcePathStyle=true,s3Url=http://storage.default.svc:9000",
+        "--wait",
+    )
+    kubectl(
+        "-n",
+        "velero",
+        "wait",
+        "--for=jsonpath={.status.phase}=Available",
+        "backupstoragelocation/default",
+        "--timeout=120s",
+    )
+    kubectl("create", "namespace", "sample")
+    marker = secrets.token_hex(16)
+    kubectl(
+        "-n", "sample", "create", "configmap", "proof", f"--from-literal=value={marker}"
+    )
+    run(
+        "velero",
+        "backup",
+        "create",
+        "sample",
+        "--include-namespaces",
+        "sample",
+        "--wait",
+    )
+    phase = "jsonpath={.status.phase}"
+    assert (
+        kubectl("-n", "velero", "get", "backups.velero.io/sample", "-o", phase)
+        == "Completed"
+    )
+    kubectl("delete", "namespace", "sample", "--wait=true")
+    run("velero", "restore", "create", "proof", "--from-backup", "sample", "--wait")
+    assert (
+        kubectl("-n", "velero", "get", "restores.velero.io/proof", "-o", phase)
+        == "Completed"
+    )
+    assert (
+        kubectl(
+            "-n", "sample", "get", "configmap/proof", "-o", "jsonpath={.data.value}"
+        )
+        == marker
+    )
+    print("Velero recovered deleted namespace and ConfigMap from Kooler")
+
+
 parser = argparse.ArgumentParser()
 parser.add_argument(
     "--ha", action="store_true", help="use three kind workers and six PVCs"
 )
-ha = parser.parse_args().ha
+parser.add_argument("--velero", action="store_true")
+args = parser.parse_args()
+ha = args.ha
 with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, KUBECONFIG=str(Path(tmp, "config")))
     cluster = f"kooler-{secrets.token_hex(4)}"
@@ -172,6 +244,18 @@ with tempfile.TemporaryDirectory() as tmp:
         with endpoint() as s3:
             assert s3.get_object(**obj)["Body"].read() == b"current"
             assert s3.get_object(**obj, VersionId=version)["Body"].read() == b"older"
+        if args.velero:
+            try:
+                velero_restore()
+            except Exception:
+                for command in (
+                    ["get", "pods"],
+                    ["logs", "deploy/velero", "--tail=30"],
+                ):
+                    subprocess.run(
+                        ["kubectl", "-n", "velero", *command], env=env, check=False
+                    )
+                raise
         run("helm", "uninstall", "storage", "--wait")
         assert claims() == original_claims
         print(

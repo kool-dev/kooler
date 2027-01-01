@@ -26,7 +26,10 @@ on Ubuntu 24.04. CI prints the installed AWS CLI version on each run.
 | DuckDB 1.4.4 with httpfs | Parquet export, wildcard listing and filtered reads over 200,000 rows |
 | restic 0.20.0 | Versioned repository, backup, full pack check, uncached restore and lock cleanup |
 
-Velero backup and cluster restore still need a separate Kubernetes test.
+On `main`, a separate KinD test uses Velero 1.19.0 and the AWS plugin
+1.15.0 to back up a namespace to Kooler. It deletes the namespace,
+restores it and checks the original ConfigMap value. This covers
+Kubernetes metadata only. Volume snapshots and file backups are untested.
 
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates directory buckets, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,

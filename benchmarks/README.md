@@ -1,5 +1,24 @@
 # Streaming benchmarks
 
+## Mixed standalone traffic
+
+On the v0.24 candidate, four boto3 clients each seeded 16 keys, then
+overwrote or read those keys 128 times. Payloads were 4 KiB, 64 KiB or
+1 MiB. Each trial verified 372 downloads byte for byte. Throughput includes
+64 initial uploads, 140 overwrites and 372 reads. Latency excludes the
+initial uploads. These are medians of three trials in rotating order.
+
+| Server | Operations/s | PUT p95 ms | GET p95 ms | Peak anonymous MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Kooler | 164.06 | 71.34 | 25.25 | 11.93 |
+| RustFS 1.0.1 | 145.49 | 133.11 | 19.59 | 95.72 |
+| SeaweedFS 3.96 | 158.81 | 79.23 | 30.90 | 156.46 |
+
+Other tests ran on the same Docker host. The short trials measure this
+workload only. See [the raw samples](mixed-024.jsonl) for variability.
+With the images below installed, run
+`uv run --with boto3==1.45.9 python tests/compare_stores.py --mixed`.
+
 ## Standalone 1 MiB reads
 
 The network path made a bigger difference than the code changes on `main`.

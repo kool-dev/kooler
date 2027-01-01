@@ -10,6 +10,12 @@ on:
       - 'OPERATIONS.md'
       - 'deploy/kooler/README.md'
   pull_request:
+  workflow_dispatch:
+    inputs:
+      soak:
+        description: Run a 30-minute mixed workload in each deployment mode
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -168,6 +174,34 @@ jobs:
       - name: Recover directory sessions and renames after encrypted HA failover
         run: uv run --with boto3==1.45.9 python tests/directory_test.py --ha
 
+  soak:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [standalone, ha]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: conformance-linux-amd64
+      - run: chmod +x kooler
+      - run: make -o build image
+      - name: Check every encrypted version after restarting the entire deployment
+        env:
+          MODE: ${{ matrix.mode }}
+          LONG: ${{ inputs.soak }}
+        run: |
+          args=(--seconds 20)
+          if [[ $LONG == true ]]; then args=(--seconds 1800 --pause-ms 500); fi
+          if [[ $MODE == ha ]]; then args+=(--ha); fi
+          uv run --with boto3==1.45.9 python tests/soak.py "${args[@]}"
+
   power:
     needs: build
     runs-on: ubuntu-24.04
@@ -202,7 +236,7 @@ jobs:
       - name: Validate chart and test Kubernetes pod replacement
         run: |
           make chart-test
-          uv run --with boto3 python tests/kubernetes_test.py
+          uv run --with boto3 python tests/kubernetes_test.py --velero
           make -o image ha-test
           bash tools/package-chart.sh HEAD "$RUNNER_TEMP"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

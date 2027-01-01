@@ -106,6 +106,10 @@ power-test: image
 benchmark: image
 	uv run --with boto3==1.45.9 python tests/benchmark.py $(BENCH_ARGS)
 
+.PHONY: soak
+soak: image
+	uv run --with boto3==1.45.9 python tests/soak.py $(SOAK_ARGS)
+
 chart-test:
 	uv run --with pyyaml python tests/chart_test.py
 
