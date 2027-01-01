@@ -14,7 +14,8 @@ groups partial operations by client impact and AWS service dependencies.
 
 On `main`, the [Linux client suite](https://github.com/kool-dev/kooler/blob/main/tools/ci-clients.sh)
 runs these checks against a fresh standalone server. These versions passed
-locally. CI prints the installed AWS CLI version on each run.
+locally. Composer resolves the Laravel test dependencies for PHP 8.3.6
+on Ubuntu 24.04. CI prints the installed AWS CLI version on each run.
 
 | Client | Verified behavior |
 | --- | --- |
