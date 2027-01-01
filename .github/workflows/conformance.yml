@@ -81,6 +81,8 @@ jobs:
           go-version-file: tests/go/go.mod
           cache-dependency-path: tests/go/go.sum
       - run: uv run --with boto3 python tests/clients.py go
+      - name: Check Laravel, AWS CLI, Terraform, rclone, DuckDB and restic
+        run: bash tools/ci-clients.sh
       - name: Ceph S3 compatibility subset
         env:
           S3_TESTS: ${{ runner.temp }}/s3-tests

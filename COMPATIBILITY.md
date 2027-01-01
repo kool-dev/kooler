@@ -10,6 +10,23 @@ HA deployments.
 The [roadmap](https://github.com/kool-dev/kooler/blob/main/ROADMAP.md#partial-operation-audit)
 groups partial operations by client impact and AWS service dependencies.
 
+## Client checks
+
+On `main`, the [Linux client suite](https://github.com/kool-dev/kooler/blob/main/tools/ci-clients.sh)
+runs these checks against a fresh standalone server. These versions passed
+locally. CI prints the installed AWS CLI version on each run.
+
+| Client | Verified behavior |
+| --- | --- |
+| Laravel filesystem 12.78.0, Flysystem 3.36.0, AWS SDK for PHP 3.416.0 | Private and public objects, temporary URLs, streams, copies and multipart uploads |
+| AWS CLI 2.37.9 | Multipart upload and download of a key with spaces and a plus sign |
+| Terraform 1.14.3 | S3 state write, locking and readback |
+| rclone 1.76.1 | Stream upload and readback |
+| DuckDB 1.4.4 with httpfs | Parquet export, wildcard listing and filtered reads over 200,000 rows |
+| restic 0.20.0 | Versioned repository, backup, full pack check, uncached restore and lock cleanup |
+
+Velero backup and cluster restore still need a separate Kubernetes test.
+
 **Using `ghcr.io/kool-dev/kooler:0.9.0`?** That release predates directory buckets, object encryption updates, bucket metadata reports, archive restores, bucket analytics, bucket ABAC, scheduled bucket inventories,
 object annotations, Intelligent-Tiering configurations, opt-in public object reads, bucket metrics configurations, bucket storage class defaults, GetPart, bucket replication rules, bucket website configuration, lifecycle transitions, local queue notifications, bucket logging, bucket encryption writes, bucket ownership controls, GetBucketPolicyStatus, bucket Public Access Block, ListBuckets pagination, bucket CORS, GetObjectAttributes, numbered part reads, multipart checksum responses,
 matching XML/header request IDs and the conditional write fixes below.

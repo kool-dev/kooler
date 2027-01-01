@@ -34,7 +34,7 @@ and failure testing continues throughout.
 | Integrity and performance | v0.20.0 | [One-worker range test](tests/range_integrity.py): 48 signed 64 KiB reads of a 16 MiB + 17 byte object took 1.60 ms median locally versus 15.49 ms on the v0.19 build. The first two-byte range crossing a block boundary took 31.94 ms versus 15.85 ms. Mixed workloads still need comparison. |
 | Operator diagnostics | v0.21.0 | [CLI tests](tests/doctor_test.py) checked free space, a reserve above capacity, offline usage and a serving cluster with one unavailable voter. |
 | Local tiers | v0.22.0 | [Docker placement test](tests/cold_test.py) moved encrypted current and historical versions on a live follower without changing its PID. A second follower used offline placement. Reads, ranges, copy and backup passed after leader loss. Physical disk replacement remains open. |
-| Client compatibility | v0.23.0 | Run real backup and filesystem clients against versioned storage. |
+| Client compatibility | v0.23.0 | [Six client checks](COMPATIBILITY.md#client-checks) passed locally, including an uncached restic restore of 9 MiB + 17 bytes and a DuckDB query on 200,000 rows. Velero remains open. |
 | Scale and soak tests | v0.24.0 | Publish reproducible sustained workloads and measured resource limits. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 

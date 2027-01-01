@@ -192,6 +192,11 @@ uv run --with boto3 python tests/clients.py go php rclone terraform
 uv run --with boto3 python tests/clients.py ceph  # 288 selected cases, tests/ceph.txt
 ```
 
+On Linux amd64, `bash tools/ci-clients.sh` also runs the AWS CLI, DuckDB
+and restic checks. Install AWS CLI v2, Composer, PHP, uv, unzip and bzip2
+first. The script verifies downloaded binaries against pinned SHA-256
+digests. It uses a temporary local S3 server with test credentials.
+
 The suite uses temporary storage, credentials and local ports. It exercises
 concurrent writes, stale reads, a worker crash during overwrite, restart,
 corruption detection, a 136 MiB multipart transfer, replica downtime and
