@@ -5,7 +5,7 @@ written in Blood. Run one server on Linux or Apple Silicon, or a highly availabl
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Current release:** [v0.18.1](https://github.com/kool-dev/kooler/releases/tag/v0.18.1)
+**Current release:** [v0.18.2](https://github.com/kool-dev/kooler/releases/tag/v0.18.2)
 for Linux amd64 and arm64 and standalone macOS arm64.
 Both deployment modes still need production qualification.
 
@@ -662,7 +662,8 @@ tag identifies a build; production readiness requires the checks below.
   All 110 debug and release tests passed. Encrypted KinD verified 23
   acknowledged versions across a 30-second partition and restored commit
   374 on fresh PVCs. Interrupted 1,000-key replay rebuilt the catalog.
-- [x] Pin `main` and all seven dependencies to Blood 0.0.30. The shared
+- [x] Pin v0.18.2 and all seven dependencies to Blood 0.0.30. All 125
+  tests passed in debug and release builds. The shared
   [CI installer](tools/ci-blood.sh) verified the Linux amd64 archive, and
   a fresh checkout passed `blood --frozen check`. Version listing and
   lifecycle sorting now parse timestamps at most once per generation.

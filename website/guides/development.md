@@ -1,6 +1,6 @@
 # Build from source
 
-On `main`, use Blood 0.0.30 and the OpenSSL 3 development headers
+For v0.18.2, use Blood 0.0.30 and the OpenSSL 3 development headers
 (`libssl-dev` on Ubuntu 24.04). Linux amd64 needs Clang 16 or later.
 On ARM64, use upstream Clang 18+ or Apple Clang 17+. On Debian 12 ARM64,
 install `clang-19` and `lld-19`. If you build v0.18.1 from source, use
@@ -40,13 +40,13 @@ with separate amd64 and arm64 runners. The release workflow checks the
 extracted version and runs the S3 image smoke test on both architectures.
 
 Download the matching `.tar.gz` and `.tar.gz.sha256` from the same
-[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.18.1).
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.18.2).
 For example, on Linux amd64 (use `arm64` on AArch64):
 
 ```sh
-sha256sum --check kooler-0.18.1-linux-amd64.tar.gz.sha256
-tar -xzf kooler-0.18.1-linux-amd64.tar.gz
-cd kooler-0.18.1-linux-amd64
+sha256sum --check kooler-0.18.2-linux-amd64.tar.gz.sha256
+tar -xzf kooler-0.18.2-linux-amd64.tar.gz
+cd kooler-0.18.2-linux-amd64
 ./kooler --version
 ```
 
@@ -61,7 +61,7 @@ require Linux.
 
 Install Homebrew OpenSSL in the standard `/opt/homebrew` prefix. Download
 the `macos-arm64` archive and its `.sha256` file from the
-[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.18.1)
+[GitHub release](https://github.com/kool-dev/kooler/releases/tag/v0.18.2)
 into an empty directory, then run:
 
 ```sh
