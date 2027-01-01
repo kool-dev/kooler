@@ -540,7 +540,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), .Rebuild)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.18.2\n")?
+            std.sys.Stdio.write_out("kooler 0.19.0\n")?
             if args[0]=="--version" { return }
             if args[0]=="metadata" {
                 return std.sys.Stdio.write_out("Usage: kooler metadata BUCKET journal|inventory|annotations\n")?

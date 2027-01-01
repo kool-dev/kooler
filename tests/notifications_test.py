@@ -351,8 +351,8 @@ def deny_queue(client):
     )
 
 
-def await_event(client, rid):
-    deadline = time.monotonic() + 20
+def await_event(client, rid, timeout=20):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         keys = [k for k in messages(client) if k.endswith(f"-{rid}.json")]
         if keys:
@@ -382,10 +382,11 @@ def crash_recovery(root):
         saved = pending.read_bytes()
         configure(client, {})
         processes[-1].kill()
-    with server(str(root)) as (client, _):
+    # Keep the only worker busy polling on the same persistent connection.
+    with server(str(root), KOOLER_WORKERS="1") as (client, _):
         check(client, {})
         client.delete_bucket_policy(Bucket=QUEUE)
-        key = await_event(client, rid)
+        key = await_event(client, rid, timeout=8)
         [obj] = receive(client, rid)
         assert obj["size"] == len(b"after rename")
         assert not list(folder.iterdir())

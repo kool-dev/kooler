@@ -173,6 +173,14 @@ def main(root):
             docker("kill", nodes[lag])
             conn.send(body[24 * MIB :])
             response = conn.getresponse()
+            if response.status != 200:
+                for i in (leader, other):
+                    print(
+                        "voter",
+                        i,
+                        (raft[i] / "state").read_text(),
+                        log(nodes[i])[-3000:],
+                    )
             assert response.status == 200, response.read()
         finally:
             conn.close()

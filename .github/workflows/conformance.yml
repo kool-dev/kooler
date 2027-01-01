@@ -136,6 +136,11 @@ jobs:
         run: uv run --with boto3==1.45.9 python tests/publication_fault_test.py
       - name: Fail over under sustained traffic, disk exhaustion and failed replay
         run: uv run --with boto3==1.45.9 python tests/leader_fault_test.py
+      - name: Verify acknowledged versions across upgrades, rollbacks and crashes
+        run: |
+          previous=ghcr.io/kool-dev/kooler:0.18.2@sha256:61f0c7827af7c5fda1e530e7311308fe4f5c09244672c4f8a7e7e7587f7ffb6c
+          uv run --with boto3==1.45.9 python tests/durability.py --previous "$previous" --standalone
+          uv run --with boto3==1.45.9 python tests/durability.py --previous "$previous"
       - name: Reject damaged reads, copies and follower catch-up
         run: uv run --with boto3==1.45.9 python tests/verified_read_test.py
       - name: Verify stopped-voter repair and donor checks

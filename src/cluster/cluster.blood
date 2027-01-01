@@ -31,7 +31,10 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { std.sys.Env, Nati
     let added = if voter.profile { millis() } else { 0u64 }
     let voting = if voter.profile { std.sys.Clock.now() } else { 0u64 }
     if !majority(mut voter)? {
-        if publish { follow(mut voter,voter.disk.term,3)? }
+        if publish {
+            std.sys.Stdio.eprintln("Kooler: publication lost quorum member=${voter.disk.member} term=${voter.disk.term} last=${voter.disk.last} commit=${voter.disk.commit}")
+            follow(mut voter,voter.disk.term,3)?
+        }
         return no
     }
     let voted = if voter.profile { std.sys.Clock.now() } else { 0u64 }
@@ -95,6 +98,7 @@ fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio
         return
     }
     if voter.backend>0 && !child_alive(voter.backend) {
+        std.sys.Stdio.eprintln("Kooler: storage process exited member=${voter.disk.member} term=${voter.disk.term}")
         follow(mut voter,voter.disk.term,3)?
         reset_timer(mut voter)?
         return
@@ -111,6 +115,7 @@ fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio
     if heartbeat_pending(now,voter.heartbeat,voter.deadline) { return }
     if !majority(mut voter)? {
         if voter.leader==voter.id && millis()>=voter.deadline {
+            std.sys.Stdio.eprintln("Kooler: quorum deadline missed member=${voter.disk.member} term=${voter.disk.term} commit=${voter.disk.commit}")
             follow(mut voter,voter.disk.term,3)?
             reset_timer(mut voter)?
         }

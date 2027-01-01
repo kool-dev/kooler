@@ -304,6 +304,10 @@ hash. The marker lets worker zero find jobs without scanning all grants.
 An interrupted standalone write can leave an extra marker. Only a pending
 record can open access, and the worker removes obsolete markers.
 
+On `main`, worker zero checks retry deadlines after each standalone
+keep-alive request, once it has released the request locks. This lets a
+client poll for an event without delaying its delivery until disconnect.
+
 The worker shares the notification retry loop, checking up to eight queued
 items per pass under the publication lock. It checks the current version
 and history for the original generation and rechecks the storage class.

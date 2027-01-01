@@ -30,6 +30,12 @@ and failure testing continues throughout.
 | Leader health | v0.17.1 | [Three failure drills](tests/leader_fault_test.py) passed twice within 20 s per recovery. The baseline missed the deadline with lost replies, a full 64 MiB volume and persistent replay sync errors. |
 | Stored bytes | v0.18.0 | [Damaged leader](tests/verified_read_test.py): full and range GET returned 500, copy aborted, and the lagging voter rejected damaged bytes with current and legacy descriptors. |
 | Voter repair | v0.18.0 | A recurring scan found a damaged object. Offline repair from a healthy voter restored the working copy after restart. [Donor tests](tests/cluster_scrub_test.py) also covered a 4 MiB + 17 byte chunked file and a cold snapshot. |
+| Recovery | v0.19.0 | [Crash and rolling upgrade checks](tests/durability.py) verified 22 standalone and 51 HA encrypted versions locally, including rollback to v0.18.2. A single polling worker delayed notification recovery by 15.04 seconds on v0.18.2. The new build passed an eight-second deadline. Delayed disk sync and peer reads also passed. |
+| Integrity and performance | v0.20.0 | Bound range verification work and compare throughput under mixed requests. |
+| Operator diagnostics | v0.21.0 | Report unhealthy storage and voter lag with recovery instructions. |
+| Local tiers | v0.22.0 | Verify migration, disk replacement and recovery across both tiers. |
+| Client compatibility | v0.23.0 | Run real backup and filesystem clients against versioned storage. |
+| Scale and soak tests | v0.24.0 | Publish reproducible sustained workloads and measured resource limits. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
 The integrity comparison used three alternating local Docker trials,

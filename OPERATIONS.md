@@ -398,6 +398,9 @@ free disk space and the configuring principal's current `s3:PutObject`
 permission under `events/`. The server retries up to eight messages at a
 time and waits three seconds between passes. A busy server can take longer.
 The HA leader runs retries even with lifecycle scans disabled.
+On `main`, standalone also checks for due notifications and restores
+between requests on the same connection. A long upload can still delay
+work on a single-worker server.
 
 Pending messages use disk space until delivered. There is no retry limit.
 They block deletion of the source bucket. Changing a rule leaves its

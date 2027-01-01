@@ -89,7 +89,10 @@ def deployment(
     cold=None,
     bootstrap_empty=False,
     restore=None,
+    rolling=False,
 ):
+    if rolling and not volumes:
+        raise ValueError("Rolling restarts require persistent volumes")
     group = "bench-" + secrets.token_hex(6)
     secret = secrets.token_hex(32)
     env = dict(os.environ, KOOLER_SECRET_KEY=secret)
@@ -123,7 +126,7 @@ def deployment(
             peer.chmod(0o755)
             for file in peer.iterdir():
                 file.chmod(0o644)
-        nodes = []
+        nodes, commands = [], []
         for i in range(3 if ha else 1):
             name = f"{group}-{i}"
             options = []
@@ -171,7 +174,7 @@ def deployment(
                     "-v",
                     f"{peer}:/peer:ro",
                 ]
-            node = docker(
+            command = (
                 "run",
                 "-d",
                 "--network",
@@ -190,12 +193,23 @@ def deployment(
                 "-e",
                 "KOOLER_SECRET_KEY",
                 *options,
-                image,
-                "cluster" if ha else "serve",
-                env=env,
             )
-            stack.callback(docker, "rm", "-fv", node)
+            commands.append(command)
+            node = docker(*command, image, "cluster" if ha else "serve", env=env)
             nodes.append(node)
+            stack.callback(
+                lambda index=i: (
+                    docker("rm", "-fv", nodes[index]) if nodes[index] else None
+                )
+            )
+
+        def replace(index, target):
+            docker("stop", "-t", "60", nodes[index])
+            docker("rm", "-v", nodes[index])
+            nodes[index] = None
+            nodes[index] = docker(
+                *commands[index], target, "cluster" if ha else "serve", env=env
+            )
 
         def connect():
             groups, clients = [], []
@@ -233,6 +247,9 @@ def deployment(
                 )
             return clients, groups
 
+        if rolling:
+            yield connect, nodes, replace
+            return
         if volumes:
             yield connect, nodes
             return

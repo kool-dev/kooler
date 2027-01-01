@@ -42,6 +42,10 @@ int SSL_read(SSL *ssl, void *buf, int len) {
     int (*real_read)(SSL *, void *, int) = dlsym(RTLD_NEXT, "SSL_read");
     int n = real_read(ssl, buf, len);
     struct sockaddr_in peer;
+    if (n > 0 && !access("/data/slow-net", F_OK)) {
+        close(open("/data/delayed-net", O_CREAT | O_WRONLY, 0600));
+        usleep(10000);
+    }
     socklen_t size = sizeof(peer);
     if (n > 0 && !access("/data/drop", F_OK) &&
         !getpeername(SSL_get_fd(ssl), (void *)&peer, &size) &&
@@ -52,6 +56,10 @@ int SSL_read(SSL *ssl, void *buf, int len) {
 
 int fsync(int fd) {
     int (*real_sync)(int) = dlsym(RTLD_NEXT, "fsync");
+    if (!access("/data/slow-disk", F_OK)) {
+        close(open("/data/delayed-disk", O_CREAT | O_WRONLY, 0600));
+        usleep(20000);
+    }
     if (!access("/data/inject", F_OK)) {
         char link[64], path[256] = {0};
         snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
@@ -134,6 +142,22 @@ def recover(clients, faulty, extra=None):
 
 
 class LeaderFaults(unittest.TestCase):
+    def test_delayed_io(self):
+        with injected() as (connect, _, volumes):
+            clients, leader = seed(connect)
+            follower = (leader + 1) % 3
+            (volumes[leader] / "slow-disk").touch()
+            (volumes[follower] / "slow-net").touch()
+            for i in range(4):
+                item = {"Bucket": BUCKET, "Key": f"delayed-{i}"}
+                body = os.urandom(65537)
+                clients[leader].put_object(**item, Body=body)
+                self.assertEqual(
+                    clients[follower].get_object(**item)["Body"].read(), body
+                )
+            self.assertTrue((volumes[leader] / "delayed-disk").exists())
+            self.assertTrue((volumes[follower] / "delayed-net").exists())
+
     def test_lost_replies(self):
         with injected() as (connect, _, volumes):
             clients, leader = seed(connect)

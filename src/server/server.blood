@@ -105,6 +105,13 @@ fn start_workers(count:i32, listener:std.os.Fd, grace:i32) -> i32
     count
 }
 
+priv fn retry_due(mut retries: Vec<str>, mut retry_at: u64, reserve: u64)
+    needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns } {
+    if millis()<retry_at { return }
+    retry_events(mut retries,reserve) ?? { std.sys.Stdio.eprintln("Kooler: notification retry scan interrupted") }
+    retry_at=millis()+if retries.is_empty() { 3000 } else { 200 }
+}
+
 fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
     needs { Catalog, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio, Native, std.sys.Dns, std.os.Libc, std.sys.ProcSys } {
     let stage = "${root()}/.staging/$id.partial"
@@ -119,10 +126,7 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
     let retries=Vec.new<str>()
     let retry_at=millis()+500
     while Native.stopping() == 0 {
-        if id==0 && millis()>=retry_at {
-            retry_events(mut retries,reserve) ?? { std.sys.Stdio.eprintln("Kooler: notification retry scan interrupted") }
-            retry_at=millis()+if retries.is_empty() { 3000 } else { 200 }
-        }
+        if id==0 { retry_due(mut retries,mut retry_at,reserve) }
         if id==0 && millis()>=reports {
             let done=inventory_step(mut inventory,reserve) ?? {
                 std.sys.Stdio.eprintln("Kooler: inventory scan interrupted")
@@ -173,6 +177,9 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
                 break
             }
             if !keep || Native.stopping() != 0 { break }
+            // A client polling for delivery can occupy worker zero for 100
+            // requests. Run due work after exchange releases request locks.
+            if id==0 { retry_due(mut retries,mut retry_at,reserve) }
             if pending.is_empty() && Native.tls_pending() == 0 && readable(peer.borrow().raw_fd(), 350) <= 0 { break }
         }
         let _ = Native.count(1, 1)
