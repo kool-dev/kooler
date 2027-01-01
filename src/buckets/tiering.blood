@@ -111,8 +111,7 @@ fn bucket_tiering(req: http.Request, dir: str, bucket: str, q: Map<str,str>) -> 
     let rules=if std.sys.Fs.exists(path)? { std.json.decode<Map<str,str>>(std.sys.Fs.read_text(path)?)? }
         else { Map.new<str,str>() }
     if req.method()==.Get && !q.contains("id") {
-        let ids=Vec.new<str>()
-        for id in rules.keys_view() { ids.push(id.clone()) }
+        let ids=rules.keys()
         let .Some(page)=(try config_page(mut ids,"tiering:$bucket",q)).ok() else { return error_response(400,"InvalidArgument") }
         let out=""
         for id in page.ids { out.push(rules.get(id) ?? "") }

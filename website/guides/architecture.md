@@ -197,7 +197,9 @@ same generation identity as ACLs. Each version has a directory under
 `.annotations/`, with one file per hashed annotation name. A worker checks
 the staged UTF-8 payload and parent conditions before renaming the file
 under the key lock. Reads pin the selected file before releasing the lock.
-Listings scan the version's annotation headers and sort by name.
+A listing scans the version's annotation headers but keeps
+only the requested page of results plus one extra entry, ordered by name.
+That extra entry tells Kooler when to return a continuation token.
 
 Archiving or promoting a version preserves its annotations. Permanent
 version removal, lifecycle expiry and unversioned replacement remove the

@@ -84,8 +84,7 @@ fn config_list(name: str, page: ConfigPage, entries: str) -> http.Response {
 }
 
 fn metric_page(rules: Map<str,MetricRule>, bucket: str, q: Map<str,str>) -> http.Response needs { std.sys.Env } {
-    let ids=Vec.new<str>()
-    for id in rules.keys_view() { ids.push(id.clone()) }
+    let ids=rules.keys()
     let .Some(page)=(try config_page(mut ids,"metrics:$bucket",q)).ok() else { return error_response(400,"InvalidArgument") }
     let out=""
     for id in page.ids {

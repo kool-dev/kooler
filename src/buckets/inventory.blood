@@ -103,8 +103,7 @@ fn bucket_inventory(req: http.Request, bucket: str, q: Map<str,str>, access: str
     if !std.sys.Fs.exists("$dir/.created")? { return error_response(404,"NoSuchBucket") }
     let rules=inventories(dir,analytics)?
     if req.method()==.Get && !q.contains("id") {
-        let ids=Vec.new<str>()
-        for id in rules.keys_view() { ids.push(id.clone()) }
+        let ids=rules.keys()
         let scope=if analytics { "analytics:$bucket" } else { "inventory:$bucket" }
         let .Some(page)=(try config_page(mut ids,scope,q)).ok() else { return error_response(400,"InvalidArgument") }
         let entries=""

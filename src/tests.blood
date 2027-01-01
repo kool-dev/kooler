@@ -50,6 +50,9 @@ test "canonical query sorts and encodes once" {
     let q = parse_query("prefix=a%20b%2Fc%2B&uploads&X-Amz-Signature=abc&delimiter=%2F")?
     assert canonical_query(q) == "delimiter=%2F&prefix=a%20b%2Fc%2B&uploads="
     assert canonical_query(parse_query("annotation-prefix=rev&annotation")?)=="annotation=&annotation-prefix=rev"
+    assert canonical_query(parse_query("a=1&%C3%A9=%26&z=%25")?)=="%C3%A9=%26&a=1&z=%25"
+    assert canonical_query(parse_query("X-Amz-Signature=abc")?)==""
+    assert display_key("a/b+c&d%2F",true)=="a/b%2Bc%26d%252F"
     assert (try parse_query("x=1&x=2")).is_err()
 }
 

@@ -5,6 +5,9 @@ on:
     paths:
       - 'src/**'
       - 'package.blood'
+      - 'package.lock'
+      - 'tools/ci-blood.sh'
+      - 'tools/blood.sha256'
       - 'tools/package-native.sh'
       - 'Makefile'
       - 'tests/*.py'
@@ -26,14 +29,10 @@ jobs:
       - name: Install native Apple Silicon toolchain
         run: |
           test "$(uname -m)" = arm64
-          mkdir "$RUNNER_TEMP/blood"
-          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-macos-arm64.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
-          echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  $RUNNER_TEMP/blood.tar.gz" | shasum -a 256 -c -
-          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          bash tools/ci-blood.sh
           brew list openssl >/dev/null || brew install openssl
           test -f /opt/homebrew/include/openssl/evp.h
           test -f /opt/homebrew/lib/libssl.dylib
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           echo "$(brew --prefix openssl)/bin" >> "$GITHUB_PATH"
       - name: Build standalone binary
         id: build

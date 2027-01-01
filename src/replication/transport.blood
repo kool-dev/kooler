@@ -9,8 +9,7 @@ fn mirror_head(peer: Peer, method: http.Method, url: http.Url, fields: Map<str,s
     let headers=fields.clone()
     headers.insert("host",host)
     headers.insert("x-amz-date",date.clone())
-    let names=Vec.new<str>()
-    for name in headers.keys_view() { names.push(name.clone()) }
+    let names=headers.keys()
     names.sort()
     let wire=""
     let canonical=""

@@ -1,10 +1,15 @@
 # Build from source
 
-On `main`, install Blood 0.0.28, Clang 16+ and the OpenSSL 3 development
-headers (`libssl-dev` on Ubuntu 24.04). For v0.9.0, also install
-`libsqlite3-dev` and `libcurl4-openssl-dev`.
+On `main`, use Blood 0.0.30 and the OpenSSL 3 development headers
+(`libssl-dev` on Ubuntu 24.04). Linux amd64 needs Clang 16 or later.
+On ARM64, use upstream Clang 18+ or Apple Clang 17+. On Debian 12 ARM64,
+install `clang-19` and `lld-19`. The v0.18.1 source still pins Blood 0.0.28.
+
+With Blood installed, run these commands from the checkout. The package
+pin selects the compiler without changing your default toolchain.
 
 ```sh
+blood toolchain install 0.0.30
 blood pkg fetch
 blood --frozen check
 blood build --release -o kooler
@@ -14,7 +19,7 @@ export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
 ```
 
 If Blood warns about Clang 23.1.3, use Clang 23.1.8 or later, or set
-`BLOOD_CC` to an unaffected Clang 16+ driver. For local testing with
+`BLOOD_CC` to an unaffected driver for your target. For local testing with
 23.1.3, `blood build --release --opt 1 -o kooler` avoids the affected
 optimization levels.
 
@@ -72,8 +77,8 @@ export KOOLER_SECRET_KEY="$(openssl rand -hex 32)"
 The archive uses Homebrew's shared libraries. `RUNTIME.txt` lists the
 paths the executable expects. The first verified build uses `openssl@4`.
 These builds have an ad hoc signature and no Apple notarization. If macOS
-blocks a downloaded executable, build from source with Blood 0.0.28,
-Xcode Command Line Tools and Homebrew OpenSSL: run `blood pkg fetch`,
+blocks a downloaded executable, build `main` with Blood 0.0.30,
+Apple Clang 17+ and Homebrew OpenSSL: run `blood pkg fetch`,
 then `make package-macos`. The archive and checksum appear in `dist/`.
 
 CI tests signed requests, multipart uploads, TLS, backup recovery and
@@ -132,7 +137,7 @@ Four C files remain. None reads environment variables.
 | [storage_crypto.c](src/native/storage_crypto.c) | Loading the storage key and calling OpenSSL for random salts, HMAC-SHA256 and AES-256-GCM |
 | [tls.c](src/native/tls.c) | OpenSSL sessions for S3 workers and certificate checks for the local health probe |
 
-Blood 0.0.28's `std.sync.Atomic` supports threads. Kooler needs the same
+Blood's `std.sync.Atomic` supports threads. Kooler needs the same
 counter storage in separate processes after `fork`, so it keeps the
 atomic counters and drain flag in a shared anonymous mapping.
 The signal handlers set a flag without changing signal masks across
@@ -140,9 +145,14 @@ fork and exec. Blood's process launcher cannot yet request the Linux
 parent-death signal that stops orphaned workers. On macOS each worker
 has a native thread that watches the supervisor's pipes for closure.
 
-Kooler links OpenSSL directly. Blood 0.0.28's new AWS-LC TLS
-backend supports TLS 1.3 clients and servers, but the [release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+Kooler links OpenSSL directly. Blood's AWS-LC TLS
+backend supports TLS 1.3 clients and servers, but the [release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
 flag the bindings as unaudited.
+
+CI reads the compiler version from `package.blood` and verifies each
+archive against [tools/blood.sha256](tools/blood.sha256). When upgrading,
+update the three checksums from the upstream release, run `blood pkg update`
+and commit `package.lock` with the pin.
 
 ## Verify
 

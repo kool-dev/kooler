@@ -273,26 +273,24 @@ fn expire_history(dir: str, current: Metadata, rules: Vec<Expiry>, tiers: Vec<Ar
     needs { Catalog, Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.sys.Env } fails { std.sys.IoError,std.Malformed,std.json.Bad } {
     let archive = history(dir,current.key)
     if !std.sys.Fs.exists(archive)? { return 0 }
-    let versions = Vec.new<Metadata>()
+    let versions = Vec.new<(i64,Metadata)>()
     for file in std.sys.Fs.list(archive)? {
         let meta = metadata("$archive/${file.name}")?
         if meta.key!=current.key || !valid_version(meta.version) || file.name!="${meta.version}.ver" ||
             meta.version==current.version { fail std.sys.io(.Invalid,archive) }
-        let _ = std.time.parse_rfc3339(meta.modified)?
-        versions.push(move meta)
+        let created=std.time.parse_rfc3339(meta.modified)?.ns
+        versions.push((created,move meta))
     }
-    versions.sort_by(|a: Metadata,b: Metadata| -> std.Ordering {
-        let x = (std.time.parse_rfc3339(a.modified) ?? std.time.Timestamp { ns:0 }).ns
-        let y = (std.time.parse_rfc3339(b.modified) ?? std.time.Timestamp { ns:0 }).ns
-        if x>y { .Less } else if x<y { .Greater } else { .Equal }
+    versions.sort_by_key(|version: (i64,Metadata)| -> std.Reverse<i64> {
+        std.Reverse.new(version.0)
     })
     let newer = std.time.parse_rfc3339(current.modified)?.ns
     let count = 0u64
     for i in 0..versions.len() {
         if stats.notices.len()>=16 { break }
-        let meta = versions[i]
+        let created = versions[i].0
+        let meta = versions[i].1
         let since = newer/86400000000000
-        let created = std.time.parse_rfc3339(meta.modified)?.ns
         if created>=newer { break }
         newer = created
         let expired = for rule in rules {

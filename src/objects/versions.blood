@@ -215,10 +215,8 @@ fn versions(dir: str, bucket: str, q: Map<str, str>, restores: bool) -> http.Res
                 if prior.version != current.version { items.push(move prior) }
             }
         }
-        items.sort_by(|a: Metadata, b: Metadata| -> std.Ordering {
-            let at = (std.time.parse_rfc3339(a.modified) ?? std.time.Timestamp { ns: 0 }).ns
-            let bt = (std.time.parse_rfc3339(b.modified) ?? std.time.Timestamp { ns: 0 }).ns
-            if at < bt { .Less } else if at > bt { .Greater } else { .Equal }
+        items = std.Vec.sorted_by_key(move items, |item: Metadata| -> i64 {
+            (std.time.parse_rfc3339(item.modified) ?? std.time.Timestamp { ns: 0 }).ns
         })
         // The published generation is always first, even after clock rollback.
         items.push(move current)

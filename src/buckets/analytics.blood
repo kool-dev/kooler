@@ -79,8 +79,7 @@ fn analytics_csv(scan: InventoryScan) -> str {
     let date="${stamp[5..10]}-${stamp[0..4]}"
     let bands: Vec<str>=["0-14","15-29","30-44","45-59","60-74","75-89","90-119","120-149","150-179","180-364","365-729","730+","ALL"]
     let out="Date,ConfigId,Filter,StorageClass,ObjectAge,ObjectCount,DataUploaded_MB,Storage_MB,DataRetrieved_MB,GetRequestCount,CumulativeAccessRatio,ObjectAgeForSIATransition,RecommendedObjectAgeForSIATransition\n"
-    let tiers=Vec.new<str>()
-    for tier in scan.classes.keys_view() { tiers.push(tier.clone()) }
+    let tiers=scan.classes.keys()
     tiers.sort()
     for tier in tiers {
         let .Some(usage)=scan.classes.lookup(tier) else { continue }

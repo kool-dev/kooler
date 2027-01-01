@@ -57,24 +57,28 @@ fn list_annotations(folder: str, bucket: str, key: str, q: Map<str,str>) -> http
             bucket_token(scope_key,parts[1])!=token { return error_response(400,"InvalidArgument") }
         after=parts[1].clone()
     }
-    let names=Vec.new<str>()
-    let entries=Map.new<str,str>()
+    // Directory order is arbitrary. Keep only the first page and one lookahead.
+    let entries=std.BTreeMap.new<str,str>()
     if std.sys.Fs.exists(folder)? {
         for file in std.sys.Fs.list(folder)? {
             let meta=annotation_meta(folder,file.name)?
             if meta.key<=after || !meta.key.starts_with(prefix) { continue }
             let sum=if meta.sum_algorithm.is_empty() { "" } else { "<ChecksumAlgorithm>${escape(meta.sum_algorithm)}</ChecksumAlgorithm>" }
-            names.push(meta.key.clone())
             entries.insert(meta.key.clone(),"<AnnotationEntry><AnnotationName>${meta.key}</AnnotationName>$sum<ETag>${escape(meta.etag)}</ETag><LastModified>${escape(meta.modified)}</LastModified><Size>${meta.size}</Size></AnnotationEntry>")
+            if entries.len()>limit+1 { let _=entries.pop_last() }
         }
     }
-    names.sort()
-    let count=std.num.min(limit,names.len())
+    let count=std.num.min(limit,entries.len())
     let out="<ListObjectAnnotationsOutput xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Annotations>"
-    for i in 0..count { out.push(entries.get(names[i]) ?? "") }
+    let last=""
+    for i in 0..count {
+        let .Some((name,entry))=entries.pop_first() else { fail std.sys.io(.Invalid,folder) }
+        out.push(entry)
+        last=move name
+    }
     out.push("</Annotations><Bucket>$bucket</Bucket><Key>${escape(key)}</Key><AnnotationPrefix>$prefix</AnnotationPrefix><MaxAnnotationResults>$limit</MaxAnnotationResults><AnnotationCount>$count</AnnotationCount>")
     if !token.is_empty() { out.push("<ContinuationToken>$token</ContinuationToken>") }
-    if count<names.len() { out.push("<NextContinuationToken>${bucket_token(scope_key,names[count-1])}</NextContinuationToken>") }
+    if !entries.is_empty() { out.push("<NextContinuationToken>${bucket_token(scope_key,last)}</NextContinuationToken>") }
     out.push("</ListObjectAnnotationsOutput>")
     xml(out)
 }

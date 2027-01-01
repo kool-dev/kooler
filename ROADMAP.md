@@ -662,6 +662,10 @@ tag identifies a build; production readiness requires the checks below.
   All 110 debug and release tests passed. Encrypted KinD verified 23
   acknowledged versions across a 30-second partition and restored commit
   374 on fresh PVCs. Interrupted 1,000-key replay rebuilt the catalog.
+- [x] Pin `main` and all seven dependencies to Blood 0.0.30. The shared
+  [CI installer](tools/ci-blood.sh) verified the Linux amd64 archive, and
+  a fresh checkout passed `blood --frozen check`. Version listing and
+  lifecycle sorting now parse timestamps at most once per generation.
 - [x] [Audit Linux process and shared-counter bindings](website/guides/development.md#native-dependencies-on-main).
   Move child waits, exit decoding, termination, polling, listener shutdown,
   SIGPIPE handling and monotonic time to Blood. Native code fell from 365

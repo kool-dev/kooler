@@ -23,21 +23,14 @@ fn signing_time(date: str, now: std.time.Timestamp, ttl: u64) -> SigningTime {
 fn canonical_query(q: Map<str, str>) -> str {
     // SigV4 sorts encoded names before adding '='. For example, the
     // shorter "annotation" must precede "annotation-prefix".
-    let names = Vec.new<str>()
-    let values = Map.new<str,str>()
+    let fields = std.BTreeMap.new<str,str>()
     for name in q.keys_view() {
         if name == "X-Amz-Signature" { continue }
         let encoded=encode(name)
-        names.push(encoded.clone())
-        values.insert(move encoded,encode(q.get(name) ?? ""))
+        let field="$encoded=${encode(q.get(name) ?? "")}"
+        fields.insert(move encoded,move field)
     }
-    names.sort()
-    let out=""
-    for name in names {
-        if !out.is_empty() { out.push("&") }
-        out.push("$name=${values.get(name) ?? ""}")
-    }
-    out
+    std.text.join(std.BTreeMap.into_values(move fields),"&")
 }
 
 fn authorized(req: http.Request, q: Map<str, str>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {

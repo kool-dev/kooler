@@ -21,9 +21,7 @@ fn escape(s: str) -> str {
 }
 
 fn encode(s: str) -> str {
-    let out = ""
-    std.enc.push_percent_bytes(mut out, s, .Component)
-    out
+    std.enc.percent_encode(s, .Component)
 }
 
 fn display_key(s: str, encoded: bool) -> str {
@@ -166,8 +164,7 @@ fn listing(bucket: str, q: Map<str, str>, dir: str, restores: bool) -> http.Resp
         let status=if restores { restore_status(dir,meta)? } else { "" }
         entries.insert(meta.key.clone(), "<Contents><Key>$key</Key><LastModified>${meta.modified}</LastModified><ETag>${escape(meta.etag)}</ETag><Size>${meta.size}</Size><StorageClass>${storage_class(meta)}</StorageClass>$owner$status</Contents>")
     }
-    let names = Vec.new<str>()
-    for name in entries.keys_view() { names.push(name.clone()) }
+    let names = entries.keys()
     names.sort()
     let count = std.num.min(max, names.len())
     let more = count > 0 && count < names.len()

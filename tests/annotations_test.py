@@ -58,6 +58,28 @@ with tempfile.TemporaryDirectory() as data:
         s3.put_object_annotation(
             **obj, AnnotationName="review.a", AnnotationPayload=b"a"
         )
+        for suffix in ("z", "y", "x", "w"):
+            s3.put_object_annotation(
+                **obj, AnnotationName=f"page.{suffix}", AnnotationPayload=b"x"
+            )
+        first_page = s3.list_object_annotations(
+            **obj, AnnotationPrefix="page.", MaxAnnotationResults=2
+        )
+        assert [a["AnnotationName"] for a in first_page["Annotations"]] == [
+            "page.w",
+            "page.x",
+        ]
+        last_page = s3.list_object_annotations(
+            **obj,
+            AnnotationPrefix="page.",
+            MaxAnnotationResults=2,
+            ContinuationToken=first_page["NextContinuationToken"],
+        )
+        assert [a["AnnotationName"] for a in last_page["Annotations"]] == [
+            "page.y",
+            "page.z",
+        ]
+        assert "NextContinuationToken" not in last_page
         page = s3.list_object_annotations(
             **obj, AnnotationPrefix="review.", MaxAnnotationResults=1
         )

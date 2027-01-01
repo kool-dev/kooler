@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/image.yml'
+      - 'tools/ci-blood.sh'
+      - 'tools/blood.sha256'
       - 'tools/package-native.sh'
       - 'tools/rootfs.py'
       - 'Dockerfile'
@@ -25,12 +27,8 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: amd64
-            blood_arch: x86_64
-            checksum: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
           - runner: ubuntu-24.04-arm
             arch: arm64
-            blood_arch: arm64
-            checksum: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -48,13 +46,10 @@ jobs:
           grep -Fx "appVersion: \"$version\"" deploy/kooler/Chart.yaml
           grep -Fx "    version: \"$version\"" package.blood
           echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install Blood
+        run: bash tools/ci-blood.sh
       - name: Build and test native Linux image and archive
         run: |
-          mkdir -p "$RUNNER_TEMP/blood"
-          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-${{ matrix.blood_arch }}.tar.gz -o "$RUNNER_TEMP/blood.tar.gz"
-          echo "${{ matrix.checksum }}  $RUNNER_TEMP/blood.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
-          export PATH="$RUNNER_TEMP/blood:$PATH"
           sudo apt-get update
           sudo apt-get install -y libssl-dev libssl3t64 libc6 libc6-dev ca-certificates
           blood pkg fetch
