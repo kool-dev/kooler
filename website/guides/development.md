@@ -3,7 +3,8 @@
 On `main`, use Blood 0.0.30 and the OpenSSL 3 development headers
 (`libssl-dev` on Ubuntu 24.04). Linux amd64 needs Clang 16 or later.
 On ARM64, use upstream Clang 18+ or Apple Clang 17+. On Debian 12 ARM64,
-install `clang-19` and `lld-19`. The v0.18.1 source still pins Blood 0.0.28.
+install `clang-19` and `lld-19`. If you build v0.18.1 from source, use
+its pinned Blood 0.0.28 instead.
 
 With Blood installed, run these commands from the checkout. The package
 pin selects the compiler without changing your default toolchain.
