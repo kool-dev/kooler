@@ -5,7 +5,7 @@ written in Blood. Run one server on Linux or Apple Silicon, or a highly availabl
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Current release:** [v0.18.2](https://github.com/kool-dev/kooler/releases/tag/v0.18.2)
+**Current release:** [v0.24.0](https://github.com/kool-dev/kooler/releases/tag/v0.24.0)
 for Linux amd64 and arm64 and standalone macOS arm64.
 Both deployment modes still need production qualification.
 
@@ -38,7 +38,19 @@ and failure testing continues throughout.
 | Scale and soak tests | v0.24.0 | The [encrypted workload](tests/soak.py) checked 2,321 standalone versions after a three-minute run and restart. [Fault injection](tests/leader_fault_test.py) delayed both followers’ syncs by 800 ms. The original PUT returned 503. The new probe confirmed the entry and reads passed after leader loss. Concurrent reads and a write during [live placement](tests/cold_test.py) passed. |
 | 5. Production qualification | v1.0.0 | Publish separate standalone and HA results for sustained loads, maximum sizes, prolonged partitions, physical power loss and recovery on deployment volumes. Close critical findings from independent security and consensus reviews. |
 
-The v0.24 HA candidate verified 837 versions after a three-minute
+The [v0.24.0 hosted workload](https://github.com/kool-dev/kooler/actions/runs/53172723937)
+ran for 30 minutes per mode with four clients, each pausing 500 ms between
+requests. After killing and restarting all containers, the test verified
+every acknowledged encrypted version and the latest version of each key.
+Restart time includes readiness and voter catch-up. Verification ran
+afterward. The pauses limit traffic, so these results don't measure capacity.
+
+| Mode | Versions verified | Restart time | Peak anonymous memory | Request p95 upper bound |
+| --- | ---: | ---: | ---: | ---: |
+| Standalone | 2,989 | 0.203 s | 23.82 MiB | 8 ms |
+| Three voters | 2,877 | 2.819 s | 51.93 MiB | 80 ms |
+
+The local v0.24 HA candidate verified 837 versions after a three-minute
 encrypted run and a full cluster restart. Readiness and catch-up took
 3.46 seconds. Aggregate peak anonymous memory was 69.23 MiB. A separate
 standalone run with a shared HTTP pool verified 3,042 versions in four

@@ -12,7 +12,7 @@ groups partial operations by client impact and AWS service dependencies.
 
 ## Client checks
 
-On `main`, the [Linux client suite](https://github.com/kool-dev/kooler/blob/main/tools/ci-clients.sh)
+Since v0.23.0, the [Linux client suite](https://github.com/kool-dev/kooler/blob/main/tools/ci-clients.sh)
 runs these checks against a fresh standalone server. These versions passed
 locally. Composer resolves the Laravel test dependencies for PHP 8.3.6
 on Ubuntu 24.04. CI prints the installed AWS CLI version on each run.
@@ -26,7 +26,7 @@ on Ubuntu 24.04. CI prints the installed AWS CLI version on each run.
 | DuckDB 1.4.4 with httpfs | Parquet export, wildcard listing and filtered reads over 200,000 rows |
 | restic 0.20.0 | Versioned repository, backup, full pack check, uncached restore and lock cleanup |
 
-On `main`, a separate KinD test uses Velero 1.19.0 and the AWS plugin
+Since v0.24.0, a separate KinD test uses Velero 1.19.0 and the AWS plugin
 1.15.0 to back up a namespace to Kooler. It deletes the namespace,
 restores it and checks the original ConfigMap value. This covers
 Kubernetes metadata only. Volume snapshots and file backups are untested.

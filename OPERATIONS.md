@@ -2,7 +2,7 @@
 
 ## Check a running server
 
-On `main`, run `kooler status` in the server container with the same
+On v0.21.0 or later, run `kooler status` in the server container with the same
 environment and mounts. It prints JSON with readiness, available bytes,
 the configured write reserve and any issues. On HA it also reports the
 leader and each voter's committed and applied positions. `kooler doctor`
@@ -1018,7 +1018,7 @@ historical versions. A successful restore grants access immediately
 after the job finishes. The next pass brings the restored version back
 to hot storage while the grant lasts.
 
-For HA, confirm all three voters are caught up. On `main`, you can run
+For HA, confirm all three voters are caught up. On v0.22.0 or later, run
 `kooler cluster-tier-live` inside one running follower with both mounts
 and the configured keys. It refuses a leader. The follower can vote and
 receive writes during the copy, but pauses catalog replay and cannot

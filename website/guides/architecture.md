@@ -47,7 +47,7 @@ block for longer headers and for every encrypted object so it can
 authenticate the header. The on-disk format stays the same.
 
 Before sending a successful GET response, the worker verifies the open
-file after releasing the namespace locks. On `main`, each worker keeps
+file after releasing the namespace locks. Since v0.20.0, each worker keeps
 block digests for its last plaintext range request on a SHA-256 object
 larger than 256 KiB. A miss computes block and whole-object hashes from
 the same buffers. Only a successful whole-object check can populate the
@@ -230,7 +230,7 @@ sync. It syncs the destination directory before replacing the hot file
 with a descriptor containing the digest. The namespace and quota stay
 on the hot volume. Backups and Raft transfers carry complete files.
 
-On `main`, `cluster-tier-live` locks out local campaigns and backups,
+Since v0.22.0, `cluster-tier-live` locks out local campaigns and backups,
 checks all three recovery positions, confirms the local follower role
 and takes the working tree owner lock. Replication continues while replay
 waits. Checkpoint creation resolves the link it pinned, so a concurrent
@@ -316,7 +316,7 @@ hash. The marker lets worker zero find jobs without scanning all grants.
 An interrupted standalone write can leave an extra marker. Only a pending
 record can open access, and the worker removes obsolete markers.
 
-On `main`, worker zero checks retry deadlines after each standalone
+Since v0.19.0, worker zero checks retry deadlines after each standalone
 keep-alive request, once it has released the request locks. This lets a
 client poll for an event without delaying its delivery until disconnect.
 
@@ -449,7 +449,7 @@ voters over mutual TLS. A successful write requires a majority: the leader
 and at least one follower. Reads also require quorum confirmation, so an
 isolated former leader can't serve a stale copy of the photo.
 
-On `main`, if neither caught-up follower returns a term during a parallel
+In v0.24.0, if neither caught-up follower returns a term during a parallel
 heartbeat or append round lasting at least 600 ms, the leader can send
 one fresh pair of heartbeats. After an append timeout it probes the
 last index and term without advancing the advertised commit. A follower
