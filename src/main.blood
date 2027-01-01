@@ -505,6 +505,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
             if args[0]=="cluster-repair" && args.len()==1 { return scrub_voter(true)? }
             if args[0]=="scrub-worker" && cluster_member() && root()=="/data" { return scrub_loop()? }
             if args[0]=="cluster-tier" && args.len()==1 { return place_voter()? }
+            if args[0]=="cluster-tier-live" && args.len()==1 { return place_live_follower()? }
             if args[0]=="cluster-tier-gc" && args.len()==1 { return reclaim_cold(true)? }
             if args[0]=="cluster-verify" && args.len()==3 {
                 verify_backup(args[1],args[2])?
@@ -548,13 +549,13 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), .Rebuild)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.21.0\n")?
+            std.sys.Stdio.write_out("kooler 0.22.0\n")?
             if args[0]=="--version" { return }
             if args[0]=="metadata" {
                 return std.sys.Stdio.write_out("Usage: kooler metadata BUCKET journal|inventory|annotations\n")?
             }
             std.sys.Stdio.write_out("Usage: kooler [command]\n\nServer modes:\n  serve    Standalone server (default)\n  cluster  Three-node Raft cluster with automatic failover\n\nCluster tools:\n  cluster-status | cluster-check-usage | cluster-backup NAME | cluster-verify NAME SHA256\n\nStandalone tools:\n  health | stats | verify | check-usage | repair | reindex | encrypt | fence | unfence\n  metadata BUCKET journal|inventory|annotations\n  backup PATH | restore PATH\n  split SNAPSHOT A B PARITY | recover SHARD SHARD SNAPSHOT\n  maintain [--once] | replicate [--once] (outbound S3 mirror)\n  user-list | user-remove ACCESS\n  user-add ACCESS BUCKETS read|write [TTL_SECONDS]\n  user-set ACCESS BUCKETS read|write\n  BUCKETS: comma-separated names or quoted \'*\' for all buckets\n")?
-            std.sys.Stdio.write_out("Diagnostics:\n  status | doctor | usage (offline)\n  cluster-recovery | cluster-scrub | cluster-repair\nLocal storage tiers (Linux):\n  tier | tier-gc | cluster-tier | cluster-tier-gc\n")?
+            std.sys.Stdio.write_out("Diagnostics:\n  status | doctor | usage (offline)\n  cluster-recovery | cluster-scrub | cluster-repair\nLocal storage tiers (Linux):\n  tier | tier-gc | cluster-tier | cluster-tier-live | cluster-tier-gc\n")?
             if args[0] != "--help" { fail std.Malformed { at: 0 } }
             return
         }

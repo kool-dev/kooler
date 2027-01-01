@@ -137,8 +137,10 @@ must support the profile's access mode and attach to the same node.
 Standalone gets two claims. HA gets six: each voter has its own pair,
 for example `data-storage-0` and `cold-storage-0`. Never share a cold
 claim across pods or use it for `/backup`. Enable standalone `maintenance`
-to move eligible versions. HA requires a [placement pass on one stopped
-voter at a time](https://kool-dev.github.io/kooler/operations/#local-storage-tiers).
+to move eligible versions. For HA, run a [placement pass on one follower
+at a time](https://kool-dev.github.io/kooler/operations/#local-storage-tiers).
+On `main`, `cluster-tier-live` runs inside a caught-up follower pod. Check
+all three voters with `cluster-recovery` before and after each pass.
 Size each HA data volume for the full store, including recovery.
 
 **Migration and rollback:** Kubernetes makes StatefulSet claim templates

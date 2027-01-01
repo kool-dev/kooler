@@ -1018,7 +1018,17 @@ historical versions. A successful restore grants access immediately
 after the job finishes. The next pass brings the restored version back
 to hot storage while the grant lasts.
 
-For HA, confirm all three voters are caught up. Stop one follower,
+For HA, confirm all three voters are caught up. On `main`, you can run
+`kooler cluster-tier-live` inside one running follower with both mounts
+and the configured keys. It refuses a leader. The follower can vote and
+receive writes during the copy, but pauses catalog replay and cannot
+campaign. Run only one pass at a time. Check `kooler doctor` on each
+voter first, and wait for `cluster-recovery` to show all three current
+again before another pass. If the log compacts during a move, let replay
+catch up and retry. If another voter fails, stop the placement command
+and check recovery before continuing. Cold garbage collection stays offline.
+
+For an offline pass, stop one follower,
 mount its pair and keys in a maintenance container and run
 `kooler cluster-tier`. Restart it and wait for catch-up before touching
 another voter. Keep room for full generations on `/data`: old log

@@ -45,9 +45,30 @@ def run(root, secondary, ha):
             commit = json.loads((hot[leader] / ".raft/state").read_text())["commit"]
             for volume in hot:
                 wait_prefix(volume, commit)
-            # Drain a single follower at a time, then promote a tiered voter.
+            refused = subprocess.run(
+                ["docker", "exec", nodes[leader], "/kooler", "cluster-tier-live"],
+                capture_output=True,
+                check=False,
+            )
+            assert refused.returncode and not list(
+                (cold[leader] / "generations").iterdir()
+            )
+            # Compare live and stopped placement, then promote a tiered voter.
             for i in range(3):
                 if i == leader:
+                    continue
+                if i == (leader + 1) % 3:
+                    pid = docker("inspect", "-f", "{{.State.Pid}}", nodes[i])
+                    docker("exec", nodes[i], "/kooler", "cluster-tier-live")
+                    assert docker("inspect", "-f", "{{.State.Pid}}", nodes[i]) == pid
+                    assert len(list((cold[i] / "generations").iterdir())) == 2
+                    assert (
+                        next((hot[i] / ".work" / item["Bucket"]).glob("*.obj"))
+                        .stat()
+                        .st_size
+                        == 77
+                    )
+                    assert ready(clients[i].meta.endpoint_url) == who
                     continue
                 docker("kill", nodes[i])
                 docker(

@@ -230,7 +230,13 @@ sync. It syncs the destination directory before replacing the hot file
 with a descriptor containing the digest. The namespace and quota stay
 on the hot volume. Backups and Raft transfers carry complete files.
 
-On a stopped voter, the mover switches the committed log link before
+On `main`, `cluster-tier-live` locks out local campaigns and backups,
+checks all three recovery positions, confirms the local follower role
+and takes the working tree owner lock. Replication continues while replay
+waits. Checkpoint creation resolves the link it pinned, so a concurrent
+move can leave an older hot copy until the next compaction.
+
+For both live and stopped placement, the mover switches the committed log link before
 the working copy. A crash between the two leaves equivalent bytes at
 both paths. Offline collection checks the catalog and marks current
 objects, historical versions and the retained Raft log including its

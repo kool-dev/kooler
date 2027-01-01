@@ -257,7 +257,9 @@ fn build_checkpoint(state: HardState) needs { std.sys.Env, Native, std.sys.Fs, s
         let src = paths.get(name) ?? ""
         let target = "/data/.raft/tmp/${entry.files.len()}"
         pin_file(src,target)?
-        entry.files.push(LogFile { name: name.clone(), size: std.sys.Fs.stat(log_source(src,name)?)?.len, chunks:manifests.get(src) ?? "", digest:manifests.get("$src.digest") ?? "" })
+        // A live follower can replace src with an equivalent cold link.
+        // Resolve the immutable inode we actually pinned for this checkpoint.
+        entry.files.push(LogFile { name: name.clone(), size: std.sys.Fs.stat(log_source(target,name)?)?.len, chunks:manifests.get(src) ?? "", digest:manifests.get("$src.digest") ?? "" })
     }
     seal_entry("/data/.raft/s${state.commit}",entry)?
 }

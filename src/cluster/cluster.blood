@@ -93,7 +93,16 @@ fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio
     let now = millis()
     if voter.disk.learner { return }
     if voter.leader != voter.id {
-        if now >= voter.deadline && now>=voter.campaign_after { campaign(mut voter)? }
+        if now >= voter.deadline && now>=voter.campaign_after {
+            // During local placement the voter still accepts appends and
+            // votes, but must not start a backend against the paused catalog.
+            if std.sys.Env.var_bytes("KOOLER_COLD_DIR").is_some() {
+                let gate=std.sys.Fs.open("/data/.placement",.ReadWriteCreateNoFollow)?
+                defer close_file(move gate)
+                if (try std.sys.Fs.lock(gate,.ExclusiveNonBlocking)).is_err() { return }
+                campaign(mut voter)?
+            } else { campaign(mut voter)? }
+        }
         if voter.leader != voter.id && catch_up(mut voter)? { compact(mut voter.disk)? }
         return
     }
@@ -333,6 +342,14 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         let .Some(req) = (try std.json.decode<Rpc>(message(0))).ok() else { continue }
         if voter.profile && req.id==3 {
             std.sys.Stdio.eprintln("ha_us command setup=${(std.sys.Clock.now()-accepted)/1000}")
+        }
+        if req.op=="tier-ready" {
+            if req.generation==voter.disk.generation && voter.leader<3 && voter.leader!=voter.id &&
+                voter.backend==0 && voter.builder==0 && !voter.disk.learner &&
+                std.sys.Env.var_bytes("KOOLER_COLD_DIR").is_some() {
+                let _=send_message(0,std.json.encode(recovery_sample(voter)))
+            }
+            continue
         }
         if req.op=="recovery" {
             if req.generation==voter.disk.generation {

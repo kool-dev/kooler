@@ -170,6 +170,33 @@ fn place_voter() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, 
     let owner=std.sys.Fs.open("/data/.owner",.ReadWriteCreateNoFollow)?
     defer close_file(move owner)
     std.sys.Fs.lock(owner,.ExclusiveNonBlocking)?
+    move_voter_generations()?
+}
+
+fn place_live_follower() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native, std.sys.Net, std.sys.Dns }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if root()!="/data" || std.sys.Env.var("KOOLER_COLD_DIR").is_none() {
+        fail std.sys.io(.Invalid,"mount paired voter volumes")
+    }
+    check_volumes()?
+    let gate=std.sys.Fs.open("/data/.placement",.ReadWriteCreateNoFollow)?
+    defer close_file(move gate)
+    std.sys.Fs.lock(gate,.ExclusiveNonBlocking)?
+    let backup=std.sys.Fs.open("/data/.backup-lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move backup)
+    std.sys.Fs.lock(backup,.ExclusiveNonBlocking)?
+    let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    for sample in recovery_samples()? {
+        if sample.status!="current" { fail std.sys.io(.Invalid,"wait for all voters to catch up") }
+    }
+    let request=std.json.encode(Rpc { op:"tier-ready",generation:state.generation.clone(),term:0 })
+    let local=probe_recovery("127.0.0.1",request)?
+    if local.member!=state.member || local.status!="current" { fail std.sys.io(.Invalid,"expected a current follower") }
+    move_voter_generations()?
+}
+
+fn move_voter_generations() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, Native }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let work=std.sys.Fs.open("/data/.work/.owner",.ReadWriteCreateNoFollow)?
     defer close_file(move work)
     std.sys.Fs.lock(work,.ExclusiveNonBlocking)?
