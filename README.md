@@ -1,11 +1,6 @@
 <div align="center">
 
-<a href="https://kool.dev">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/kooler-dark.svg">
-    <img src="brand/kooler.svg" alt="Kooler" width="320">
-  </picture>
-</a>
+<a href="https://kool.dev"><img src="brand/kooler.svg" alt="Kooler" width="320"></a>
 
 **S3-compatible object storage on your own servers**
 

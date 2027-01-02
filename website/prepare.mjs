@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, copyFileSync, readdirSync, readFileSync, writeFileSy
 const shared = { 'deploy/kooler/README.md': 'cluster', 'OPERATIONS.md': 'operations', 'COMPATIBILITY.md': 'compatibility' }
 rmSync('docs', { recursive: true, force: true })
 mkdirSync('docs/assets', { recursive: true })
-for (const logo of ['kooler.svg', 'kooler-dark.svg', 'kooler-mark.svg']) {
+for (const logo of ['kooler.svg', 'kooler-mark.svg']) {
   copyFileSync(`../brand/${logo}`, `docs/assets/${logo}`)
 }
 copyFileSync('../launch/objects.png', 'docs/assets/objects.png')

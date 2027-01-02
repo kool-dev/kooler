@@ -11,3 +11,5 @@
 #overview a:first-of-type { background: #86efda; color: #102835 }
 #overview a:hover { text-decoration: underline }
 img[src$="objects.png"] { border-radius: .8rem; box-shadow: 0 6px 24px #101e3120 }
+
+html[data-theme="dark"] .logo-link img.logo-dark { filter: brightness(2) }
