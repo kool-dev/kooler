@@ -4,7 +4,7 @@ namespace kooler
 // without blocking the coordinator or walking an entire checkpoint.
 fn recent_parts(folder: str, speculative: bool = false) -> Map<str,str> needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let state=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
     let paths=Map.new<str,str>()
     let first=if state.commit>8 { state.commit-8 } else { 0u64 }
     // The final UploadPart may be synced locally before its commit

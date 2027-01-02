@@ -71,7 +71,7 @@ test "multipart stage checks pinned parts, regenerated index and final manifest"
         let folder="bucket/upload-${std.text.repeat("a",48)}"
         std.sys.Fs.make_dir_all("/data/.work/$folder")?
         std.sys.Fs.make_dir_all("/data/.raft")?
-        std.sys.write_text("/data/.raft/state",std.json.encode(HardState { member:"test",term:1 }))?
+        std.sys.write_text("/data/.raft/state",std.json.encode(helixlog.State { member:"test",term:1 }))?
         let digest=std.enc.hex_32(std.crypto.sha256("abc"))
         let tag="900150983cd24fb0d6963f7d28e17f72"
         let part=Metadata { key:"key",size:3,etag:"\"$tag\"",sha256:digest.clone(),media:"",modified:"",headers:Map.new<str,str>() }

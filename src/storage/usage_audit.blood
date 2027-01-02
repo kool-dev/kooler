@@ -66,7 +66,7 @@ fn audit_voter() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native }
     let owner=std.sys.Fs.open("/data/.owner",.ReadWriteCreateNoFollow)?
     defer close_file(move owner)
     std.sys.Fs.lock(owner,.ExclusiveNonBlocking)?
-    let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let state=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
     if state.commit==0 || resume_index(state)?!=state.commit {
         fail std.sys.io(.Invalid,"local replay incomplete")
     }

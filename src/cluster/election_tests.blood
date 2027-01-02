@@ -14,8 +14,8 @@ layer PausedLeader: ElectionTransport needs { std.sys.Fs } {
         if std.sys.Fs.exists("/data/preVote")? && std.sys.Fs.exists("/data/vote")? {
             return Answer { term:0 }
         }
-        let survivor=HardState { member:"survivor",term:req.term,last:3 }
-        Answer { term:req.term,ok:may_vote(survivor,req,2) }
+        let survivor=helixlog.State { member:"survivor",term:req.term,last:3 }
+        Answer { term:req.term,ok:helixlog.may_vote(survivor,header_of(req),2) }
     }
 }
 
@@ -23,8 +23,8 @@ test "replacement wins before a second paused leader timeout costs the ballot" {
     provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.ProcSys, Native, PausedLeader } {
         std.sys.Fs.make_dir_all("/data/.raft/e4")?
         std.sys.write_text("/data/.raft/e4/term","2")?
-        let disk=HardState { member:"replacement",term:2,base:3,commit:3,last:4 }
-        let voter=Voter { id:2,hosts:["paused","survivor","replacement"],leader:0,disk }
+        let disk=helixlog.State { member:"replacement",term:2,base:3,commit:3,last:4 }
+        let voter=helixlog.Node<VoterRuntime> { id:2,local:VoterRuntime { hosts:["paused","survivor","replacement"] },leader:0,disk }
         campaign(mut voter)?
         let ballot=std.json.decode<Rpc>(std.sys.Fs.read_text("/data/ballot")?)?
         assert ballot.op=="vote" && ballot.term==3 && ballot.index==4
@@ -32,7 +32,7 @@ test "replacement wins before a second paused leader timeout costs the ballot" {
         assert voter.disk.term==3 && voter.disk.vote==2
         assert voter.disk.last==5 && voter.disk.commit==3
         assert log_term(voter.disk,5)?==3
-        assert voter.backend==0
+        assert voter.local.backend==0
     }
 }
 
@@ -50,16 +50,16 @@ test "a lost ballot falls back to the other peer but a higher term stops the cam
     for term in [0u64,4u64] {
         provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.ProcSys, Native, LostSupporter(term) } {
             std.sys.Fs.make_dir_all("/data/.raft")?
-            let disk=HardState { member:"candidate",term:2 }
-            let voter=Voter { id:1,hosts:["fallback","candidate","supporter"],disk }
+            let disk=helixlog.State { member:"candidate",term:2 }
+            let voter=helixlog.Node<VoterRuntime> { id:1,local:VoterRuntime { hosts:["fallback","candidate","supporter"] },disk }
             campaign(mut voter)?
-            let saved=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+            let saved=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
             if term==0 {
                 assert voter.leader==1 && saved.term==3 && saved.vote==1 && saved.last==1
             } else {
                 assert voter.leader==3 && saved.term==4 && saved.vote==3 && saved.last==0
             }
-            assert voter.backend==0 && saved.commit==0
+            assert voter.local.backend==0 && saved.commit==0
         }
     }
 }

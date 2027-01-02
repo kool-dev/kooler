@@ -7,11 +7,11 @@ test "recovery ignores stale apply receipts and reports only clean committed pre
         std.sys.write_text("/data/.raft/e2/term","1")?
         std.sys.write_text("/data/.raft/applied","2")?
         std.sys.write_text("/data/.work/.catalog.sqlite","catalog")?
-        let voter=Voter { id:1,hosts:[],disk:HardState { member:"test-1",term:1,commit:2,last:2 } }
+        let voter=helixlog.Node<VoterRuntime> { id:1,local:VoterRuntime { hosts:[] },disk:helixlog.State { member:"test-1",term:1,commit:2,last:2 } }
         assert recovery_sample(voter).status=="no-valid-prefix"
-        voter.builder=1
+        voter.local.builder=1
         assert recovery_sample(voter).status=="applying"
-        voter.builder=0
+        voter.local.builder=0
         save_prefix(voter.disk)?
         assert recovery_sample(voter).status=="current"
         voter.disk.commit=3

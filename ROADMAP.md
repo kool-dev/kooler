@@ -872,7 +872,7 @@ the file. [Hard links](src/cluster/cluster_store.blood) avoid a second local pay
 copy, and [bounded buffers](src/cluster/peer_stream.blood) keep memory use independent
 of object size. Recovery can replay complete files from the log.
 
-By default [Raft](src/cluster/raft.blood) handles file transfers while
+By default the [peer transport](src/cluster/peer_log.blood) handles file transfers while
 other requests wait. The default transfer restarts at byte zero.
 On `main`, [dedicated workers](OPERATIONS.md#resumable-ha-transfers)
 can stage a large file and reuse multipart data on each voter.

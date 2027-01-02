@@ -99,7 +99,7 @@ On `main`, the sources are in `src/`:
 | `src/buckets/` | Bucket settings such as CORS, lifecycle, logging, notifications and websites |
 | `src/objects/` | Object reads and writes, listing, multipart uploads, versions and locks |
 | `src/storage/` | Files on disk, the SQLite catalog, encryption, shards and maintenance |
-| `src/cluster/` | Raft, voter streams, cluster backups and replication between voters |
+| `src/cluster/` | Helix journal adapter, voter streams, cluster backups and replication between voters |
 | `src/replication/` | Replication to other S3 servers, and repair |
 | `src/native/` | C sources |
 
@@ -196,6 +196,25 @@ On Linux amd64, `bash tools/ci-clients.sh` also runs the AWS CLI, DuckDB
 and restic checks. Install AWS CLI v2, Composer, PHP, uv, unzip and bzip2
 first. The script verifies downloaded binaries against pinned SHA-256
 digests. It uses a temporary local S3 server with test credentials.
+
+### Test the Helix integration
+
+On `main`, `blood pkg fetch` downloads `helixlog` from the Git revision
+in `package.blood`. The package is newer than Helix v0.12.0. It needs only
+clock and random capabilities. Kooler supplies disk and network access.
+You can build from a clean checkout without a sibling Helix directory.
+
+Before changing the pin, save the old Docker image as `kooler:pre-helix`.
+Build the new image with `make image`, then run:
+
+```sh
+uv run --with boto3==1.45.9 python tests/durability.py --previous kooler:pre-helix
+uv run --with boto3==1.45.9 python tests/benchmark.py --mode ha --compare kooler:pre-helix --requests 16 --trials 4
+```
+
+The first command replaces voters one at a time, including a rollback.
+The second alternates the two images on fresh volumes and checks every
+download. Run the benchmark separately from fault injection.
 
 ### Exercise encrypted storage across restarts
 

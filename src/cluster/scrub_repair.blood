@@ -14,7 +14,7 @@ fn scrub_readonly(root_dir: str) needs { std.sys.Fs } fails { std.sys.IoError, s
     if !mounted { fail std.sys.io(.Invalid,"mount $root_dir read-only") }
 }
 
-fn scrub_members(disk: HardState, donor: HardState, configured: str) -> bool {
+fn scrub_members(disk: helixlog.State, donor: helixlog.State, configured: str) -> bool {
     let member=disk.member
     if member.len()<3 || !valid_seed(disk.peer) || disk.peer!=donor.peer || disk.learner || donor.learner ||
         member==donor.member || disk.generation!=donor.generation || disk.commit==0 || donor.commit==0 { return false }
@@ -47,7 +47,7 @@ fn scrub_donor_source(path: str, file: LogFile) -> str needs { std.sys.Fs, std.s
 
 // Checkpoints can use different slot numbers and indexes on each voter.
 // Search retained committed records by logical name and trusted content.
-fn scrub_find(donor: HardState, file: LogFile) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
+fn scrub_find(donor: helixlog.State, file: LogFile) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     for index in std.num.max(1,donor.base)..donor.commit+1 {
         let dir=if index==donor.base { "/donor/.raft/s$index" } else { "/donor/.raft/e$index" }
@@ -72,7 +72,7 @@ fn scrub_find(donor: HardState, file: LogFile) -> str needs { std.sys.Fs, std.sy
     fail std.sys.io(.Invalid,"no matching committed donor bytes: ${file.name}")
 }
 
-fn scrub_replace(donor: HardState, dir: str, path: str, file: LogFile)
+fn scrub_replace(donor: helixlog.State, dir: str, path: str, file: LogFile)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Native } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if file.digest.is_empty() && file.chunks.is_empty() {
         fail std.sys.io(.Invalid,"cannot repair without committed digest: $path")

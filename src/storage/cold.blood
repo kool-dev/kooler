@@ -185,7 +185,7 @@ fn place_live_follower() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys
     let backup=std.sys.Fs.open("/data/.backup-lock",.ReadWriteCreateNoFollow)?
     defer close_file(move backup)
     std.sys.Fs.lock(backup,.ExclusiveNonBlocking)?
-    let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let state=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
     for sample in recovery_samples()? {
         if sample.status!="current" { fail std.sys.io(.Invalid,"wait for all voters to catch up") }
     }
@@ -200,7 +200,7 @@ fn move_voter_generations() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     let work=std.sys.Fs.open("/data/.work/.owner",.ReadWriteCreateNoFollow)?
     defer close_file(move work)
     std.sys.Fs.lock(work,.ExclusiveNonBlocking)?
-    let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let state=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
     if state.commit==0 || resume_index(state)?!=state.commit { fail std.sys.io(.Invalid,"incomplete replay") }
     check_store_key("/data/.work",false)?
     let manifests=Map.new<str,str>()
@@ -296,7 +296,7 @@ fn reclaim_cold(ha: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Native
         }
     }
     if ha {
-        let state=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+        let state=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
         if state.commit==0 || state.last<state.commit || resume_index(state)?!=state.commit {
             fail std.sys.io(.Invalid,"incomplete replay")
         }

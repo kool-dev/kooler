@@ -19,7 +19,7 @@ fn clear_stage(path: str) needs { std.sys.Fs, std.sys.Stdio } {
 // abandon the entire cut; never substitute files from the working tree.
 fn pin_checkpoint(dir: str) -> BackupPoint needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let state = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let state = std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
     let reply = {
         let fd=open_channel("127.0.0.1",9001,1,120000)?
         defer close_channel(move fd,1)
@@ -132,7 +132,7 @@ fn verify_backup(name: str, digest: str) needs { std.sys.Env, Native, std.sys.Fs
 // Build an independent initial checkpoint. Never import the old group's
 // votes, terms, membership or TLS identity. Publish the complete directory
 // atomically, only after verifying the local copy against the external digest.
-fn seed_cluster(name: str, digest: str, initial: HardState) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns }
+fn seed_cluster(name: str, digest: str, initial: helixlog.State) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     verify_backup(name,digest)?
     let stage = "/data/.seed"

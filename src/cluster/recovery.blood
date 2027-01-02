@@ -11,10 +11,10 @@ struct RecoverySample {
 
 // A gateway can forward successful reads while its own catalog is rebuilding.
 // Use the restart cursor, never the apply child's exit receipt.
-fn recovery_sample(voter: Voter) -> RecoverySample needs { std.sys.Fs } {
+fn recovery_sample(voter: helixlog.Node<VoterRuntime>) -> RecoverySample needs { std.sys.Fs } {
     let prefix=resume_index(voter.disk) ?? 0
     let status=if voter.disk.learner { "learner" }
-        else if voter.builder>0 { "applying" }
+        else if voter.local.builder>0 { "applying" }
         else if prefix==0 { "no-valid-prefix" }
         else if prefix<voter.disk.commit { "catching-up" }
         else { "current" }
@@ -37,7 +37,7 @@ fn cluster_recovery() needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, st
 
 fn recovery_samples() -> Vec<RecoverySample> needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let disk=std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let disk=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
     let group=std.sys.Env.var("KOOLER_GROUP") ?? ""
     if group.is_empty() { fail std.sys.io(.Invalid,"missing KOOLER_GROUP") }
     let request=std.json.encode(Rpc { op:"recovery",generation:disk.generation.clone(),term:0 })

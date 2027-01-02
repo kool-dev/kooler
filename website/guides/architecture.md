@@ -412,6 +412,18 @@ so use an SDK or the CLI for large transfers.
 through the Service. Followers forward requests to the elected leader,
 which runs the same S3 handler as a standalone server.
 
+On `main`, Kooler embeds the [Helix external log driver](https://github.com/kool-dev/helix/blob/4a4e075cac815dc5d4cb1e4ae8377d06c55091b2/PROTOCOL.md#external-logs).
+Helix handles elections, log matching, catch-up decisions and quorum
+checks. The [Kooler adapter](src/cluster/helix.blood) fences the old
+writer and connects Helix to the existing file journal and mutual TLS
+transport. A follower must seal the entry and its payload before Helix
+can acknowledge it. The leader still needs a current-term majority and
+a caught-up catalog before starting the S3 backend.
+
+The voter state, peer messages and checkpoint files retain their v0.24.0
+formats. No Helix daemon or second database is required. Standalone
+servers do not run the consensus driver.
+
 On `main`, the gateway looks up the leader when the first request bytes
 arrive. If the leader disconnects before replying or after a complete
 `100 Continue`, the gateway returns `503 ServiceUnavailable`. A partial
@@ -685,7 +697,7 @@ verifies the expected size and digest before replacing local data.
 ## Where to read the code
 
 The [server](src/server/server.blood) streams requests and takes locks.
-[Storage](src/storage/engine.blood) publishes files, and [Raft](src/cluster/raft.blood) coordinates
+[Storage](src/storage/engine.blood) publishes files, and [Helix](src/cluster/helix.blood) coordinates
 replication. On `main`, the [catalog](src/storage/catalog.blood) uses Blood's `bsqlite`
 package to read and write the existing SQLite tables. Each worker opens
 its own connection. A listing reads up to 64 rows at a time from one

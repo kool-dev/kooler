@@ -1,0 +1,249 @@
+namespace kooler
+
+// S3 peer wire format and transport for the Helix external log.
+struct VoterRuntime {
+    hosts: Vec<str>
+    last_contact: u64 = 0
+    backend: i32 = 0
+    builder: i32 = 0
+    applied: u64 = 0
+    retry_build: u64 = 0
+    failed_builds: u64 = 0
+    failed_probes: u64 = 0
+    next_probe: u64 = 0
+    campaign_after: u64 = 0
+    next_replay: u64 = 0
+    profile: bool = false
+    offload: bool = false
+    senders: Vec<i32> = [0,0,0]
+}
+
+@derive(std.Json)
+struct Rpc {
+    op: str
+    generation: str = "initial"
+    term: u64
+    id: u64 = 3
+    index: u64 = 0
+    previous: u64 = 0
+    epoch: u64 = 0
+    commit: u64 = 0
+    count: u64 = 0
+    stage_v1: bool = false
+    prepared: bool = false
+}
+
+@derive(std.Json, Copy)
+struct Answer {
+    term: u64
+    base: u64 = 0
+    commit: u64 = 0
+    ok: bool = false
+    want: u64 = 0
+    checkpoint: bool = false
+    chunk_v1: bool = false
+}
+
+fn term_source(state: helixlog.State, req: Rpc) -> str {
+    if req.op!="append" || req.index<2 || req.previous!=req.epoch { return "" }
+    log_dir(state,req.index-1)
+}
+
+test "term links only reuse a matching append predecessor across checkpoint boundaries" {
+    let state = helixlog.State { member:"test",base:128,last:129 }
+    let req = Rpc { op:"append",term:4,epoch:4,previous:4,index:129 }
+    assert term_source(state,req)=="/data/.raft/s128"
+    req.index=130
+    assert term_source(state,req)=="/data/.raft/e129"
+    req.previous=3
+    assert term_source(state,req).is_empty()
+    req.previous=4
+    req.op="snapshot"
+    assert term_source(state,req).is_empty()
+}
+
+priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = false) -> bool needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let tmp=if batch { "/data/.raft/assembling" } else { "/data/.raft/tmp" }
+    begin_entry(tmp)?
+    let entry = LogEntry { epoch: req.epoch }
+    let transfer = 0u64
+    let flush = 0u64
+    let bytes = 0u64
+    for i in 0..req.count {
+        let .Some(file) = (try std.json.decode<LogFile>(message(0))).ok() else { return false }
+        if !safe_file(file.name) { return false }
+        if !file.removed {
+            let start = if profile { millis() } else { 0u64 }
+            let target="$tmp/$i"
+            let chunked=!file.chunks.is_empty()
+            let guard: Option<std.os.Fd>=if chunked {
+                let lock=std.sys.Fs.open("/data/.raft/transfer-lock",.ReadWriteCreateNoFollow)?
+                if (try std.sys.Fs.lock(lock,.ExclusiveNonBlocking)).is_err() {
+                    close_file(move lock)
+                    return false
+                }
+                .Some(move lock)
+            } else { .None }
+            defer { match move guard { .Some(lock)=>close_file(move lock), .None=>() } }
+            if chunked && !batch && req.stage_v1 && take_staged(file,target)? {
+                if !send_message(0,"staged") { return false }
+                entry.files.push(file.clone())
+                continue
+            }
+            let path=if chunked { "/data/.raft/incoming" } else { target.clone() }
+            if chunked && std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.len>file.size {
+                std.sys.Fs.remove(path)?
+            }
+            let fd = std.sys.Fs.open(path,if chunked { .ReadWriteCreateNoFollow } else { .ReadWriteCreateNew })?
+            defer close_file(move fd)
+            let reused=0u64
+            if chunked {
+                if !receive_chunks(fd,file,mut reused)? { return false }
+            } else if !receive_log_file(fd,file.size) { return false }
+            // Older leaders and retained entries have only the object checksum.
+            if !chunked && file.digest.is_empty() && (file.name.ends_with(".obj") || file.name.ends_with(".ver") ||
+                (file.name.contains("/upload-") && !file.name.ends_with("/info"))) {
+                let .Some(meta)=(try metadata_fd(fd,path)).ok() else { return false }
+                if (try verify_open_payload(fd,path,meta)).is_err() { return false }
+            }
+            if !file.digest.is_empty() && extent_digest(fd,0,file.size)?!=file.digest {
+                std.sys.Stdio.eprintln("Kooler: rejecting damaged replicated file ${file.name}")
+                return false
+            }
+            let received = if profile { millis() } else { 0u64 }
+            std.sys.Fs.sync(fd,.Stable)?
+            if chunked {
+                std.sys.Fs.rename(path,target)?
+                sync_dir("/data/.raft")?
+            }
+            if profile {
+                bytes+=file.size-reused
+                if chunked { std.sys.Stdio.eprintln("ha_ms chunks reused=$reused") }
+                transfer+=received-start
+                flush+=millis()-received
+            }
+        }
+        entry.files.push(file.clone())
+    }
+    let prefix = if req.op == "snapshot" { "s" } else { "e" }
+    let sealing = if profile { millis() } else { 0u64 }
+    let destination=if batch { batch_path(req) } else { "/data/.raft/$prefix${req.index}" }
+    seal_entry(destination,entry,profile,previous,tmp)?
+    if profile {
+        let mode=if batch { "batch" } else { "follower" }
+        std.sys.Stdio.eprintln("ha_ms $mode bytes=$bytes receive=${transfer} payload_sync=$flush seal=${millis()-sealing}")
+    }
+    true
+}
+
+priv const PEER_TIMEOUT_MS: u64 = 600
+
+fn contact(host: str, req: Rpc, dir: str, entry: LogEntry, sources: Vec<str>, slot: i32 = 1) -> Answer needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock }
+    fails { std.sys.IoError } {
+    let no = Answer { term: 0 }
+    let .Some(fd)=(try open_channel(host,9001,slot,PEER_TIMEOUT_MS.to_i32())).ok() else { return no }
+    defer close_channel(move fd,slot)
+    if !send_message(slot,std.json.encode(req)) { return no }
+    let first = std.json.decode<Answer>(message(slot)) ?? no
+    if first.term!=req.term || first.ok || first.want!=req.index || dir.is_empty() { return first }
+    if !send_entry_files(slot,sources,entry,first.chunk_v1,req.stage_v1)? { return no }
+    std.json.decode<Answer>(message(slot)) ?? no
+}
+
+// Resolve before forking paired senders: Env is unavailable in pool workers.
+fn entry_sources(dir: str, entry: LogEntry) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let sources=Vec.new<str>()
+    for i in 0..entry.files.len() {
+        let file=entry.files[i]
+        sources.push(if file.removed { "" } else { log_source("$dir/$i",file.name)? })
+    }
+    sources
+}
+
+priv fn send_entry_files(slot: i32, sources: Vec<str>, entry: LogEntry, chunks: bool, staged: bool) -> bool
+    needs { Native, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    for i in 0..entry.files.len() {
+        let file = entry.files[i]
+        if !file.chunks.is_empty() && !chunks { return false }
+        if !send_message(slot,std.json.encode(file)) { return false }
+        if !file.removed {
+            let fd = std.sys.Fs.open(sources[i],.ReadNonBlockNoFollow)?
+            defer close_file(move fd)
+            if !file.chunks.is_empty() {
+                if !send_chunks(slot,fd,file.size,staged)? { return false }
+            } else if !send_log_file(slot,fd,file.size) { return false }
+        }
+    }
+    true
+}
+
+struct Replication {
+    req: Rpc
+    dir: str
+    entry: LogEntry
+    profile: bool
+}
+
+fn prepare_replication(voter: helixlog.Node<VoterRuntime>, at: u64) -> Replication needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let snapshot = at <= voter.disk.base
+    let beat = at > voter.disk.last
+    let index = if snapshot { voter.disk.base } else { std.num.min(at,voter.disk.last) }
+    let prev = if snapshot { 0u64 } else if beat { index } else { index-1 }
+    let entry = if beat { LogEntry { epoch: 0 } } else { log_entry(voter.disk,index)? }
+    let req = Rpc { op: if snapshot { "snapshot" } else if beat { "beat" } else { "append" },
+        generation:voter.disk.generation.clone(),
+        term: voter.disk.term,id: voter.id,index,previous: log_term(voter.disk,prev)?,
+        epoch: entry.epoch,commit: voter.disk.commit,count: entry.files.len(),stage_v1:true }
+    let dir = if beat { "" } else { log_dir(voter.disk,index) }
+    Replication { req,dir,entry,profile:voter.local.profile }
+}
+
+fn send_replication(host: str, plan: Replication, sources: Vec<str>, slot: i32) -> Answer
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
+    let start = if plan.profile { millis() } else { 0u64 }
+    let reply = contact(host,plan.req,plan.dir,plan.entry,sources,slot)?
+    if plan.profile && !plan.dir.is_empty() {
+        std.sys.Stdio.eprintln("ha_ms peer rpc=${millis()-start}")
+    }
+    reply
+}
+
+fn send_pair(left: str, right: str, plan: Replication) -> (Answer,Answer)
+    needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
+    let sources=entry_sources(plan.dir,plan.entry)?
+    scope {
+        let task = fork { try send_replication(left,plan,sources,1) }
+        let second = try send_replication(right,plan,sources,2)
+        let first = std.tasks.Task.join_ok(move task)
+        (first?,second?)
+    }
+}
+
+service ElectionTransport {
+    fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError }
+}
+
+layer PeerElection: ElectionTransport needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } {
+    fn send(host: str, req: Rpc) -> Answer fails { std.sys.IoError } {
+        contact(host,req,"",LogEntry { epoch:0 },[])?
+    }
+}
+
+test "vote is durable per term and compares the final log term before the index" {
+    let s = helixlog.State { member:"a",term:8,last:10,vote:1 }
+    let request = Rpc { op:"vote",term:8,id:1,index:10,epoch:5 }
+    assert helixlog.may_vote(s,header_of(request),5)
+    request.id = 2
+    assert !helixlog.may_vote(s,header_of(request),5)
+    request.id = 1
+    request.epoch = 4
+    request.index = 100
+    assert !helixlog.may_vote(s,header_of(request),5)
+    request.epoch = 6
+    request.index = 2
+    assert helixlog.may_vote(s,header_of(request),5)
+    request.term = 7
+    assert !helixlog.may_vote(s,header_of(request),5)
+}

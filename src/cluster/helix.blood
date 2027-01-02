@@ -1,0 +1,125 @@
+namespace kooler
+
+// Helix drives the consensus protocol. Our journal points at immutable
+// generations: an install must include all bytes before a durable vote.
+layer ObjectJournal(profile: bool): helixlog.Journal needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    fn save(state: helixlog.State) fails { std.sys.IoError } { persist(state,profile)? }
+    fn term(state: helixlog.State, index: u64) -> u64 fails { std.sys.IoError, std.Malformed } {
+        log_term(state,index)?
+    }
+    fn sweep(state: helixlog.State) fails { std.sys.IoError } { sweep_log(state)? }
+    fn noop(mut state: helixlog.State) fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+        add_local(mut state,true)?
+    }
+    fn compact(mut state: helixlog.State, reason: helixlog.Checkpoint) fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+        // Let a follower's catalog consume deltas while replay is active.
+        if reason is .Follower && state.commit-state.base<256 { return }
+        if reason is .Required { checkpoint_log(mut state)? }
+        else { kooler.compact(mut state)? }
+    }
+}
+
+fn header_of(req: Rpc) -> helixlog.Header {
+    helixlog.Header { op:req.op.clone(),generation:req.generation.clone(),term:req.term,id:req.id,
+        index:req.index,previous:req.previous,epoch:req.epoch,commit:req.commit }
+}
+
+fn log_reply(answer: Answer) -> helixlog.Reply {
+    helixlog.Reply { term:answer.term,ok:answer.ok,want:answer.want,checkpoint:answer.checkpoint }
+}
+
+fn fence_backend(mut local: VoterRuntime, leader: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.ProcSys }
+    fails { std.sys.IoError } {
+    if local.backend>0 {
+        stop_senders(mut local)
+        reap(local.backend)
+        local.backend=0
+    }
+    std.sys.write_text("/data/.raft/route",if leader<3 { local.hosts[leader].clone() } else { "" })?
+}
+
+fn demote(mut voter: helixlog.Node<VoterRuntime>)
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.ProcSys }
+    fails { std.sys.IoError } {
+    let term=voter.disk.term
+    provide { ObjectJournal(false) } {
+        helixlog.follow(mut voter,term,3,{ mut local,id => fence_backend(mut local,id)? })?
+    }
+}
+
+fn campaign(mut voter: helixlog.Node<VoterRuntime>)
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.ProcSys, ElectionTransport }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    demote(mut voter)?
+    provide { ObjectJournal(false) } {
+        helixlog.campaign(mut voter) { local,id,h =>
+            let req=Rpc { op:h.op.clone(),generation:h.generation.clone(),id:h.id,term:h.term,index:h.index,epoch:h.epoch }
+            log_reply(ElectionTransport.send(local.hosts[id],req)?)
+        }?
+    }
+    if voter.leader==voter.id {
+        voter.local.failed_probes=0
+        voter.local.failed_builds=0
+        voter.local.next_probe=millis()+1000
+    }
+}
+
+fn accept_rpc(mut voter: helixlog.Node<VoterRuntime>, req: Rpc) -> Answer
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.ProcSys }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let profile=voter.local.profile
+    let reply=provide { ObjectJournal(profile) } {
+        helixlog.receive(mut voter,header_of(req),{ mut local,id => fence_backend(mut local,id)? }) { node =>
+            if req.prepared && node.local.offload { install_batch(req)? }
+            else {
+                let ready=Answer { term:node.disk.term,want:req.index,chunk_v1:true }
+                send_message(0,std.json.encode(ready)) && receive_entry(req,node.local.profile,term_source(node.disk,req))?
+            }
+        }?
+    }
+    if voter.local.profile && voter.leader==req.id && reply.ok {
+        let now=millis()
+        if voter.local.last_contact>0 { std.sys.Stdio.eprintln("ha_ms contact gap=${now-voter.local.last_contact}") }
+        voter.local.last_contact=now
+    }
+    Answer { term:reply.term,ok:reply.ok,want:reply.want,checkpoint:reply.checkpoint }
+}
+
+fn replicate_round(mut voter: helixlog.Node<VoterRuntime>) -> helixlog.Replies
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.ProcSys, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let round=voter.round
+    let id=round.left
+    if round.right==3 && voter.local.senders[id]>0 && child_alive(voter.local.senders[id]) {
+        return helixlog.Replies { left:helixlog.Reply { term:0,pending:true } }
+    }
+    let plan=prepare_replication(voter,round.next)?
+    if round.right<3 {
+        if round.probe {
+            if voter.disk.last>voter.disk.commit {
+                std.sys.Stdio.eprintln("Kooler: probing timed out append term=${voter.disk.term} index=${plan.req.index}")
+            } else {
+                std.sys.Stdio.eprintln("Kooler: retrying quorum heartbeat term=${voter.disk.term} commit=${voter.disk.commit}")
+            }
+        }
+        let (left,right)=send_pair(voter.local.hosts[id],voter.local.hosts[round.right],plan)?
+        return helixlog.Replies { left:log_reply(left),right:log_reply(right) }
+    }
+    if staging_delta(mut voter,id,mut plan) {
+        return helixlog.Replies { left:helixlog.Reply { term:0,pending:true } }
+    }
+    let reply=send_replication(voter.local.hosts[id],plan,entry_sources(plan.dir,plan.entry)?,1)?
+    helixlog.Replies { left:log_reply(reply) }
+}
+
+fn majority(mut voter: helixlog.Node<VoterRuntime>) -> bool
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.sys.Net, std.sys.Dns, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let parallel=!voter.local.offload || voter.next[(voter.id+1)%3]>voter.disk.commit
+    let profile=voter.local.profile
+    provide { ObjectJournal(profile) } {
+        helixlog.quorum(mut voter,parallel,PEER_TIMEOUT_MS,{ mut local,id => fence_backend(mut local,id)? }) { mut node =>
+            replicate_round(mut node)?
+        }?
+    }
+}

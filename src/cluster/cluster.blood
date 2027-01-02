@@ -14,36 +14,36 @@ fn barrier(op: str) -> bool needs { Native, std.sys.Env, std.sys.Net, std.sys.Dn
     reply.ok && reply.term == term
 }
 
-fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
+fn serve_command(mut voter: helixlog.Node<VoterRuntime>, req: Rpc) -> Answer needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if req.id != 3 { return accept_rpc(mut voter,req)? }
     let no = Answer { term:voter.disk.term }
-    if req.term != voter.disk.term || voter.leader != voter.id || voter.backend<=0 { return no }
+    if req.term != voter.disk.term || voter.leader != voter.id || voter.local.backend<=0 { return no }
     if req.op == "abort" { yield_leadership(mut voter)?; return no }
-    let start = if voter.profile { millis() } else { 0u64 }
+    let start = if voter.local.profile { millis() } else { 0u64 }
     let chunks=req.op=="publish-chunks"
     let publish=chunks || req.op=="publish"
     if publish {
         if std.sys.Fs.stat("/data/.work/.changes")?.len > 0 {
-            add_local(mut voter.disk,false,voter.profile,chunks)?
+            add_local(mut voter.disk,false,voter.local.profile,chunks)?
         }
     } else if req.op != "check" && req.op != "backup" { return no }
-    let added = if voter.profile { millis() } else { 0u64 }
-    let voting = if voter.profile { std.sys.Clock.now() } else { 0u64 }
+    let added = if voter.local.profile { millis() } else { 0u64 }
+    let voting = if voter.local.profile { std.sys.Clock.now() } else { 0u64 }
     if !majority(mut voter)? {
         if publish {
             std.sys.Stdio.eprintln("Kooler: publication lost quorum member=${voter.disk.member} term=${voter.disk.term} last=${voter.disk.last} commit=${voter.disk.commit}")
-            follow(mut voter,voter.disk.term,3)?
+            demote(mut voter)?
         }
         return no
     }
-    let voted = if voter.profile { std.sys.Clock.now() } else { 0u64 }
+    let voted = if voter.local.profile { std.sys.Clock.now() } else { 0u64 }
     if publish { save_prefix(voter.disk)? }
-    if voter.profile {
+    if voter.local.profile {
         let prefix=if publish { (std.sys.Clock.now()-voted)/1000 } else { 0u64 }
         std.sys.Stdio.eprintln("ha_us ${req.op} majority=${(voted-voting)/1000} prefix=$prefix")
     }
-    if voter.profile && publish {
+    if voter.local.profile && publish {
         std.sys.Stdio.eprintln("ha_ms leader local=${added-start} replicate_commit=${millis()-added}")
     }
     Answer { term:voter.disk.term,ok:true,base:voter.disk.base,commit:voter.disk.commit }
@@ -51,10 +51,10 @@ fn serve_command(mut voter: Voter, req: Rpc) -> Answer needs { std.sys.Env, Nati
 
 // A demoted voter can still vote and receive entries. Give the other two
 // voters several election windows before trying to lead again.
-fn yield_leadership(mut voter: Voter) needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, std.sys.Clock }
+fn yield_leadership(mut voter: helixlog.Node<VoterRuntime>) needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.ProcSys, std.sys.Clock }
     fails { std.sys.IoError } {
-    follow(mut voter,voter.disk.term,3)?
-    voter.campaign_after=millis()+10000
+    demote(mut voter)?
+    voter.local.campaign_after=millis()+10000
 }
 
 // Check a real allocation, independently of client errors and quota limits.
@@ -88,12 +88,12 @@ test "failed client checks cannot postpone the quorum deadline" {
     assert !heartbeat_pending(1000,1000,2000)
 }
 
-fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ElectionTransport, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
+fn tick(mut voter: helixlog.Node<VoterRuntime>) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, ElectionTransport, std.sys.Net, std.sys.Dns, std.sys.Random, std.sys.Clock, std.sys.ProcSys }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let now = millis()
     if voter.disk.learner { return }
     if voter.leader != voter.id {
-        if now >= voter.deadline && now>=voter.campaign_after {
+        if now >= voter.deadline && now>=voter.local.campaign_after {
             // During local placement the voter still accepts appends and
             // votes, but must not start a backend against the paused catalog.
             if std.sys.Env.var_bytes("KOOLER_COLD_DIR").is_some() {
@@ -106,17 +106,17 @@ fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio
         if voter.leader != voter.id && catch_up(mut voter)? { compact(mut voter.disk)? }
         return
     }
-    if voter.backend>0 && !child_alive(voter.backend) {
+    if voter.local.backend>0 && !child_alive(voter.local.backend) {
         std.sys.Stdio.eprintln("Kooler: storage process exited member=${voter.disk.member} term=${voter.disk.term}")
-        follow(mut voter,voter.disk.term,3)?
-        reset_timer(mut voter)?
+        demote(mut voter)?
+        helixlog.reset(mut voter)?
         return
     }
-    if voter.backend>0 && now>=voter.next_probe {
-        voter.next_probe=now+1000
-        if (try probe_storage()).is_err() { voter.failed_probes+=1 }
-        else { voter.failed_probes=0 }
-        if voter.failed_probes>=3 {
+    if voter.local.backend>0 && now>=voter.local.next_probe {
+        voter.local.next_probe=now+1000
+        if (try probe_storage()).is_err() { voter.local.failed_probes+=1 }
+        else { voter.local.failed_probes=0 }
+        if voter.local.failed_probes>=3 {
             std.sys.Stdio.eprintln("Kooler: stepping down after failed storage probes")
             return yield_leadership(mut voter)?
         }
@@ -125,14 +125,14 @@ fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio
     if !majority(mut voter)? {
         if voter.leader==voter.id && millis()>=voter.deadline {
             std.sys.Stdio.eprintln("Kooler: quorum deadline missed member=${voter.disk.member} term=${voter.disk.term} commit=${voter.disk.commit}")
-            follow(mut voter,voter.disk.term,3)?
-            reset_timer(mut voter)?
+            demote(mut voter)?
+            helixlog.reset(mut voter)?
         }
         return
     }
-    if voter.backend == 0 {
+    if voter.local.backend == 0 {
         if !catch_up(mut voter)? {
-            if voter.failed_builds>=3 {
+            if voter.local.failed_builds>=3 {
                 std.sys.Stdio.eprintln("Kooler: stepping down after failed catalog rebuilds")
                 yield_leadership(mut voter)?
             }
@@ -140,10 +140,10 @@ fn tick(mut voter: Voter) needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio
         }
         clear_transfer()?
         // A former writer must validate the on-disk prefix under the owner lock.
-        voter.applied = 0
-        voter.backend = cluster_child("member","/data/.work",voter.disk.term)
-        voter.next_probe=millis()+1000
-        if voter.backend<=0 { fail std.sys.io(.Invalid,"storage process") }
+        voter.local.applied = 0
+        voter.local.backend = cluster_child("member","/data/.work",voter.disk.term)
+        voter.local.next_probe=millis()+1000
+        if voter.local.backend<=0 { fail std.sys.io(.Invalid,"storage process") }
         std.sys.write_text("/data/.raft/route","127.0.0.1")?
         std.sys.Stdio.eprintln("Kooler: leader ${voter.disk.member} term ${voter.disk.term} commit ${voter.disk.commit}")
     }
@@ -169,12 +169,12 @@ fn valid_generation(name: str) -> bool {
         (try std.enc.hex_decode_vec(name[2..34])).is_ok()
 }
 
-fn survivor(state: HardState, id: u64, generation: str, previous: str, peer: str) -> bool {
+fn survivor(state: helixlog.State, id: u64, generation: str, previous: str, peer: str) -> bool {
     !state.learner && state.generation==previous && previous!=generation &&
         !generation.starts_with("$id-") && !state.peer.is_empty() && state.peer!=peer
 }
 
-fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Random }
+fn open_voter(member: str, id: u64) -> helixlog.State needs { Native, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Dns, std.sys.Random }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let bootstrap = std.sys.Env.var("KOOLER_BOOTSTRAP")==.Some("1")
     let plan = std.sys.Env.var("KOOLER_REPLACEMENT") ?? ""
@@ -224,7 +224,7 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
         } else if std.sys.Fs.exists("/data/.pending")? {
             fail std.sys.io(.Invalid,"cannot bootstrap a pending replacement")
         }
-        let initial = HardState { member:member.clone(), generation:generation.clone(), peer:peer.clone(), learner:!bootstrap }
+        let initial = helixlog.State { member:member.clone(), generation:generation.clone(), peer:peer.clone(), learner:!bootstrap }
         if !seed.is_empty() { seed_cluster(seed,digest,initial)? }
         else {
             std.sys.Fs.make_dir_all("/data/.raft")?
@@ -232,7 +232,7 @@ fn open_voter(member: str, id: u64) -> HardState needs { Native, std.sys.Fs, std
         }
         sync_dir("/data")?
     }
-    let disk = std.json.decode<HardState>(std.sys.Fs.read_text("/data/.raft/state")?)?
+    let disk = std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
     if !bootstrap && plan.is_empty() && disk.generation.starts_with("restore-") {
         generation = disk.generation.clone()
     }
@@ -315,9 +315,9 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         pid
     } else { 0 }
     defer reap(scrubber)
-    let voter = Voter { id, hosts, disk, profile:std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1"),offload:chunks>0 }
-    defer { stop_senders(mut voter) }
-    reset_timer(mut voter)?
+    let voter = helixlog.Node<VoterRuntime> { id, disk, local:VoterRuntime { hosts, profile:std.sys.Env.var("KOOLER_HA_PROFILE")==.Some("1"),offload:chunks>0 } }
+    defer { stop_senders(mut voter.local) }
+    helixlog.reset(mut voter)?
     std.sys.write_text("/data/.raft/route","")?
     let listener = http.listen_on(http.ANY_ADDR,9001)?
     defer { let _ = try std.sys.Net.close(move listener) }
@@ -325,7 +325,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
     let router = cluster_child("gateway","/data",0)
     if router<=0 { fail std.sys.io(.Invalid,"gateway") }
     defer reap(router)
-    defer { reap(voter.builder) }
+    defer { reap(voter.local.builder) }
     while Native.stopping()==0 {
         if !child_alive(router) { fail std.sys.io(.Invalid,"gateway stopped") }
         if chunks>0 && !child_alive(chunks) { fail std.sys.io(.Invalid,"chunk worker stopped") }
@@ -335,17 +335,17 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         if readable(listener.borrow().raw_fd(),40)<=0 { continue }
         let .Some(conn) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move conn) }
-        let accepted=if voter.profile { std.sys.Clock.now() } else { 0u64 }
+        let accepted=if voter.local.profile { std.sys.Clock.now() } else { 0u64 }
         let raw=conn.borrow().raw_fd()
         if Native.timeout(raw,1500)!=1 || !peer_handshake(raw,0) { continue }
         defer Native.hangup(0)
         let .Some(req) = (try std.json.decode<Rpc>(message(0))).ok() else { continue }
-        if voter.profile && req.id==3 {
+        if voter.local.profile && req.id==3 {
             std.sys.Stdio.eprintln("ha_us command setup=${(std.sys.Clock.now()-accepted)/1000}")
         }
         if req.op=="tier-ready" {
             if req.generation==voter.disk.generation && voter.leader<3 && voter.leader!=voter.id &&
-                voter.backend==0 && voter.builder==0 && !voter.disk.learner &&
+                voter.local.backend==0 && voter.local.builder==0 && !voter.disk.learner &&
                 std.sys.Env.var_bytes("KOOLER_COLD_DIR").is_some() {
                 let _=send_message(0,std.json.encode(recovery_sample(voter)))
             }
@@ -360,7 +360,7 @@ fn cluster() needs { Native, std.sys.Fs, std.sys.Net, std.sys.Env, std.sys.Stdio
         let reply = serve_command(mut voter,req)?
         let _ = send_message(0,std.json.encode(reply))
     }
-    reap(voter.backend)
+    reap(voter.local.backend)
 }
 
 fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.os.Libc, std.sys.ProcSys }
