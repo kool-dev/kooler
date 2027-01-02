@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 317 73" role="img" aria-label="pulse">
+  <path fill="#414c7b" fill-rule="evenodd" d="M0 31Q0 25 6 21L38 3Q48.5-3 59 3L91 21Q97 25 97 31V43Q97 49 91 52L59 70Q48.5 76 38 70L6 52Q0 49 0 43ZM8 27Q5 29 8 31L41 50Q48.5 54 56 50L89 31Q92 29 89 27L56 8Q48.5 4 41 8Z"/>
+  <g transform="matrix(1 -.575758 1 .575758 48.5 29)">
+    <path fill="none" stroke="#a72055" stroke-width="4.8" stroke-linejoin="round" stroke-linecap="round" d="M-15 0H-8V-11H0V11H8V0H15"/>
+  </g>
+  <g fill="#414c7b" fill-rule="evenodd">
+    <path transform="translate(122)" d="M0 20H11V24C24 13 42 22 42 40 42 57 26 67 12 57V73H0ZM21 30A10 10.5 0 1 0 21 51 10 10.5 0 1 0 21 30Z"/>
+    <path transform="translate(169)" d="M0 20H12V42C12 54 27 54 27 42V20H39V43C39 68 0 68 0 43Z"/>
+    <path transform="translate(213)" d="M0 2H12V42Q12 50 20 50L15 61Q0 59 0 43Z"/>
+    <path transform="translate(237)" d="M33 24 27 32C21 28 12 28 12 32 12 37 34 34 34 48 34 63 13 66 0 56L6 48C12 53 22 54 22 49 22 44 1 47 1 32 1 19 20 15 33 24Z"/>
+    <path transform="translate(276)" d="M40 44H12Q14 51 23 51H32L39 61H22C9 61 0 53 0 40 0 28 9 19 21 19 33 19 42 29 40 44ZM12 36H29C27 27 15 27 12 36Z"/>
+  </g>
+</svg>

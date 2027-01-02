@@ -1,5 +1,7 @@
 module.exports = {
   siteTitle: 'Kooler',
+  logo: { light: 'assets/kooler.svg', dark: 'assets/kooler-dark.svg', alt: 'Kooler', height: '32px' },
+  favicon: 'assets/kooler-mark.svg',
   markdown: { headingIds: 'github' },
   siteUrl: 'https://kool-dev.github.io/kooler',
   theme: { name: 'default', defaultMode: 'system', customCss: ['assets/kooler.css'] },

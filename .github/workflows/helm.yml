@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'website/**'
+      - 'brand/*.svg'
       - 'launch/objects.png'
       - 'deploy/kooler/README.md'
       - 'OPERATIONS.md'

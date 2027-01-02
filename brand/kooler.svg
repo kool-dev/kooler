@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 354 73" role="img" aria-label="kooler">
+  <path fill="#414c7b" fill-rule="evenodd" d="M0 31Q0 25 6 21L38 3Q48.5-3 59 3L91 21Q97 25 97 31V43Q97 49 91 52L59 70Q48.5 76 38 70L6 52Q0 49 0 43ZM8 27Q5 29 8 31L41 50Q48.5 54 56 50L89 31Q92 29 89 27L56 8Q48.5 4 41 8Z"/>
+  <g transform="matrix(1 -.575758 1 .575758 48.5 29)">
+    <path fill="#414c7b" d="M-16 16V-8L-12-8V12H8V16Z"/>
+    <path fill="#a72055" d="M-9-16H16V9H-9Z"/>
+  </g>
+  <g fill="#414c7b" fill-rule="evenodd">
+    <path transform="translate(122)" d="M0 2H12V39Q22 30 25 19H38Q34 32 24 40L40 61H25L12 43V61H0Z"/>
+    <path transform="translate(166)" d="M20.5 20a20.5 20.5 0 1 0 0 41 20.5 20.5 0 1 0 0-41M20.5 31a9.5 9.5 0 1 0 0 19 9.5 9.5 0 1 0 0-19"/>
+    <path transform="translate(212)" d="M20.5 20a20.5 20.5 0 1 0 0 41 20.5 20.5 0 1 0 0-41M20.5 31a9.5 9.5 0 1 0 0 19 9.5 9.5 0 1 0 0-19"/>
+    <path transform="translate(258)" d="M0 2H12V42Q12 50 20 50L15 61Q0 59 0 43Z"/>
+    <path transform="translate(282)" d="M40 44H12Q14 51 23 51H32L39 61H22C9 61 0 53 0 40 0 28 9 19 21 19 33 19 42 29 40 44ZM12 36H29C27 27 15 27 12 36Z"/>
+    <path transform="translate(327)" d="M0 20H11V25Q16 17 28 20L24 31Q12 29 12 42V61H0Z"/>
+  </g>
+</svg>
