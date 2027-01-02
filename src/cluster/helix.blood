@@ -51,6 +51,7 @@ fn campaign(mut voter: helixlog.Node<VoterRuntime>)
     needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.ProcSys, ElectionTransport }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     demote(mut voter)?
+    if voter.local.profile { std.sys.Stdio.eprintln("Kooler: campaign from term ${voter.disk.term}") }
     provide { ObjectJournal(false) } {
         helixlog.campaign(mut voter) { local,id,h =>
             let req=Rpc { op:h.op.clone(),generation:h.generation.clone(),id:h.id,term:h.term,index:h.index,epoch:h.epoch }
@@ -58,6 +59,7 @@ fn campaign(mut voter: helixlog.Node<VoterRuntime>)
         }?
     }
     if voter.leader==voter.id {
+        if voter.local.profile { std.sys.Stdio.eprintln("Kooler: elected term ${voter.disk.term}") }
         voter.local.failed_probes=0
         voter.local.failed_builds=0
         voter.local.next_probe=millis()+1000

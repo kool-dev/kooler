@@ -52,13 +52,16 @@ def profile_summary(nodes):
             ["docker", "logs", node], stderr=subprocess.STDOUT, text=True, timeout=30
         )
         for line in logs.splitlines():
-            if not line.startswith("ha_ms "):
+            pair = line.startswith("ha_us pair_")
+            if not pair and not line.startswith("ha_ms "):
                 continue
             _, section, *fields = line.split()
             for field in fields:
                 name, value = field.split("=")
                 if name != "bytes":
-                    timings[f"{section}.{name}"].append(int(value))
+                    timings[f"{section}.{name}"].append(
+                        int(value) / 1000 if pair else int(value)
+                    )
     if (
         not {"put.lock", "peer.rpc", "follower.receive", "state.file_sync"}
         <= timings.keys()

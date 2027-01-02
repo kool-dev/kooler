@@ -210,15 +210,51 @@ fn send_replication(host: str, plan: Replication, sources: Vec<str>, slot: i32) 
     reply
 }
 
+fn timed_replication(host: str, plan: Replication, sources: Vec<str>, slot: i32) -> (Answer,u64)
+    needs { Native, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
+    let reply=send_replication(host,plan,sources,slot)?
+    (reply,if plan.profile { std.sys.Clock.now() } else { 0u64 })
+}
+
+// A matching reply is only a candidate until both terms have been checked.
+fn first_match(term: u64, a: (Answer,u64), b: (Answer,u64)) -> Option<u64> {
+    if a.0.term>term || b.0.term>term { return .None }
+    let left=a.0.term==term && a.0.ok && !a.0.checkpoint
+    let right=b.0.term==term && b.0.ok && !b.0.checkpoint
+    if left && right { return .Some(std.num.min(a.1,b.1)) }
+    if left { return .Some(a.1) }
+    if right { return .Some(b.1) }
+    .None
+}
+
+test "paired timing excludes rejections, checkpoints and superseded terms" {
+    let early=(Answer { term:4,ok:true },10u64)
+    let late=(Answer { term:4,ok:true },20u64)
+    let missed=(Answer { term:0 },5u64)
+    assert first_match(4,late,early)==.Some(10)
+    assert first_match(4,missed,late)==.Some(20)
+    assert first_match(4,early,missed)==.Some(10)
+    assert first_match(4,early,(Answer { term:5 },30u64)).is_none()
+    assert first_match(4,missed,(Answer { term:4,checkpoint:true },7u64)).is_none()
+}
+
 fn send_pair(left: str, right: str, plan: Replication) -> (Answer,Answer)
     needs { std.sys.Env, Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.sys.Net, std.sys.Dns, std.sys.Clock } fails { std.sys.IoError } {
     let sources=entry_sources(plan.dir,plan.entry)?
-    scope {
-        let task = fork { try send_replication(left,plan,sources,1) }
-        let second = try send_replication(right,plan,sources,2)
+    let start=if plan.profile { std.sys.Clock.now() } else { 0u64 }
+    let (a,b)=scope {
+        let task = fork { try timed_replication(left,plan,sources,1) }
+        let second = try timed_replication(right,plan,sources,2)
         let first = std.tasks.Task.join_ok(move task)
         (first?,second?)
     }
+    if plan.profile {
+        let end=std.sys.Clock.now()
+        if first_match(plan.req.term,a,b) is .Some(match_at) {
+            std.sys.Stdio.eprintln("ha_us pair_${plan.req.op} first=${(match_at-start)/1000} wait=${(end-match_at)/1000}")
+        }
+    }
+    (a.0,b.0)
 }
 
 service ElectionTransport {
