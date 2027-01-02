@@ -1,0 +1,53 @@
+namespace kooler
+
+test "retired peers cannot fence a writer or alter its durable vote" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.ProcSys, Native } {
+        std.sys.Fs.make_dir_all("/data/.raft")?
+        std.sys.write_text("/data/.raft/route","127.0.0.1")?
+        let disk=helixlog.State { member:"a",generation:"replacement",term:3,vote:0 }
+        persist(disk)?
+        let voter=helixlog.Node<VoterRuntime> { id:0,leader:0,local:VoterRuntime { hosts:["a","b","c"] },disk }
+        let ballot=Rpc { op:"vote",term:4,id:1 }
+        let retired=accept_rpc(mut voter,ballot)?
+        assert !retired.ok && retired.term==0 && voter.leader==0
+        assert std.sys.Fs.read_text("/data/.raft/route")?=="127.0.0.1"
+        let before=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
+        assert before.term==3 && before.vote==0
+        ballot.generation="replacement"
+        let granted=accept_rpc(mut voter,ballot)?
+        assert granted.ok && granted.term==4 && voter.leader==3
+        assert std.sys.Fs.read_text("/data/.raft/route")?.is_empty()
+        let after=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
+        assert after.term==4 && after.vote==1
+        voter.disk=after
+        ballot.id=2
+        let refused=accept_rpc(mut voter,ballot)?
+        assert !refused.ok && refused.term==4
+    }
+}
+
+test "a staged copy and a matched old term cannot commit an object" {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Random.Fixed, std.sys.Clock.Fixed, Native, ObjectJournal(false) } {
+        std.sys.Fs.make_dir_all("/data/.raft/e1")?
+        std.sys.write_text("/data/.raft/e1/term","2")?
+        let disk=helixlog.State { member:"a",term:3,last:1,vote:0 }
+        let voter=helixlog.Node<bool> { id:0,leader:0,local:false,disk }
+        let matched=helixlog.quorum(mut voter,true,600,{ mut _,_ => () },{ mut _ =>
+            helixlog.Replies { left:helixlog.Reply { term:3,ok:true } }
+        })?
+        assert !matched && voter.disk.commit==0
+        add_local(mut voter.disk,true)?
+        voter.next=[2,2,2]
+        voter.retry=[0,0,0]
+        let staged=helixlog.quorum(mut voter,true,600,{ mut _,_ => () },{ mut _ =>
+            helixlog.Replies { left:helixlog.Reply { term:3,pending:true },right:helixlog.Reply { term:3,pending:true } }
+        })?
+        assert !staged && voter.disk.commit==0
+        let sealed=helixlog.quorum(mut voter,true,600,{ mut _,_ => () },{ mut _ =>
+            helixlog.Replies { right:helixlog.Reply { term:3,ok:true } }
+        })?
+        assert sealed && voter.disk.commit==2
+        let saved=std.json.decode<helixlog.State>(std.sys.Fs.read_text("/data/.raft/state")?)?
+        assert saved.commit==2 && saved.last==2
+    }
+}

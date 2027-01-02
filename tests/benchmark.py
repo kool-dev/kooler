@@ -90,7 +90,10 @@ def deployment(
     bootstrap_empty=False,
     restore=None,
     rolling=False,
+    tmpfs=False,
 ):
+    if tmpfs and volumes:
+        raise ValueError("Choose either tmpfs or persistent volumes")
     if rolling and not volumes:
         raise ValueError("Rolling restarts require persistent volumes")
     group = "bench-" + secrets.token_hex(6)
@@ -146,6 +149,10 @@ def deployment(
                 )
             if volumes:
                 options += ["--user", f"{os.getuid()}:{os.getgid()}"]
+            if tmpfs:
+                options += ["--tmpfs", "/data:rw,nosuid,nodev,noexec,mode=1777"]
+            else:
+                options += ["-v", f"{volumes[i]}:/data" if volumes else "/data"]
             if encryption:
                 options += [
                     "-v",
@@ -184,8 +191,6 @@ def deployment(
                 "--no-healthcheck",
                 "-p",
                 "127.0.0.1::9000",
-                "-v",
-                f"{volumes[i]}:/data" if volumes else "/data",
                 "-e",
                 f"KOOLER_WORKERS={workers}",
                 "-e",
@@ -332,7 +337,12 @@ def measure(groups, work):
 def trial(args, image, mode, repeat, emit, encryption=None):
     with (
         deployment(
-            image, mode == "ha", args.workers, args.profile, encryption=encryption
+            image,
+            mode == "ha",
+            args.workers,
+            args.profile,
+            encryption=encryption,
+            tmpfs=args.tmpfs,
         ) as (
             clients,
             groups,
@@ -413,6 +423,11 @@ def main():
     parser.add_argument("--requests", type=int, default=40)
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 16])
     parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument(
+        "--tmpfs",
+        action="store_true",
+        help="Use volatile /data mounts to isolate disk latency. No durability.",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--compare",
