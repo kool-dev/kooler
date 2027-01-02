@@ -5,9 +5,15 @@ written in Blood. Run one server on Linux or Apple Silicon, or a highly availabl
 on Kubernetes. Keep standalone setup independent of cluster services.
 Protect acknowledged writes in both modes.
 
-**Current release:** [v0.24.0](https://github.com/kool-dev/kooler/releases/tag/v0.24.0)
+**Current release:** [v0.25.0](https://github.com/kool-dev/kooler/releases/tag/v0.25.0)
 for Linux amd64 and arm64 and standalone macOS arm64.
 Both deployment modes still need production qualification.
+
+For v0.25.0, all 129 Blood tests passed in debug and release builds.
+The [JavaScript SDK tests](tests/js/aws.mjs) cover browser uploads and
+signed checksum headers. [CORS tests](tests/cors_test.py) check that
+allowed origins can read signature failures. A [single-worker test](tests/shutdown_test.py)
+checks readiness with an unused connection open.
 
 ## Priorities and proposed releases
 
@@ -781,7 +787,7 @@ versions through S3 and retained the same six claim UIDs after uninstall.
 
 ## 4. HA and recovery
 
-- [x] Pin `helixlog` v0.14.0 on `main`. The [qualification runs](benchmarks/helix.md#release-qualification)
+- [x] Pin `helixlog` v0.14.0 in v0.25.0. The [qualification runs](benchmarks/helix.md#release-qualification)
   verified 132 encrypted versions through upgrade, rollback and four
   crashes. All six leader fault tests passed, including failed payload
   syncs on both followers. The [30-minute workloads](https://github.com/kool-dev/kooler/actions/runs/53344125581)

@@ -158,6 +158,9 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
         // Darwin inherits O_NONBLOCK from the listener. The worker and
         // OpenSSL use blocking I/O with socket deadlines on accepted peers.
         if !std.os.linux() && (try std.sys.Net.set_nonblocking(peer,false)).is_err() { continue }
+        // Bound speculative TCP connections before entering the TLS handshake
+        // or the longer request read timeout.
+        if readable(peer.borrow().raw_fd(),CLIENT_IDLE_MS)<=0 { continue }
         if Native.timeout(peer.borrow().raw_fd(),CLIENT_TIMEOUT_MS)!=1 { continue }
         defer Native.tls_close()
         if Native.tls_accept(peer.borrow().raw_fd()) == 0 { continue }
@@ -181,7 +184,7 @@ fn worker(listener: std.os.Fd, id: u64, reserve: u64, endpoint: SiteEndpoint)
             // A client polling for delivery can occupy worker zero for 100
             // requests. Run due work after exchange releases request locks.
             if id==0 { retry_due(mut retries,mut retry_at,reserve) }
-            if pending.is_empty() && Native.tls_pending() == 0 && readable(peer.borrow().raw_fd(), 350) <= 0 { break }
+            if pending.is_empty() && Native.tls_pending() == 0 && readable(peer.borrow().raw_fd(),CLIENT_IDLE_MS)<=0 { break }
         }
         let _ = Native.count(1, 1)
     }
@@ -466,13 +469,13 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
         }
         let status=if code=="AuthorizationQueryParametersError" { 400u16 } else { 403u16 }
         audit_request(req, bucket, target, "", status, 0, 0)
-        return send_reply(peer, error_response(status, code), head_only)?
+        return send_reply(peer, rejection(req,bucket,ha,status,code), head_only)?
     }
     // All buckets belong to one installation, including both ends of a
     // local copy. Check before staging a body or acknowledging Expect.
     if !website && !preflight && !expected_owner(req,params) {
         audit_request(req,bucket,target,ctx.access,403,0,0)
-        return send_reply(peer,error_response(403,"AccessDenied"),head_only)?
+        return send_reply(peer,rejection(req,bucket,ha,403,"AccessDenied"),head_only)?
     }
     // Never let a retired subresource fall through to a normal GET or PUT.
     if !preflight && (params.contains("torrent") || params.contains("kooler-response") ||
@@ -489,13 +492,21 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     // Dispatch checks again under lock so policy changes take effect mid-upload.
     if stream && !allowed_request(ctx.access, req, params) {
         audit_request(req, bucket, target, ctx.access, 403, 0, 0)
-        return send_reply(peer, error_response(403, "AccessDenied"), head_only)?
+        return send_reply(peer, rejection(req,bucket,ha,403,"AccessDenied"), head_only)?
+    }
+    // SigV4 covers the complete query above. The JS SDK can hoist the
+    // checksum of an empty signing body here. Only headers and trailers
+    // describe the bytes subsequently sent for PutObject or UploadPart.
+    if stream && params.contains("X-Amz-Signature") {
+        for algorithm in checksum_algorithms() {
+            let _=params.remove(checksum_name(algorithm))
+        }
     }
     if !website && !preflight && !anonymous {
         if req.header("content-md5") is .Some(value) {
             if !valid_content_md5(value) {
                 audit_request(req,bucket,target,ctx.access,400,0,0)
-                return send_reply(peer,error_response(400,"InvalidDigest"),head_only)?
+                return send_reply(peer,rejection(req,bucket,ha,400,"InvalidDigest"),head_only)?
             }
         }
     }
@@ -527,8 +538,6 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     let chunks=ha && stream && std.sys.Env.var("KOOLER_HA_CHUNKS")==.Some("1")
     let sender=if chunks { 0i32 } else { -1i32 }
     defer { if sender>0 { reap(sender) } }
-    // A presigned URL may specify checksums for the subsequent PUT. They
-    // do not describe the empty OPTIONS request.
     let status = if preflight || website || anonymous {
         conn.at = end
         200u16
@@ -549,7 +558,7 @@ priv fn exchange(peer: std.os.Fd, stage: str, mut pending: std.bytes.Bytes, mut 
     if status != 200 {
         audit_request(req, bucket, target, ctx.access, status, transfer.size, 0)
         let code = if status == 413 { "EntityTooLarge" } else if status == 507 { "InsufficientStorage" } else if status == 500 { "InternalError" } else { "BadDigest" }
-        return send_reply(peer, error_response(status, code), head_only)?
+        return send_reply(peer, rejection(req,bucket,ha,status,code), head_only)?
     }
     // A forwarded socket belongs to one elected term. Re-resolve the route
     // for each request so a paused former leader cannot pin a client's pool.

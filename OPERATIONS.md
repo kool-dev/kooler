@@ -112,8 +112,13 @@ backup if the index or the whole multipart file was lost.
 
 ### Worker and catalog behavior
 
-Each worker handles one connection at a time, up to 100 requests with a
-350 ms idle wait between requests. Bucket and key locks allow independent
+Each worker handles one connection at a time. Since v0.25.0, standalone
+servers and HA gateways wait up to 350 ms for the first byte on a new
+connection, including the start of a TLS handshake. A client that opens
+an unused connection may need to reconnect. Once a request starts, the
+15-second socket timeout still applies. Standalone workers handle up to
+100 requests per connection with a 350 ms idle wait between requests.
+Bucket and key locks allow independent
 writes; namespace changes and copies take a global lock. The SQLite WAL
 catalog records intent before publication and indexes the current keys.
 Restart after an interrupted catalog update to trigger recovery. Run

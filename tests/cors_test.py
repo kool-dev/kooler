@@ -160,6 +160,18 @@ def standalone():
             assert headers["Access-Control-Expose-Headers"] == "ETag, x-amz-request-id"
             assert headers["Access-Control-Allow-Origin"] == ORIGIN
             get = client.generate_presigned_url("get_object", Params=obj)
+            bad = get.replace("X-Amz-Signature=", "X-Amz-Signature=abcd")
+            headers, body = request(bad, "GET", 403, {"Origin": ORIGIN})
+            assert b"SignatureDoesNotMatch" in body
+            assert headers["Access-Control-Allow-Origin"] == "*"
+            assert "Origin" in headers["Vary"]
+            bad_put = put.replace("X-Amz-Signature=", "X-Amz-Signature=abcd")
+            headers, _ = request(bad_put, "PUT", 403, {"Origin": ORIGIN}, b"")
+            assert headers["Access-Control-Allow-Origin"] == ORIGIN
+            headers, _ = request(
+                bad_put, "PUT", 403, {"Origin": "https://other.test"}, b""
+            )
+            assert "Access-Control-Allow-Origin" not in headers
             options, _ = request(
                 get,
                 "OPTIONS",

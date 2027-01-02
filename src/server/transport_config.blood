@@ -1,6 +1,7 @@
 namespace kooler
 
 const CLIENT_TIMEOUT_MS: i32 = 15000
+const CLIENT_IDLE_MS: i32 = 350
 
 // Presence matters: the gateway and chunk receiver run with epoch zero.
 fn cluster_member() -> bool needs { std.sys.Env } {

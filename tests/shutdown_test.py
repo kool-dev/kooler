@@ -6,6 +6,21 @@ from urllib.parse import urlsplit
 
 from s3 import bucket, obj, server
 
+with (
+    tempfile.TemporaryDirectory() as data,
+    server(data, KOOLER_WORKERS="1") as (_, url),
+):
+    endpoint = urlsplit(url)
+    address = (endpoint.hostname, endpoint.port)
+    with socket.create_connection(address, timeout=3) as idle:
+        with socket.create_connection(address, timeout=3) as active:
+            active.sendall(
+                b"GET /.kooler/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            assert b"200 OK" in active.recv(512)
+        assert idle.recv(1) == b""
+print("An unused TCP connection released the only worker")
+
 with tempfile.TemporaryDirectory() as data:
     for stalled in (False, True):
         processes = []

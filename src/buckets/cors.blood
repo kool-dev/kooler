@@ -169,6 +169,28 @@ fn cors_match(req: http.Request, bucket: str) -> Option<CorsMatch> needs { std.s
     .None
 }
 
+// Early failures precede dispatch. Read only the CORS policy, under the
+// same global publication gate as preflight, without starting a write.
+fn rejection_rule(req: http.Request, bucket: str, ha: bool) -> Option<CorsMatch>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Clock }
+    fails { std.sys.IoError, std.Malformed } {
+    if !cors_origin(req.header("origin") ?? "") { return .None }
+    let lock=std.sys.Fs.open("${root()}/.lock",.ReadWriteCreateNoFollow)?
+    defer close_file(move lock)
+    std.sys.Fs.lock(lock,.Shared)?
+    if ha && (std.sys.Fs.exists("/data/.work/.changes")? || !barrier("check")) { return .None }
+    cors_match(req,bucket)?
+}
+
+fn rejection(req: http.Request, bucket: str, ha: bool, status: u16, code: str) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Native, std.sys.Net, std.sys.Dns, std.sys.Clock } {
+    let response=error_response(status,code).with_header("Vary","Origin")
+    if (rejection_rule(req,bucket,ha) ?? .None) is .Some(rule) {
+        return cors_headers(move response,rule,false)
+    }
+    response
+}
+
 fn cors_headers(move reply: http.Response, rule: CorsMatch, preflight: bool) -> http.Response {
     reply = reply.with_header("Access-Control-Allow-Origin",rule.origin)
         .with_header("Access-Control-Allow-Methods",rule.methods)

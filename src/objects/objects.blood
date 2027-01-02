@@ -40,6 +40,32 @@ fn stored_headers(req: http.Request) -> Map<str, str> {
     out
 }
 
+fn merge_query_metadata(params: Map<str,str>, mut headers: Map<str,str>) -> bool {
+    for name in params.keys_view() {
+        if !name.starts_with("x-amz-meta-") { continue }
+        if name.len()==11 || !cors_token(name) { return false }
+        let lower=std.text.ascii_lower_str(name)
+        if headers.contains(lower) { return false }
+        let value=params.get(name) ?? ""
+        for i in 0..value.len() {
+            if value.byte(i)<32 || value.byte(i)==127 { return false }
+        }
+        headers.insert(move lower,move value)
+    }
+    true
+}
+
+test "presigned metadata rejects invalid fields and conflicting header names" {
+    for (key,value) in [("x-amz-meta-","empty"),("x-amz-meta-bad:name","test"),
+        ("x-amz-meta-note","a\r\nX-Other: b"),("x-amz-meta-Owner","different")] {
+        let q=Map.new<str,str>()
+        let headers=Map.new<str,str>()
+        headers.insert("x-amz-meta-owner","alice")
+        q.insert(key.clone(),value.clone())
+        assert !merge_query_metadata(q,mut headers)
+    }
+}
+
 fn object_path(dir: str, key: str) -> str {
     "$dir/${std.enc.hex_32(std.crypto.sha256(key))}.obj"
 }
@@ -110,6 +136,9 @@ fn put_object(req: http.Request, path: str, key: str, mut transfer: Transfer, pa
         modified: std.time.format_rfc3339(std.sys.Clock.wall()),
         headers: stored_headers(req),
         sha256: transfer.sha256.clone(),
+    }
+    if params.contains("X-Amz-Signature") && !merge_query_metadata(params,mut meta.headers) {
+        return error_response(400,"InvalidArgument")
     }
     meta.sum_algorithm = algorithm.clone()
     for candidate in checksum_algorithms() {

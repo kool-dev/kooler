@@ -319,6 +319,9 @@ fn dispatch(req: http.Request, base: str, headers: Vec<str>, params: Map<str, st
             "max-keys", "continuation-token", "start-after", "marker", "location", "fetch-owner"]
     for name in params.keys_view() {
         if name == "x-id" || name.starts_with("X-Amz-") { continue }
+        if has_key && method==.Put && params.contains("X-Amz-Signature") &&
+            !params.contains("uploadId") && !params.contains("uploads") && req.header("x-amz-copy-source").is_none() &&
+            name.starts_with("x-amz-meta-") { continue }
         if restoring && name=="restore" { continue }
         if rename && name=="renameObject" { continue }
         if params.contains("X-Amz-Signature") && (name=="x-amz-expected-bucket-owner" || name=="x-amz-source-expected-bucket-owner" ||
@@ -551,7 +554,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return prepare_catalog(root(), .Rebuild)?
             }
             if args[0] == "stats" || args[0] == "verify" { return inspect_store(args[0] == "verify")? }
-            std.sys.Stdio.write_out("kooler 0.24.0\n")?
+            std.sys.Stdio.write_out("kooler 0.25.0\n")?
             if args[0]=="--version" { return }
             if args[0]=="metadata" {
                 return std.sys.Stdio.write_out("Usage: kooler metadata BUCKET journal|inventory|annotations\n")?

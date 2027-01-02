@@ -412,7 +412,7 @@ so use an SDK or the CLI for large transfers.
 through the Service. Followers forward requests to the elected leader,
 which runs the same S3 handler as a standalone server.
 
-On `main`, Kooler embeds the [Helix v0.14.0 external log driver](https://github.com/kool-dev/helix/blob/v0.14.0/docs/PROTOCOL.md#external-logs).
+Since v0.25.0, Kooler embeds the [Helix v0.14.0 external log driver](https://github.com/kool-dev/helix/blob/v0.14.0/docs/PROTOCOL.md#external-logs).
 Helix handles elections, log matching, catch-up decisions and quorum
 checks. The [Kooler adapter](src/cluster/helix.blood) fences the old
 writer and connects Helix to the existing file journal and mutual TLS
@@ -429,7 +429,8 @@ The voter state, peer messages and checkpoint files retain their v0.24.0
 formats. No Helix daemon or second database is required. Standalone
 servers do not run the consensus driver.
 
-On `main`, the gateway looks up the leader when the first request bytes
+Since v0.25.0, the gateway and standalone server wait up to 350 ms for
+the first byte on a new connection. The gateway looks up the leader when the first request bytes
 arrive. If the leader disconnects before replying or after a complete
 `100 Continue`, the gateway returns `503 ServiceUnavailable`. A partial
 interim header or any part of a final response leaves no safe place for

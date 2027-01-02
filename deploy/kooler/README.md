@@ -29,7 +29,7 @@ for the SQLite WAL.
 ## Install
 
 The [Helm repository](https://kool-dev.github.io/kooler/) publishes each chart
-with its matching image. Version 0.24.0 supports Linux amd64 and arm64.
+with its matching image. Version 0.25.0 supports Linux amd64 and arm64.
 To use the profiles and commands below
 without cloning the repository, download the chart into an empty directory:
 
@@ -38,22 +38,22 @@ helm repo add kooler https://kool-dev.github.io/kooler/
 helm repo update kooler
 helm search repo kooler/kooler --versions
 mkdir -p deploy
-helm pull kooler/kooler --version 0.24.0 --untar --untardir deploy
+helm pull kooler/kooler --version 0.25.0 --untar --untardir deploy
 ```
 
-For a standalone install you can also use `kooler/kooler --version 0.24.0`
+For a standalone install you can also use `kooler/kooler --version 0.25.0`
 directly in place of `deploy/kooler`. The repository package defaults to
 the versioned GHCR image. The source checkout defaults to `kooler:local`
 for kind development.
 
-Use the public `ghcr.io/kool-dev/kooler:0.24.0` image.
+Use the public `ghcr.io/kool-dev/kooler:0.25.0` image.
 To run a local build, run `make image` and publish `kooler:local` to a
 registry the cluster can reach. Create the namespace and provision a Secret named
 `kooler-credentials` with `KOOLER_ACCESS_KEY` and `KOOLER_SECRET_KEY` using
 your secret manager. Keep credentials out of Helm values. For a private
 registry, supply `imagePullSecrets` as a list of `{name: ...}` entries.
 
-For example, set `IMAGE=ghcr.io/kool-dev/kooler:0.24.0`
+For example, set `IMAGE=ghcr.io/kool-dev/kooler:0.25.0`
 or pin the digest returned by the registry. For private images, create a
 `ghcr` image pull Secret in `storage` with a read-only package token and add
 `--set-string 'imagePullSecrets[0].name=ghcr'` to the installation command.

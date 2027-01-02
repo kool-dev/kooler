@@ -212,6 +212,19 @@ the server returns `403 RequestTimeTooSkewed`. For presigned URLs, a
 malformed signing date or invalid lifetime returns
 `400 AuthorizationQueryParametersError`. Expired URLs return `403 AccessDenied`.
 
+Since v0.25.0, presigned `PutObject` and `UploadPart` requests include
+checksum query parameters in the signature but ignore them when checking
+the body. This lets browsers upload files when the JavaScript SDK signed
+the URL before it knew the body. To require a particular checksum, sign
+the checksum as a header and send it with the upload. Kooler still checks
+checksum headers and streaming trailers.
+
+Presigned `PutObject` also stores signed `x-amz-meta-*` query values.
+GET and HEAD return them as metadata headers. Invalid header names,
+control characters and conflicting metadata fields return 400.
+When the bucket CORS rule matches, browsers can read signature errors
+and expired URL responses, including their 403 status.
+
 | Area | Covered | Still missing or unverified |
 | --- | --- | --- |
 | Conditional reads | [GET, HEAD and copy precedence](tests/headers_test.py), weak validators, 304 metadata. On `main`, [quoted commas and repeated ETag fields](src/objects/conditions_tests.blood) for GET, HEAD, CopyObject and UploadPartCopy | Repeated date conditions |

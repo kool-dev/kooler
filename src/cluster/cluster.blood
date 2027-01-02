@@ -379,6 +379,7 @@ fn gateway() needs { Native, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Env
         if readable(listener.borrow().raw_fd(),200)<=0 { continue }
         let .Some(peer) = (try std.sys.Net.accept(listener)).ok() else { continue }
         defer { let _ = try std.sys.Net.close(move peer) }
+        if readable(peer.borrow().raw_fd(),CLIENT_IDLE_MS)<=0 { continue }
         if Native.timeout(peer.borrow().raw_fd(),CLIENT_TIMEOUT_MS)!=1 { continue }
         // Resolve a route only once the client starts a request. Keep the
         // first block for the relay; a failed route must not read it twice.
