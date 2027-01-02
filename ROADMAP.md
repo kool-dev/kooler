@@ -781,6 +781,11 @@ versions through S3 and retained the same six claim UIDs after uninstall.
 
 ## 4. HA and recovery
 
+- [x] On `main`, use the Helix external log for elections, prefix checks
+  and quorum decisions. The [v0.24.0 comparison](benchmarks/helix.md)
+  covers an upgrade, rollback, four crash cycles and 116 verified
+  encrypted versions. Both PUT sizes had lower median throughput on
+  local Docker volumes.
 - [x] On `main`, [the Docker drill](tests/ha_recovery.py) used
   `cluster-recovery` to detect interrupted replay, a cold rebuild and an
   unavailable voter. The voter caught up to commit 8 in 0.774 seconds from
