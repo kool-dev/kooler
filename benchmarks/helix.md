@@ -89,3 +89,67 @@ four crash cycles. All five [leader fault tests](../tests/leader_fault_test.py)
 passed, including the case where both followers sync late. These tests
 exercise process failure on one machine. They cannot establish durability
 under controller power loss.
+
+## Where the time went
+
+The [paired RPC profile](helix-pairs.jsonl) used the instrumentation in
+`1992906` before commit, so the file records its parent `2a15421`. For
+156 paired appends, the three trial means for time to the first matching
+reply were 72.18, 59.85 and 49.24 ms. Waiting for both results and joining
+the worker added 7.22, 2.11 and 2.56 ms respectively. A late higher term
+can still invalidate the first match. Keep the join until a different
+design can safely handle demotion and protect in-flight files.
+
+Eight complete restarts per image used encrypted versions on persistent
+volumes. Each run began with 130 versions, added one per subsequent
+restart and verified every version through a follower each time. Times
+start just before `docker start` and include readiness polling.
+
+| Median seconds | [v0.24.0](helix-restart-baseline.jsonl) | [Helix](helix-restart.jsonl) |
+| --- | ---: | ---: |
+| Docker start returned | 0.55 | 0.57 |
+| All gateways ready | 2.86 | 3.17 |
+| All catalogs current | 3.15 | 3.33 |
+
+The slowest Helix run took 3.965 seconds. Its first campaign began at
+3.183 seconds, the election finished at 3.293 and the leader started
+its S3 backend at 3.678. The earlier 8.03-second restart didn't recur.
+These measurements use the existing `4a4e075` pin.
+
+```sh
+uv run --with boto3==1.45.9 python tests/benchmark.py --mode ha --requests 24 --trials 3 --profile
+uv run --with boto3==1.45.9 python tests/restart_bench.py --image kooler:pre-helix
+uv run --with boto3==1.45.9 python tests/restart_bench.py
+```
+
+In a separate temporary build, the [Helix review branch](https://github.com/kool-dev/helix/commit/2247ab88740dfc267225d44e52a92fea9c0eea3b)
+passed all 127 Kooler tests and verified 132 encrypted versions across
+an upgrade, rollback, second upgrade and four crashes. The branch combines
+the follower's last position and proven commit in one state save after
+installing an entry.
+
+## Helix review branch versus the current pin
+
+The [catch-up test](../tests/catchup_bench.py) killed one follower,
+committed 24 objects of 65,537 bytes each, then restarted that follower.
+All [four alternating pairs](helix-catchup.jsonl) showed 48 state file
+syncs on `4a4e075` and 24 on `2247ab8`. Median time from `docker start`
+through the follower's durable commit fell from 2.854 to 2.136 seconds
+(25%). Docker startup accounted for about 0.29 seconds on both images.
+The test required the same leader and term, convergence of all catalogs
+and successful reads through the returning gateway.
+
+With [both followers current](helix-review.jsonl), each run recorded 410
+state syncs per cluster on both builds. Median 1 MiB PUT throughput rose
+from 4.98 to 6.77 MiB/s. The 16 MiB PUT fell from 105.34 to 103.44 MiB/s.
+GETs fell from 98.11 to 94.45 and 749.18 to 708.78 MiB/s respectively.
+The combined save targets catch-up. These shared-host results give no
+clear evidence of a general throughput gain.
+
+Here `kooler:local` uses `4a4e075` and `kooler:helix-review` is the
+temporary build with `2247ab8`. Both use the same Kooler source.
+
+```sh
+uv run --with boto3==1.45.9 python tests/catchup_bench.py --images kooler:local kooler:helix-review
+uv run --with boto3==1.45.9 python tests/benchmark.py --mode ha --compare kooler:helix-review --requests 32 --trials 4 --profile
+```

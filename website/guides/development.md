@@ -216,6 +216,17 @@ The first command replaces voters one at a time, including a rollback.
 The second alternates the two images on fresh volumes and checks every
 download. Run the benchmark separately from fault injection.
 
+On `main`, add `--profile` to measure the time to the first matching
+follower reply (`pair_append.first`) and the remaining wait for both
+results (`pair_append.wait`). The report uses milliseconds. A later
+reply with a higher term disqualifies the pair. Use `--tmpfs` only to
+isolate disk latency: stopping a container destroys the voter data.
+
+`uv run --with boto3==1.45.9 python tests/restart_bench.py` measures
+Docker startup, gateway readiness and catalog recovery across eight
+full restarts. It checks every acknowledged encrypted version after
+each restart.
+
 ### Exercise encrypted storage across restarts
 
 For v0.24.0, run these from a Linux checkout with local Docker and readable
