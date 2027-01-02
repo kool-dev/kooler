@@ -516,7 +516,9 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.json.Bad
                 return std.sys.Stdio.write_out("${std.json.encode(state)}\n")?
             }
             if args[0]=="gateway" && cluster_member() { return gateway()? }
-            if args[0]=="chunks" && cluster_member() && root()=="/data" { return chunk_worker()? }
+            if args[0]=="chunks" && cluster_member() && root()=="/data" {
+                provide { std.tasks.Tasks = std.tasks.PoolTasks } { return chunk_worker()? }
+            }
             if args[0]=="stream-upload" && cluster_member() { return stream_upload()? }
             if args[0]=="restage" && cluster_member() { return restage_delta()? }
             if args[0]=="apply" && epoch()>0 && root()=="/data/.work" { return apply_committed(epoch()-1)? }

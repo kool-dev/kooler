@@ -62,7 +62,20 @@ test "term links only reuse a matching append predecessor across checkpoint boun
     assert term_source(state,req).is_empty()
 }
 
-priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = false) -> bool needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+// The descriptor stays open and immutable until both operations finish.
+// Read back the stored bytes even when verification overlaps writeback.
+fn verify_and_sync(fd: std.os.Fd, size: u64, expected: str) -> bool
+    needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    scope {
+        let sync=fork { try std.sys.Fs.sync(fd,.Stable) }
+        let digest=try extent_digest(fd,0,size)
+        let flushed=std.tasks.Task.join_ok(move sync)
+        flushed?
+        digest?==expected
+    }
+}
+
+priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = false) -> bool needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let tmp=if batch { "/data/.raft/assembling" } else { "/data/.raft/tmp" }
     begin_entry(tmp)?
@@ -107,12 +120,15 @@ priv fn receive_entry(req: Rpc, profile: bool, previous: str, batch: bool = fals
                 let .Some(meta)=(try metadata_fd(fd,path)).ok() else { return false }
                 if (try verify_open_payload(fd,path,meta)).is_err() { return false }
             }
-            if !file.digest.is_empty() && extent_digest(fd,0,file.size)?!=file.digest {
+            let overlap=!chunked && !file.digest.is_empty() && file.size>=1048576
+            let valid=if overlap { verify_and_sync(fd,file.size,file.digest)? }
+                else { file.digest.is_empty() || extent_digest(fd,0,file.size)?==file.digest }
+            if !valid {
                 std.sys.Stdio.eprintln("Kooler: rejecting damaged replicated file ${file.name}")
                 return false
             }
             let received = if profile { millis() } else { 0u64 }
-            std.sys.Fs.sync(fd,.Stable)?
+            if !overlap { std.sys.Fs.sync(fd,.Stable)? }
             if chunked {
                 std.sys.Fs.rename(path,target)?
                 sync_dir("/data/.raft")?

@@ -27,6 +27,7 @@ FAULTS = r"""
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 typedef struct ssl_st SSL;
@@ -56,6 +57,15 @@ int SSL_read(SSL *ssl, void *buf, int len) {
 
 int fsync(int fd) {
     int (*real_sync)(int) = dlsym(RTLD_NEXT, "fsync");
+    if (!access("/data/fail-payload", F_OK)) {
+        struct stat st;
+        char link[64], path[256] = {0};
+        snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+        if (!fstat(fd, &st) && st.st_size >= 1048576 &&
+            readlink(link, path, sizeof(path)-1) > 0 &&
+            !strncmp(path, "/data/.raft/tmp/", sizeof("/data/.raft/tmp/")-1))
+            return fail("/data/payload-failed", EIO);
+    }
     if (!access("/data/stall-append", F_OK)) {
         char link[64], path[256] = {0};
         snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
@@ -150,6 +160,27 @@ def recover(clients, faulty, extra=None):
 
 
 class LeaderFaults(unittest.TestCase):
+    def test_parallel_payload_sync_failure(self):
+        with injected() as (connect, _, volumes):
+            clients, leader = seed(connect)
+            followers = [v for i, v in enumerate(volumes) if i != leader]
+            before = json.loads((volumes[leader] / ".raft/state").read_text())
+            for volume in followers:
+                (volume / "fail-payload").touch()
+            with self.assertRaises(ClientError) as error:
+                clients[leader].put_object(
+                    Bucket=BUCKET, Key="unsynced", Body=os.urandom(1048576)
+                )
+            self.assertEqual(
+                error.exception.response["ResponseMetadata"]["HTTPStatusCode"], 503
+            )
+            for volume in followers:
+                self.assertTrue((volume / "payload-failed").exists())
+                state = json.loads((volume / ".raft/state").read_text())
+                self.assertEqual(state["last"], before["commit"])
+            after = json.loads((volumes[leader] / ".raft/state").read_text())
+            self.assertEqual(after["commit"], before["commit"])
+
     def test_late_append(self):
         with injected() as (connect, nodes, volumes):
             clients, leader = seed(connect)

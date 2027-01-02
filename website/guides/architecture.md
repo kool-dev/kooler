@@ -495,6 +495,11 @@ of up to 128 KiB, preserving encrypted headers and authentication tags.
 The receiver reads until it has every byte declared in the frame or file
 descriptor. An early close fails the transfer, even if TLS shut down
 cleanly. The receiver syncs each file before accepting the entry.
+For whole files of at least 1 MiB with a stored digest, the follower
+reads back and hashes the file while a Blood task syncs the same open
+descriptor. Both operations must succeed before the entry can be sealed.
+In HA profiles, `follower.receive` includes this overlap and `payload_sync`
+counts only time spent syncing separately.
 
 By default, replication starts after the upload finishes. On `main`, HA workers
 flush verified uploads of 4 MiB or more to their private staging files

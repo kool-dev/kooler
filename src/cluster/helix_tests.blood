@@ -1,7 +1,23 @@
 namespace kooler
 
+test "parallel follower verification rejects a changed byte and a short read" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let file=std.sys.Fs.open("${tmp.path()}/payload",.ReadWriteCreateNew)?
+        defer close_file(move file)
+        let block: [u8;65536]=[9;65536]
+        for _ in 0..16 { std.sys.Fs.write_all(file,block)? }
+        let expected=extent_digest(file,0,1048576)?
+        assert verify_and_sync(file,1048576,expected)?
+        assert std.sys.Fs.write_at(file,1048575,"x")?==1
+        assert !verify_and_sync(file,1048576,expected)?
+        assert (try verify_and_sync(file,1048577,expected)).is_err()
+    }
+}
+
 test "retired peers cannot fence a writer or alter its durable vote" {
-    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.ProcSys, Native } {
+    provide { std.sys.Env.Empty, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.ProcSys, Native, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.make_dir_all("/data/.raft")?
         std.sys.write_text("/data/.raft/route","127.0.0.1")?
         let disk=helixlog.State { member:"a",generation:"replacement",term:3,vote:0 }

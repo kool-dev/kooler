@@ -67,7 +67,7 @@ fn campaign(mut voter: helixlog.Node<VoterRuntime>)
 }
 
 fn accept_rpc(mut voter: helixlog.Node<VoterRuntime>, req: Rpc) -> Answer
-    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.ProcSys }
+    needs { Native, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.ProcSys, std.tasks.Tasks }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let profile=voter.local.profile
     let reply=provide { ObjectJournal(profile) } {

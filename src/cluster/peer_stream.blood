@@ -11,9 +11,10 @@ fn frame_length(header: [u8;4]) -> u64 {
 
 fn send_message(slot: i32, body: str) -> bool needs { Native } {
     if body.is_empty() || body.len()>4096 { return false }
-    let header=std.bytes.Bytes.new()
-    header.push_u32_be(body.len().to_u32())
-    channel_send(slot,header.view_of()) && channel_send(slot,body)
+    let frame=std.bytes.Bytes.with_capacity(4+body.len())
+    frame.push_u32_be(body.len().to_u32())
+    frame.push_str(body)
+    channel_send(slot,frame.view_of())
 }
 
 fn message(slot: i32) -> str needs { Native } {
