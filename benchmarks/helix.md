@@ -1,5 +1,83 @@
 # Helix and v0.24.0 on three voters
 
+## Release qualification
+
+Kooler on `main` pins [Helix v0.14.0](https://github.com/kool-dev/helix/tree/v0.14.0/log).
+The `log/src` Git tree is identical in v0.13.0 and v0.14.0 (`06eba51`).
+Kooler uses that package and its own journal. The SQLite record
+optimizations in Helix v0.14.0 don't apply to these measurements.
+
+The Linux release binaries at `7cdd7c3` (v0.13.0) and `ca96857` (v0.14.0)
+had the same SHA-256:
+`ff01150cec116ba3c36ac0eac515cd2356807c36073e62d13404f68ad16a2cee`.
+The images differ because the console branding changed. The [30-minute
+workloads](https://github.com/kool-dev/kooler/actions/runs/53344125581)
+at `7cdd7c3` verified all 2,996 standalone and 2,917 HA versions after
+restart. HA recovered in 2.657 seconds. Four clients paused 500 ms
+between operations. The [v0.14.0 integration run](https://github.com/kool-dev/kooler/actions/runs/53346987204)
+also passed the HA, recovery, Kubernetes and power tests.
+
+The first v0.13.0 build showed a regression. In [six plaintext pairs](helix-013-plain.jsonl)
+the median throughput of both 16 MiB operations fell 18.5%. The
+[encrypted pairs](helix-013-encrypted.jsonl) showed a smaller drop on
+GETs and a gain on 16 MiB PUTs. Rebuilding `af8814a` produced the same
+binary as the saved v0.24.0 baseline. In [eight repeat pairs](helix-013-repeat.jsonl)
+16 MiB PUT p95 rose from 703 to 827 ms and was worse in all eight.
+
+Kooler `7cdd7c3` combined the frame length and body in one TLS write
+and overlapped follower read-back verification with file sync for
+whole files of at least 1 MiB. The receiver still joins both operations
+before sealing an entry. The fault test forced both followers' syncs to
+fail and checked for a 503 and unchanged commit positions.
+
+Eight alternating pairs used 48 requests per operation, four workers,
+four clients and fresh Docker volumes. Values are medians across trials,
+v0.24.0 first. The [plaintext run](helix-013-overlap.jsonl) records the
+parent commit because it ran before committing the change. Its candidate
+image ID matches the [encrypted run](helix-013-final-encrypted.jsonl).
+
+| Object and operation | Plain MiB/s | Plain p95 ms | Encrypted MiB/s | Encrypted p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MiB PUT | 6.34 → 8.30 | 900 → 723 | 7.09 → 7.49 | 858 → 865 |
+| 1 MiB GET | 85.82 → 81.05 | 67 → 63 | 90.56 → 88.81 | 62 → 54 |
+| 16 MiB PUT | 91.00 → 102.24 | 856 → 777 | 94.43 → 105.23 | 815 → 719 |
+| 16 MiB GET | 640.66 → 615.74 | 130 → 132 | 647.27 → 655.27 | 129 → 126 |
+
+The 16 MiB PUT p95 improved in five plaintext and seven encrypted
+pairs. Peak anonymous memory for those PUTs went from 38.95 to 39.25
+MiB plaintext and 39.75 to 40.10 MiB encrypted across all three voters.
+The smaller PUT won only three pairs in each mode despite higher
+median throughput. In [ten longer plaintext pairs](helix-013-small.jsonl)
+with 96 requests per operation, 1 MiB PUTs won six pairs and median
+throughput rose from 10.01 to 11.72 MiB/s. In [ten encrypted pairs](helix-013-small-encrypted.jsonl)
+PUT throughput was close (10.12 → 10.09 MiB/s), but GET throughput
+fell from 100.35 to 83.38 MiB/s and GET p95 rose from 48 to 59 ms.
+The candidate lost eight of those ten GET pairs. Host load varied throughout.
+
+The [v0.14.0 repeat](helix-014-small-encrypted.jsonl) used the same
+96-request workload. GETs measured 94.03 → 93.63 MiB/s with p95
+54.10 → 53.64 ms. PUTs measured 6.95 → 7.11 MiB/s. A separate
+[read-only run](helix-014-read.jsonl) used 12 encrypted 1 MiB keys,
+24 warm-up reads and 768 timed reads per trial. Four clients read
+through all three gateways and checked every SHA-256. Across eight
+alternating pairs, GETs measured 83.55 → 86.87 MiB/s with p95
+58.67 → 59.02 ms. Peak anonymous memory rose from 33.70 to 34.74 MiB.
+The size of the earlier read slowdown didn't repeat.
+
+The [initial](helix-013-catchup.jsonl) and [final](helix-013-final-catchup.jsonl)
+catch-up trials each replayed 24 committed entries per returning voter.
+State syncs fell from 48 to 24 in every pair. In the final six pairs,
+median time from Docker start to commit fell from 2.147 to 1.774 seconds.
+
+```sh
+uv run --with boto3==1.45.9 python tests/benchmark.py --mode ha --compare kooler:rebuilt-024 --requests 48 --trials 8
+uv run --with boto3==1.45.9 python tests/benchmark.py --mode ha --compare kooler:rebuilt-024 --requests 48 --trials 8 --encrypted
+uv run --with boto3==1.45.9 python tests/benchmark.py --mode ha --compare kooler:rebuilt-024 --requests 96 --trials 10 --sizes 1 --encrypted
+uv run --with boto3==1.45.9 python tests/catchup_bench.py --images kooler:rebuilt-024 kooler:local --trials 6
+```
+
+## Early integration
+
 The first Kooler integration used `helixlog` at commit `4a4e075`. The v0.12.0
 tag predates this package. Both images run the same file journal, catalog
 and mutual TLS transport. Helix decides when a prefix has a majority.

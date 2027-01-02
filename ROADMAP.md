@@ -781,6 +781,12 @@ versions through S3 and retained the same six claim UIDs after uninstall.
 
 ## 4. HA and recovery
 
+- [x] Pin `helixlog` v0.14.0 on `main`. The [qualification runs](benchmarks/helix.md#release-qualification)
+  verified 132 encrypted versions through upgrade, rollback and four
+  crashes. All six leader fault tests passed, including failed payload
+  syncs on both followers. The [30-minute workloads](https://github.com/kool-dev/kooler/actions/runs/53344125581)
+  checked 2,996 standalone and 2,917 HA versions on the same storage
+  code. The v0.14.0 pin produced an identical Linux executable locally.
 - [x] Test [Helix follower catch-up](benchmarks/helix.md#helix-review-branch-versus-the-original-pin)
   in a temporary build. Replaying 24 entries took 24 state syncs instead
   of 48. Median restart through commit fell from 2.854 to 2.136 seconds
