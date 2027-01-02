@@ -781,10 +781,10 @@ versions through S3 and retained the same six claim UIDs after uninstall.
 
 ## 4. HA and recovery
 
-- [x] Test [Helix follower catch-up](benchmarks/helix.md#helix-review-branch-versus-the-current-pin)
+- [x] Test [Helix follower catch-up](benchmarks/helix.md#helix-review-branch-versus-the-original-pin)
   in a temporary build. Replaying 24 entries took 24 state syncs instead
   of 48. Median restart through commit fell from 2.854 to 2.136 seconds
-  over four alternating pairs. The candidate awaits review in Helix.
+  over four alternating pairs. Helix v0.13.0 includes this change.
 - [x] On `main`, use the Helix external log for elections, prefix checks
   and quorum decisions. The [v0.24.0 comparison](benchmarks/helix.md)
   covers an upgrade, rollback, four crash cycles and 116 verified

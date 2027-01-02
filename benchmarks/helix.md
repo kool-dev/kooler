@@ -1,6 +1,6 @@
 # Helix and v0.24.0 on three voters
 
-On `main`, Kooler uses `helixlog` at Helix commit `4a4e075`. The v0.12.0
+The first Kooler integration used `helixlog` at commit `4a4e075`. The v0.12.0
 tag predates this package. Both images run the same file journal, catalog
 and mutual TLS transport. Helix decides when a prefix has a majority.
 Kooler still syncs each object before its voter acknowledges the entry.
@@ -114,7 +114,7 @@ start just before `docker start` and include readiness polling.
 The slowest Helix run took 3.965 seconds. Its first campaign began at
 3.183 seconds, the election finished at 3.293 and the leader started
 its S3 backend at 3.678. The earlier 8.03-second restart didn't recur.
-These measurements use the existing `4a4e075` pin.
+These measurements use the original `4a4e075` pin.
 
 ```sh
 uv run --with boto3==1.45.9 python tests/benchmark.py --mode ha --requests 24 --trials 3 --profile
@@ -128,7 +128,7 @@ an upgrade, rollback, second upgrade and four crashes. The branch combines
 the follower's last position and proven commit in one state save after
 installing an entry.
 
-## Helix review branch versus the current pin
+## Helix review branch versus the original pin
 
 The [catch-up test](../tests/catchup_bench.py) killed one follower,
 committed 24 objects of 65,537 bytes each, then restarted that follower.

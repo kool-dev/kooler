@@ -412,13 +412,18 @@ so use an SDK or the CLI for large transfers.
 through the Service. Followers forward requests to the elected leader,
 which runs the same S3 handler as a standalone server.
 
-On `main`, Kooler embeds the [Helix external log driver](https://github.com/kool-dev/helix/blob/4a4e075cac815dc5d4cb1e4ae8377d06c55091b2/PROTOCOL.md#external-logs).
+On `main`, Kooler embeds the [Helix v0.13.0 external log driver](https://github.com/kool-dev/helix/blob/v0.13.0/docs/PROTOCOL.md#external-logs).
 Helix handles elections, log matching, catch-up decisions and quorum
 checks. The [Kooler adapter](src/cluster/helix.blood) fences the old
 writer and connects Helix to the existing file journal and mutual TLS
 transport. A follower must seal the entry and its payload before Helix
 can acknowledge it. The leader still needs a current-term majority and
 a caught-up catalog before starting the S3 backend.
+
+When a returning voter installs an already committed entry, it saves the
+new log position and the confirmed commit together. A conflicting suffix
+still requires a durable truncation before replacement. Helix rejects a
+replacement learner whose journal already contains entries.
 
 The voter state, peer messages and checkpoint files retain their v0.24.0
 formats. No Helix daemon or second database is required. Standalone

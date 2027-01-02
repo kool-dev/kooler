@@ -199,8 +199,8 @@ digests. It uses a temporary local S3 server with test credentials.
 
 ### Test the Helix integration
 
-On `main`, `blood pkg fetch` downloads `helixlog` from the Git revision
-in `package.blood`. The package is newer than Helix v0.12.0. It needs only
+On `main`, `blood pkg fetch` downloads `helixlog` from the Helix v0.13.0
+tag. `package.lock` pins the commit and source hash. The package needs only
 clock and random capabilities. Kooler supplies disk and network access.
 You can build from a clean checkout without a sibling Helix directory.
 

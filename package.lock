@@ -13,9 +13,10 @@ Lock {
     LockedDep {
       name: "helixlog"
       url: "https://github.com/kool-dev/helix.git"
-      version: "0.1.0"
-      commit: "4a4e075cac815dc5d4cb1e4ae8377d06c55091b2"
-      hash: "blake3:2f2046fbcb1f3d5cfc18e61fc923ab083a992078a05a71ac9ca238b14b5580cf"
+      version: "0.13.0"
+      ref: "refs/tags/v0.13.0"
+      commit: "116abf95bd48108cfeb3b6528b5382911a7e3f55"
+      hash: "blake3:148624f26196e5f5402c46724ace18630d24ab953ec15a69e071c0f9624c127f"
       path: "log"
       caps: [.Clock, .Random]
     }
